@@ -1,0 +1,371 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BadgePercent,
+  Bell,
+  ChevronRight,
+  Search,
+  X,
+  MapPin,
+  ArrowRight,
+} from 'lucide-react';
+import {
+  Category,
+  NotificationItem,
+  Product,
+  PromoBanner,
+  StoreSettings,
+} from '../types/store';
+import { BrandLogo, HardwareArtwork } from '../components/HardwareArtwork';
+import { ProductCard } from '../components/ProductCard';
+
+interface HomeScreenProps {
+  settings: StoreSettings;
+  categories: Category[];
+  products: Product[];
+  banners: PromoBanner[];
+  notifications: NotificationItem[];
+  getCartQty: (productId: string) => number;
+  onOpenProduct: (productId: string) => void;
+  onOpenCategory: (categoryId: string) => void;
+  onAddToCart: (product: Product) => void;
+  onUpdateCartQty: (product: Product, qty: number) => void;
+  onOpenNotifications: () => void;
+  onOpenOffers: () => void;
+}
+
+export const HomeScreen: React.FC<HomeScreenProps> = ({
+  settings,
+  categories,
+  products,
+  banners,
+  notifications,
+  getCartQty,
+  onOpenProduct,
+  onOpenCategory,
+  onAddToCart,
+  onUpdateCartQty,
+  onOpenNotifications,
+  onOpenOffers,
+}) => {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [activeSlide, setActiveSlide] = useState(0);
+  const touchStartX = useRef<number | null>(null);
+
+  const unreadCount = useMemo(
+    () => notifications.filter((n) => !n.read).length,
+    [notifications]
+  );
+
+  // Auto-slide promotional hardware banners every 4 seconds
+  useEffect(() => {
+    if (banners.length <= 1) return;
+    const timer = setInterval(() => {
+      setActiveSlide((prev) => (prev + 1) % banners.length);
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [banners.length]);
+
+  const handleTouchStart = (e: React.TouchEvent) => {
+    touchStartX.current = e.touches[0].clientX;
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (touchStartX.current === null || banners.length <= 1) return;
+    const diff = touchStartX.current - e.changedTouches[0].clientX;
+    if (Math.abs(diff) > 36) {
+      if (diff > 0) {
+        setActiveSlide((prev) => (prev + 1) % banners.length);
+      } else {
+        setActiveSlide((prev) => (prev - 1 + banners.length) % banners.length);
+      }
+    }
+    touchStartX.current = null;
+  };
+
+  const trimmedQuery = searchQuery.trim().toLowerCase();
+  const searchResults = useMemo(() => {
+    if (!trimmedQuery) return [];
+    return products.filter(
+      (p) =>
+        p.name.toLowerCase().includes(trimmedQuery) ||
+        p.subCategory.toLowerCase().includes(trimmedQuery) ||
+        p.description.toLowerCase().includes(trimmedQuery) ||
+        p.specifications.some(
+          (s) =>
+            s.key.toLowerCase().includes(trimmedQuery) ||
+            s.value.toLowerCase().includes(trimmedQuery)
+        )
+    );
+  }, [products, trimmedQuery]);
+
+  const popularProducts = useMemo(() => {
+    const featured = products.filter((p) => p.popular);
+    return featured.length >= 4 ? featured : products.slice(0, 8);
+  }, [products]);
+
+  const homeCategoryTiles = useMemo(
+    () => [
+      { id: 'all', name: 'All Hardware', artworkKey: 'cat-all' as const },
+      ...categories.map((c) => ({
+        id: c.id,
+        name: c.name,
+        artworkKey: c.artworkKey,
+      })),
+    ],
+    [categories]
+  );
+
+  return (
+    <div className="flex flex-col h-full bg-white">
+      {/* Sticky Orange Gradient Header (Exact Video Match) */}
+      <header className="sticky top-0 z-20 brand-gradient safe-top shadow-sm">
+        <div className="px-4 pt-3 pb-3.5">
+          {/* Top Row: Logo + Store Name + Offer (%) + Notification Bell */}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <BrandLogo className="w-9 h-9 shrink-0" />
+              <div className="min-w-0">
+                <h1 className="text-[17px] font-bold text-white leading-tight truncate">
+                  {settings.storeName}
+                </h1>
+                <p className="text-[11px] text-orange-100 flex items-center gap-1 truncate">
+                  <MapPin className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{settings.location}</span>
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={onOpenOffers}
+                aria-label="Store Offers"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-white/15 active:scale-95 transition"
+              >
+                <BadgePercent className="w-[22px] h-[22px] stroke-[2]" />
+              </button>
+              <button
+                type="button"
+                onClick={onOpenNotifications}
+                aria-label="Notifications"
+                className="relative w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-white/15 active:scale-95 transition"
+              >
+                <Bell className="w-[22px] h-[22px] stroke-[2]" />
+                {unreadCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#FACC15] text-neutral-950 text-[9px] font-extrabold flex items-center justify-center tabular-nums">
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Rounded White Live Search Bar */}
+          <div className="mt-3 relative">
+            <Search className="w-[18px] h-[18px] text-neutral-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search products here..."
+              className="w-full h-[42px] pl-10 pr-9 bg-white rounded-xl text-[13.5px] text-neutral-900 placeholder:text-neutral-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-white/70"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                aria-label="Clear search"
+                onClick={() => setSearchQuery('')}
+                className="w-8 h-8 flex items-center justify-center text-neutral-400 hover:text-neutral-700 absolute right-1 top-1/2 -translate-y-1/2"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Scrollable Body */}
+      <div className="flex-1 overflow-y-auto no-scrollbar pb-6">
+        {trimmedQuery ? (
+          /* Instant Live Search Results */
+          <section className="px-4 pt-4">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-[15px] font-bold text-neutral-900">
+                Search Results ({searchResults.length})
+              </h2>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="text-xs font-semibold text-[#E85D1A]"
+              >
+                Clear
+              </button>
+            </div>
+            {searchResults.length === 0 ? (
+              <div className="py-12 text-center">
+                <p className="text-sm font-semibold text-neutral-800">
+                  No hardware found for &ldquo;{searchQuery}&rdquo;
+                </p>
+                <p className="mt-1 text-xs text-neutral-500">
+                  Try searching for drywall screw, hinges, mortise lock, or tower bolt.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3.5">
+                {searchResults.map((product) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    cartQty={getCartQty(product.id)}
+                    onOpen={onOpenProduct}
+                    onAdd={onAddToCart}
+                    onUpdateQty={onUpdateCartQty}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        ) : (
+          <>
+            {/* Auto-Sliding Promotional Banner Carousel */}
+            {banners.length > 0 && (
+              <section className="px-4 pt-4">
+                <div
+                  className="relative overflow-hidden rounded-2xl shadow-sm"
+                  onTouchStart={handleTouchStart}
+                  onTouchEnd={handleTouchEnd}
+                >
+                  <div
+                    className="flex transition-transform duration-500 ease-out"
+                    style={{ transform: `translateX(-${activeSlide * 100}%)` }}
+                  >
+                    {banners.map((banner) => (
+                      <div
+                        key={banner.id}
+                        onClick={() => onOpenCategory(banner.targetCategoryId)}
+                        role="button"
+                        tabIndex={0}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') onOpenCategory(banner.targetCategoryId);
+                        }}
+                        style={{
+                          background: `linear-gradient(135deg, ${banner.accentFrom} 0%, ${banner.accentTo} 100%)`,
+                        }}
+                        className="min-w-full h-[156px] p-4 flex items-center justify-between gap-3 relative overflow-hidden cursor-pointer"
+                      >
+                        <div className="flex-1 z-10 min-w-0">
+                          <span className="inline-block text-[10px] font-extrabold tracking-wider text-[#FACC15] mb-1">
+                            {banner.badge}
+                          </span>
+                          <h2 className="text-[17px] font-extrabold text-white leading-tight">
+                            {banner.title}
+                          </h2>
+                          <p className="mt-1 text-[11.5px] text-white/85 leading-snug line-clamp-2">
+                            {banner.subtitle}
+                          </p>
+                          <span className="mt-2.5 inline-flex items-center gap-1 bg-white text-[#E85D1A] text-[11px] font-bold px-3 py-1.5 rounded-lg shadow-xs">
+                            {banner.ctaText}
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          </span>
+                        </div>
+                        <div className="w-[106px] h-[106px] rounded-2xl bg-white/95 p-2 shadow-md shrink-0 z-10 flex items-center justify-center">
+                          <HardwareArtwork artworkKey={banner.artworkKey} />
+                        </div>
+                        {/* Subtle decorative geometric arc */}
+                        <div className="absolute -right-8 -bottom-10 w-36 h-36 rounded-full bg-white/10 pointer-events-none" />
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Carousel Dot Indicators */}
+                {banners.length > 1 && (
+                  <div className="mt-2.5 flex items-center justify-center gap-1.5">
+                    {banners.map((b, idx) => (
+                      <button
+                        key={b.id}
+                        type="button"
+                        aria-label={`Banner ${idx + 1}`}
+                        onClick={() => setActiveSlide(idx)}
+                        className={`h-1.5 rounded-full transition-all ${
+                          idx === activeSlide
+                            ? 'w-5 bg-[#E85D1A]'
+                            : 'w-1.5 bg-neutral-300'
+                        }`}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
+
+            {/* Shop by Categories — 4-Column Visual Grid (Exact Video Match) */}
+            <section className="px-4 pt-5">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-[16px] font-bold text-neutral-900">
+                  Shop by categories
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => onOpenCategory('all')}
+                  className="flex items-center gap-0.5 text-[12.5px] font-semibold text-[#E85D1A] active:opacity-70"
+                >
+                  <span>View All</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-4 gap-2.5">
+                {homeCategoryTiles.slice(0, 8).map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => onOpenCategory(cat.id)}
+                    className="flex flex-col items-center text-center group active:scale-95 transition-transform"
+                  >
+                    <div className="w-full aspect-square rounded-xl bg-[#F5F6F8] border border-neutral-100 p-2 flex items-center justify-center shadow-2xs group-hover:border-orange-200">
+                      <HardwareArtwork artworkKey={cat.artworkKey} />
+                    </div>
+                    <span className="mt-1.5 text-[11px] font-semibold text-neutral-800 leading-tight line-clamp-2">
+                      {cat.name}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            </section>
+
+            {/* Popular Hardware Products — 2-Column Grid */}
+            <section className="px-4 pt-6">
+              <div className="flex items-center justify-between mb-3">
+                <h2 className="text-[16px] font-bold text-neutral-900">
+                  Popular Hardware Products
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => onOpenCategory('all')}
+                  className="flex items-center gap-0.5 text-[12.5px] font-semibold text-[#E85D1A] active:opacity-70"
+                >
+                  <span>See All</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+                {popularProducts.map((product) => (
+                  <ProductCard
+                    key={product.id}
+                    product={product}
+                    cartQty={getCartQty(product.id)}
+                    onOpen={onOpenProduct}
+                    onAdd={onAddToCart}
+                    onUpdateQty={onUpdateCartQty}
+                  />
+                ))}
+              </div>
+            </section>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

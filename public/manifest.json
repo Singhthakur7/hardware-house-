@@ -1,0 +1,33 @@
+{
+  "id": "/",
+  "name": "Hardware House — Dadri, Greater Noida",
+  "short_name": "HardwareHse",
+  "description": "Indian wholesale & retail hardware store for Door Fittings, Fasteners, and Locks in Dadri, Greater Noida.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#FF7A00",
+  "background_color": "#FFFFFF",
+  "categories": ["shopping", "business"],
+  "icons": [
+    {
+      "src": "/assets/aistudio/file_00000000f88c82118f8805cfb3472f25_8afd71a6.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/assets/aistudio/file_00000000f88c82118f8805cfb3472f25_8afd71a6.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "maskable"
+    }
+  ]
+}

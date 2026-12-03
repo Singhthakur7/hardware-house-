@@ -1,0 +1,6 @@
+{
+  "name": "Hardware House",
+  "description": "Hardware House — Wholesale & retail hardware store in Dadri, Greater Noida for Door Fittings, Fasteners, and Locks with WhatsApp ordering.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
