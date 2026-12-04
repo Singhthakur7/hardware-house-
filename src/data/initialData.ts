@@ -7,6 +7,7 @@ import {
   StoreState,
   UserProfile,
 } from '../types/store';
+import { IN_HOUSE_VENDOR_ID, IN_HOUSE_VENDOR_NAME } from '../config';
 
 export const BRAND_LOGO_URL =
   '/assets/aistudio/file_00000000f88c82118f8805cfb3472f25_8afd71a6.png';
@@ -16,10 +17,14 @@ export const INITIAL_SETTINGS: StoreSettings = {
   location: 'Dadri, Greater Noida',
   whatsappNumber: '917830831124',
   displayPhone: '+91 7830831124',
+  supportPhone: '+91 7830831124',
   address: 'Main Market, GT Road, Dadri, Greater Noida, UP 203207',
   adminPin: '1234',
   freeDeliveryThreshold: 1500,
   deliveryCharge: 60,
+  requireProductApproval: false,
+  defaultCommissionPercent: 10,
+  announcementBanner: '',
 };
 
 export const INITIAL_PROFILE: UserProfile = {
@@ -50,7 +55,10 @@ export const INITIAL_CATEGORIES: Category[] = [
   },
 ];
 
-export const INITIAL_PRODUCTS: Product[] = [
+const RAW_INITIAL_PRODUCTS: Omit<
+  Product,
+  'productId' | 'vendorId' | 'vendorName' | 'title' | 'category' | 'stock' | 'isActive' | 'approvalStatus' | 'createdAt'
+>[] = [
   {
     id: 'zincline-drywall-screw-25-35',
     name: 'Zincline Drywall Screw 25*3.5 Grey (1000Pcs)',
@@ -391,6 +399,19 @@ export const INITIAL_PRODUCTS: Product[] = [
   },
 ];
 
+export const INITIAL_PRODUCTS: Product[] = RAW_INITIAL_PRODUCTS.map((p) => ({
+  ...p,
+  productId: p.id,
+  title: p.name,
+  category: p.categoryId,
+  vendorId: IN_HOUSE_VENDOR_ID,
+  vendorName: IN_HOUSE_VENDOR_NAME,
+  stock: 100,
+  isActive: true,
+  approvalStatus: 'approved',
+  createdAt: '2026-01-01T00:00:00.000Z',
+}));
+
 export const INITIAL_BANNERS: PromoBanner[] = [
   {
     id: 'banner-fasteners',
@@ -483,6 +504,7 @@ export const HELP_FAQS = [
 ];
 
 export const INITIAL_STORE_STATE: StoreState = {
+  vendors: [],
   products: INITIAL_PRODUCTS,
   categories: INITIAL_CATEGORIES,
   banners: INITIAL_BANNERS,

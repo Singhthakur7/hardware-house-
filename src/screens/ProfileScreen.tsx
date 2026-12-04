@@ -34,6 +34,7 @@ interface ProfileScreenProps {
   onOpenSubScreen: (sub: ProfileSubScreen) => void;
   onOpenLogoutConfirm: () => void;
   onTriggerAdminPin: () => void;
+  onOpenPortal: (portal: 'super-admin' | 'vendor-admin') => void;
   onShowToast: (text: string, type?: 'success' | 'info' | 'error') => void;
 }
 
@@ -48,6 +49,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   onOpenSubScreen,
   onOpenLogoutConfirm,
   onTriggerAdminPin,
+  onOpenPortal,
   onShowToast,
 }) => {
   // Hidden Admin Panel trigger: 5 taps on footer within 3 seconds
@@ -319,14 +321,31 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
         </section>
 
         {/* Footer Caption — Tap 5 times within 3 seconds to open Hidden Admin PIN modal */}
-        <div className="mt-7 px-4 text-center">
+        <div className="mt-7 px-4 text-center space-y-1.5">
           <button
             type="button"
             onClick={handleFooterTap}
-            className="text-[12px] font-medium text-neutral-500 py-2 px-4 rounded-lg active:text-neutral-700"
+            className="text-[12px] font-medium text-neutral-500 py-1.5 px-4 rounded-lg active:text-neutral-700"
           >
             {settings.storeName} • {settings.location}
           </button>
+          <div className="flex items-center justify-center gap-3 text-[11px] text-neutral-400">
+            <button
+              type="button"
+              onClick={() => onOpenPortal('vendor-admin')}
+              className="hover:text-[#E85D1A] transition"
+            >
+              Vendor Portal
+            </button>
+            <span aria-hidden="true">·</span>
+            <button
+              type="button"
+              onClick={() => onOpenPortal('super-admin')}
+              className="hover:text-[#E85D1A] transition"
+            >
+              Super Admin
+            </button>
+          </div>
         </div>
       </div>
     </div>

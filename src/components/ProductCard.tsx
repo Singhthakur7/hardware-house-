@@ -133,6 +133,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         <h3 className="text-[12.5px] font-semibold text-neutral-900 leading-[1.3] line-clamp-2 min-h-[32px]">
           {product.name}
         </h3>
+        <p className="mt-0.5 text-[10.5px] font-medium text-neutral-500 truncate">
+          Sold by:{' '}
+          <span className="text-neutral-700 font-semibold">
+            {product.vendorName || 'Hardware House'}
+          </span>
+        </p>
         <div className="mt-1 flex items-center justify-between gap-1 text-[11px] text-neutral-500">
           <span className="truncate">{product.unit}</span>
           {product.moq > 1 && (

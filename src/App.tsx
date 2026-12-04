@@ -4,13 +4,22 @@ import {
   Order,
   OrderStatus,
   PaymentMode,
+  PortalView,
   Product,
   PromoBanner,
   StoreSettings,
   StoreState,
   UserProfile,
+  Vendor,
+  VendorItemStatus,
 } from './types/store';
+import { IN_HOUSE_VENDOR_ID, IN_HOUSE_VENDOR_NAME } from './config';
 import { storeService } from './services/storeService';
+import {
+  getStorefrontVisibleProducts,
+  marketplaceService,
+  MarketplaceSnapshot,
+} from './services/marketplaceService';
 import { useAppNavigation } from './hooks/useAppNavigation';
 import { SplashScreen } from './components/SplashScreen';
 import { Toast, ToastMessage } from './components/Toast';
@@ -30,12 +39,41 @@ import { WalletScreen } from './screens/WalletScreen';
 import { ProfileScreen } from './screens/ProfileScreen';
 import { ProfileSubScreens } from './screens/ProfileSubScreens';
 import { AdminPanel } from './screens/AdminPanel';
+import { SuperAdminPortal } from './portals/SuperAdminPortal';
+import { VendorAdminPortal } from './portals/VendorAdminPortal';
 
 const SPLASH_SESSION_KEY = 'hardware_house_splash_shown_v1';
 
+function detectPortalFromUrl(): PortalView {
+  if (typeof window === 'undefined') return 'storefront';
+  const path = window.location.pathname.toLowerCase();
+  const hash = window.location.hash.toLowerCase();
+  if (path.startsWith('/super-admin') || hash.startsWith('#/super-admin')) {
+    return 'super-admin';
+  }
+  if (path.startsWith('/vendor-admin') || hash.startsWith('#/vendor-admin')) {
+    return 'vendor-admin';
+  }
+  return 'storefront';
+}
+
 export default function App() {
+  const [portalView, setPortalView] = useState<PortalView>(() =>
+    detectPortalFromUrl()
+  );
   const [store, setStore] = useState<StoreState>(() => storeService.loadState());
+  const [mvSnapshot, setMvSnapshot] = useState<MarketplaceSnapshot>({
+    vendors: store.vendors || [],
+    products: store.products,
+    orders: store.orders,
+    settings: store.settings,
+    isLiveFirebase: marketplaceService.isLiveFirebase(),
+    firebaseHasProducts: true,
+  });
+  const [selectedVendorId, setSelectedVendorId] = useState<string>('all');
+
   const [showSplash, setShowSplash] = useState<boolean>(() => {
+    if (detectPortalFromUrl() !== 'storefront') return false;
     try {
       return !window.sessionStorage.getItem(SPLASH_SESSION_KEY);
     } catch {
@@ -58,9 +96,30 @@ export default function App() {
     closeModal,
     openAdmin,
     closeAdmin,
-  } = useAppNavigation();
+  } = useAppNavigation(portalView === 'storefront');
 
-  // Persist every store mutation safely via storeService
+  // Keep portalView synced with browser back/forward & hash changes
+  useEffect(() => {
+    const syncPortal = () => {
+      setPortalView(detectPortalFromUrl());
+    };
+    window.addEventListener('popstate', syncPortal);
+    window.addEventListener('hashchange', syncPortal);
+    return () => {
+      window.removeEventListener('popstate', syncPortal);
+      window.removeEventListener('hashchange', syncPortal);
+    };
+  }, []);
+
+  // Subscribe to live Firebase Realtime Database (or seamless local sync fallback)
+  useEffect(() => {
+    const unsubscribe = marketplaceService.subscribe((snapshot) => {
+      setMvSnapshot(snapshot);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // Persist customer-local data (cart, wishlist, wallet, profile, banners, categories)
   useEffect(() => {
     storeService.saveState(store);
   }, [store]);
@@ -78,6 +137,22 @@ export default function App() {
     []
   );
 
+  // Portal Navigation Helpers (clean pathname URLs for Vercel SPA rewrite)
+  const navigateToPortal = useCallback((target: PortalView) => {
+    setPortalView(target);
+    try {
+      const nextUrl =
+        target === 'super-admin'
+          ? '/super-admin'
+          : target === 'vendor-admin'
+          ? '/vendor-admin'
+          : '/#/home';
+      window.history.pushState({ portal: target }, '', nextUrl);
+    } catch {
+      // ignore in restricted WebView
+    }
+  }, []);
+
   const handleFinishSplash = useCallback(() => {
     setShowSplash(false);
     try {
@@ -87,7 +162,56 @@ export default function App() {
     }
   }, []);
 
-  // Cart Helpers (MOQ-enforced)
+  // Live merged settings & storefront-approved active products
+  const liveSettings = mvSnapshot.settings;
+  const liveVendors = mvSnapshot.vendors;
+  const liveAllProducts = mvSnapshot.products;
+  const liveOrders = mvSnapshot.orders;
+
+  const visibleStorefrontProducts = useMemo(
+    () =>
+      getStorefrontVisibleProducts(
+        liveAllProducts,
+        liveVendors,
+        mvSnapshot.isLiveFirebase,
+        mvSnapshot.firebaseHasProducts
+      ),
+    [
+      liveAllProducts,
+      liveVendors,
+      mvSnapshot.isLiveFirebase,
+      mvSnapshot.firebaseHasProducts,
+    ]
+  );
+
+  // Active Store / Vendor Filter Options for Customer Storefront
+  const vendorOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    visibleStorefrontProducts.forEach((p) => {
+      if (!map.has(p.vendorId)) {
+        map.set(p.vendorId, p.vendorName || IN_HOUSE_VENDOR_NAME);
+      }
+    });
+    // Also list active vendors so shoppers can browse shops cleanly
+    liveVendors.forEach((v) => {
+      if (v.isActive && !map.has(v.vendorId)) {
+        map.set(v.vendorId, v.shopName);
+      }
+    });
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [visibleStorefrontProducts, liveVendors]);
+
+  // Reset selected vendor filter if that vendor becomes suspended/removed
+  useEffect(() => {
+    if (
+      selectedVendorId !== 'all' &&
+      !vendorOptions.some((v) => v.id === selectedVendorId)
+    ) {
+      setSelectedVendorId('all');
+    }
+  }, [selectedVendorId, vendorOptions]);
+
+  // Cart Helpers (MOQ-enforced + preserves vendorId & vendorName)
   const getCartQty = useCallback(
     (productId: string) =>
       store.cart.find((item) => item.productId === productId)?.quantity || 0,
@@ -105,9 +229,24 @@ export default function App() {
         const existing = prev.cart.find((c) => c.productId === product.id);
         const nextCart = existing
           ? prev.cart.map((c) =>
-              c.productId === product.id ? { ...c, quantity: c.quantity + 1 } : c
+              c.productId === product.id
+                ? {
+                    ...c,
+                    vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
+                    vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
+                    quantity: c.quantity + 1,
+                  }
+                : c
             )
-          : [...prev.cart, { productId: product.id, quantity: product.moq }];
+          : [
+              ...prev.cart,
+              {
+                productId: product.id,
+                vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
+                vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
+                quantity: product.moq,
+              },
+            ];
         return { ...prev, cart: nextCart };
       });
       showToast(
@@ -125,9 +264,24 @@ export default function App() {
         const exists = prev.cart.some((c) => c.productId === product.id);
         const nextCart = exists
           ? prev.cart.map((c) =>
-              c.productId === product.id ? { ...c, quantity: safeQty } : c
+              c.productId === product.id
+                ? {
+                    ...c,
+                    vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
+                    vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
+                    quantity: safeQty,
+                  }
+                : c
             )
-          : [...prev.cart, { productId: product.id, quantity: safeQty }];
+          : [
+              ...prev.cart,
+              {
+                productId: product.id,
+                vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
+                vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
+                quantity: safeQty,
+              },
+            ];
         return { ...prev, cart: nextCart };
       });
       showToast(
@@ -150,9 +304,24 @@ export default function App() {
       const exists = prev.cart.some((c) => c.productId === product.id);
       const nextCart = exists
         ? prev.cart.map((c) =>
-            c.productId === product.id ? { ...c, quantity: safeQty } : c
+            c.productId === product.id
+              ? {
+                  ...c,
+                  vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
+                  vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
+                  quantity: safeQty,
+                }
+              : c
           )
-        : [...prev.cart, { productId: product.id, quantity: safeQty }];
+        : [
+            ...prev.cart,
+            {
+              productId: product.id,
+              vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
+              vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
+              quantity: safeQty,
+            },
+          ];
       return { ...prev, cart: nextCart };
     });
   }, []);
@@ -187,7 +356,7 @@ export default function App() {
     [store.wishlist, showToast]
   );
 
-  // Checkout & Place Order
+  // Checkout & Place Order -> Writes structured multi-vendor order directly to Firebase /orders
   const handlePlaceOrder = useCallback(
     (details: {
       customerName: string;
@@ -197,15 +366,22 @@ export default function App() {
     }) => {
       const snapshots = store.cart
         .map((entry) => {
-          const p = store.products.find((item) => item.id === entry.productId);
+          const p = visibleStorefrontProducts.find(
+            (item) => item.id === entry.productId
+          );
           if (!p) return null;
           return {
             productId: p.id,
+            vendorId: p.vendorId || entry.vendorId || IN_HOUSE_VENDOR_ID,
+            vendorName: p.vendorName || entry.vendorName || IN_HOUSE_VENDOR_NAME,
             name: p.name,
+            title: p.name,
             unit: p.unit,
             price: p.price,
             quantity: entry.quantity,
+            qty: entry.quantity,
             subtotal: p.price * entry.quantity,
+            vendorItemStatus: 'pending' as VendorItemStatus,
           };
         })
         .filter(Boolean) as Order['items'];
@@ -214,9 +390,9 @@ export default function App() {
 
       const subtotal = snapshots.reduce((sum, i) => sum + i.subtotal, 0);
       const deliveryCharge =
-        subtotal >= store.settings.freeDeliveryThreshold
+        subtotal >= liveSettings.freeDeliveryThreshold
           ? 0
-          : store.settings.deliveryCharge;
+          : liveSettings.deliveryCharge;
       const total = subtotal + deliveryCharge;
 
       const orderId = `HH-${Math.floor(100000 + Math.random() * 900000)}`;
@@ -230,17 +406,25 @@ export default function App() {
 
       const newOrder: Order = {
         id: orderId,
+        orderId,
         createdAt: nowLabel,
         customerName: details.customerName,
         mobile: details.mobile,
+        phone: details.mobile,
         address: details.address,
         paymentMode: details.paymentMode,
+        paymentMethod: details.paymentMode,
         items: snapshots,
         subtotal,
         deliveryCharge,
         total,
+        totalAmount: total,
         status: 'Pending',
+        orderStatus: 'Pending',
       };
+
+      // Write live order to Firebase RTDB /orders (so Super Admin & Vendors receive it immediately)
+      void marketplaceService.createOrder(newOrder);
 
       setStore((prev) => ({
         ...prev,
@@ -270,7 +454,7 @@ export default function App() {
         openModal('order-confirmed');
       }, 20);
     },
-    [store.cart, store.products, store.settings, closeModal, openModal]
+    [store.cart, visibleStorefrontProducts, liveSettings, closeModal, openModal]
   );
 
   // Wallet Add Money
@@ -356,70 +540,119 @@ export default function App() {
     }));
   }, []);
 
-  // Admin handlers (instant live sync with storefront)
-  const handleAdminSaveProduct = useCallback((product: Product) => {
-    setStore((prev) => {
-      const exists = prev.products.some((p) => p.id === product.id);
-      const nextProducts = exists
-        ? prev.products.map((p) => (p.id === product.id ? product : p))
-        : [product, ...prev.products];
-      return { ...prev, products: nextProducts };
-    });
+  // Legacy quick-PIN Admin handlers (also write straight through marketplaceService!)
+  const handleQuickAdminSaveProduct = useCallback((product: Product) => {
+    void marketplaceService.saveProduct(product);
   }, []);
 
-  const handleAdminDeleteProduct = useCallback((productId: string) => {
+  const handleQuickAdminDeleteProduct = useCallback((productId: string) => {
+    void marketplaceService.deleteProduct(productId);
     setStore((prev) => ({
       ...prev,
-      products: prev.products.filter((p) => p.id !== productId),
       cart: prev.cart.filter((c) => c.productId !== productId),
       wishlist: prev.wishlist.filter((id) => id !== productId),
     }));
   }, []);
 
-  const handleAdminToggleStock = useCallback((productId: string) => {
-    setStore((prev) => ({
-      ...prev,
-      products: prev.products.map((p) =>
-        p.id === productId ? { ...p, inStock: !p.inStock } : p
-      ),
-    }));
-  }, []);
+  const handleQuickAdminToggleStock = useCallback(
+    (productId: string) => {
+      const target = liveAllProducts.find((p) => p.id === productId);
+      if (!target) return;
+      void marketplaceService.updateProduct(productId, {
+        inStock: !target.inStock,
+        stock: !target.inStock ? Math.max(10, target.stock) : 0,
+      });
+    },
+    [liveAllProducts]
+  );
 
-  const handleAdminSaveCategories = useCallback((categories: Category[]) => {
+  const handleQuickAdminSaveCategories = useCallback((categories: Category[]) => {
     setStore((prev) => ({ ...prev, categories }));
   }, []);
 
-  const handleAdminUpdateOrderStatus = useCallback(
+  const handleQuickAdminUpdateOrderStatus = useCallback(
     (orderId: string, status: OrderStatus) => {
-      setStore((prev) => ({
-        ...prev,
-        orders: prev.orders.map((o) =>
-          o.id === orderId ? { ...o, status } : o
-        ),
-      }));
+      void marketplaceService.updateOrderStatus(orderId, status);
       showToast(`Order ${orderId} marked ${status}`, 'success');
     },
     [showToast]
   );
 
-  const handleAdminSaveSettings = useCallback((settings: StoreSettings) => {
-    setStore((prev) => ({ ...prev, settings }));
+  const handleQuickAdminSaveSettings = useCallback((settings: StoreSettings) => {
+    void marketplaceService.saveStoreSettings(settings);
   }, []);
 
-  const handleAdminSaveBanners = useCallback((banners: PromoBanner[]) => {
+  const handleQuickAdminSaveBanners = useCallback((banners: PromoBanner[]) => {
     setStore((prev) => ({ ...prev, banners }));
   }, []);
 
-  const activeProduct = useMemo(
-    () =>
-      route.productId
-        ? store.products.find((p) => p.id === route.productId) || null
-        : null,
-    [route.productId, store.products]
-  );
+  // ==================== PORTAL 1: SUPER ADMIN (/super-admin) ====================
+  if (portalView === 'super-admin') {
+    return (
+      <>
+        <SuperAdminPortal
+          vendors={liveVendors}
+          products={liveAllProducts}
+          orders={liveOrders}
+          categories={store.categories}
+          settings={liveSettings}
+          isLiveFirebase={mvSnapshot.isLiveFirebase}
+          firebaseHasProducts={mvSnapshot.firebaseHasProducts}
+          onBackToStore={() => navigateToPortal('storefront')}
+          onSaveVendor={(v: Vendor) => marketplaceService.saveVendor(v)}
+          onUpdateVendor={(id, patch) => marketplaceService.updateVendor(id, patch)}
+          onDeleteVendor={(id) => marketplaceService.deleteVendor(id)}
+          onSaveProduct={(p: Product) => marketplaceService.saveProduct(p)}
+          onUpdateProduct={(id, patch) => marketplaceService.updateProduct(id, patch)}
+          onDeleteProduct={(id) => marketplaceService.deleteProduct(id)}
+          onUpdateOrderStatus={(id, status) =>
+            marketplaceService.updateOrderStatus(id, status)
+          }
+          onSaveSettings={(s) => marketplaceService.saveStoreSettings(s)}
+          onSeedStarterCatalog={() =>
+            marketplaceService.seedStarterCatalogToFirebase()
+          }
+          onShowToast={showToast}
+        />
+        <Toast toast={toast} />
+      </>
+    );
+  }
+
+  // ==================== PORTAL 2: VENDOR / NORMAL ADMIN (/vendor-admin) ====================
+  if (portalView === 'vendor-admin') {
+    return (
+      <>
+        <VendorAdminPortal
+          vendors={liveVendors}
+          products={liveAllProducts}
+          orders={liveOrders}
+          categories={store.categories}
+          settings={liveSettings}
+          onBackToStore={() => navigateToPortal('storefront')}
+          onSaveProduct={(p: Product) => marketplaceService.saveProduct(p)}
+          onUpdateProduct={(id, patch) => marketplaceService.updateProduct(id, patch)}
+          onDeleteProduct={(id) => marketplaceService.deleteProduct(id)}
+          onUpdateVendorOrderStatus={(order, vendorId, status) =>
+            marketplaceService.updateVendorOrderItemsStatus(order, vendorId, status)
+          }
+          onShowToast={showToast}
+        />
+        <Toast toast={toast} />
+      </>
+    );
+  }
+
+  // ==================== CUSTOMER STOREFRONT (/) ====================
+  const activeProduct = route.productId
+    ? visibleStorefrontProducts.find((p) => p.id === route.productId) || null
+    : null;
 
   const showBottomNav =
     !route.adminOpen && !activeProduct && !route.profileSubScreen;
+
+  // Customer order history shows live status synced from Firebase /orders
+  const customerOrders = liveOrders.length > 0 ? liveOrders : store.orders;
 
   return (
     <div className="min-h-[100dvh] w-full bg-neutral-200/80 md:py-4 flex items-center justify-center">
@@ -429,25 +662,25 @@ export default function App() {
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
           {route.adminOpen ? (
             <AdminPanel
-              products={store.products}
+              products={liveAllProducts}
               categories={store.categories}
-              orders={store.orders}
+              orders={liveOrders}
               banners={store.banners}
-              settings={store.settings}
+              settings={liveSettings}
               onClose={closeAdmin}
-              onSaveProduct={handleAdminSaveProduct}
-              onDeleteProduct={handleAdminDeleteProduct}
-              onToggleStock={handleAdminToggleStock}
-              onSaveCategories={handleAdminSaveCategories}
-              onUpdateOrderStatus={handleAdminUpdateOrderStatus}
-              onSaveSettings={handleAdminSaveSettings}
-              onSaveBanners={handleAdminSaveBanners}
+              onSaveProduct={handleQuickAdminSaveProduct}
+              onDeleteProduct={handleQuickAdminDeleteProduct}
+              onToggleStock={handleQuickAdminToggleStock}
+              onSaveCategories={handleQuickAdminSaveCategories}
+              onUpdateOrderStatus={handleQuickAdminUpdateOrderStatus}
+              onSaveSettings={handleQuickAdminSaveSettings}
+              onSaveBanners={handleQuickAdminSaveBanners}
               onShowToast={showToast}
             />
           ) : activeProduct ? (
             <ProductDetailsScreen
               product={activeProduct}
-              settings={store.settings}
+              settings={liveSettings}
               isWishlisted={store.wishlist.includes(activeProduct.id)}
               existingCartQty={getCartQty(activeProduct.id)}
               onBack={goBack}
@@ -458,13 +691,13 @@ export default function App() {
           ) : route.tab === 'profile' && route.profileSubScreen ? (
             <ProfileSubScreens
               subScreen={route.profileSubScreen}
-              orders={store.orders}
+              orders={customerOrders}
               transactions={store.transactions}
               walletBalance={store.walletBalance}
               wishlistIds={store.wishlist}
-              products={store.products}
+              products={visibleStorefrontProducts}
               profile={store.profile}
-              settings={store.settings}
+              settings={liveSettings}
               suggestions={store.suggestions}
               onBack={goBack}
               onOpenProduct={openProduct}
@@ -474,11 +707,14 @@ export default function App() {
             />
           ) : route.tab === 'home' ? (
             <HomeScreen
-              settings={store.settings}
+              settings={liveSettings}
               categories={store.categories}
-              products={store.products}
+              products={visibleStorefrontProducts}
               banners={store.banners}
               notifications={store.notifications}
+              vendorOptions={vendorOptions}
+              selectedVendorId={selectedVendorId}
+              onSelectVendor={setSelectedVendorId}
               getCartQty={getCartQty}
               onOpenProduct={openProduct}
               onOpenCategory={(catId) => openCategory(catId, 'All')}
@@ -490,9 +726,12 @@ export default function App() {
           ) : route.tab === 'categories' ? (
             <CategoriesScreen
               categories={store.categories}
-              products={store.products}
+              products={visibleStorefrontProducts}
               selectedCategoryId={route.categoryId}
               selectedSubCategory={route.subCategory}
+              vendorOptions={vendorOptions}
+              selectedVendorId={selectedVendorId}
+              onSelectVendor={setSelectedVendorId}
               getCartQty={getCartQty}
               onSelectCategory={selectCategoryInPlace}
               onOpenProduct={openProduct}
@@ -502,9 +741,9 @@ export default function App() {
           ) : route.tab === 'cart' ? (
             <CartScreen
               cart={store.cart}
-              products={store.products}
+              products={visibleStorefrontProducts}
               profile={store.profile}
-              settings={store.settings}
+              settings={liveSettings}
               checkoutOpen={route.modal === 'checkout'}
               confirmedOrder={
                 route.modal === 'order-confirmed' ? confirmedOrder : null
@@ -533,15 +772,16 @@ export default function App() {
           ) : (
             <ProfileScreen
               profile={store.profile}
-              settings={store.settings}
+              settings={liveSettings}
               walletBalance={store.walletBalance}
-              ordersCount={store.orders.length}
+              ordersCount={customerOrders.length}
               wishlistCount={store.wishlist.length}
               onEditProfile={() => openModal('edit-profile')}
               onOpenWallet={() => navigateTab('wallet')}
               onOpenSubScreen={openProfileSubScreen}
               onOpenLogoutConfirm={() => openModal('logout-confirm')}
               onTriggerAdminPin={() => openModal('admin-pin')}
+              onOpenPortal={(portal) => navigateToPortal(portal)}
               onShowToast={showToast}
             />
           )}
@@ -567,7 +807,7 @@ export default function App() {
 
         {route.modal === 'offers' && (
           <OffersModal
-            settings={store.settings}
+            settings={liveSettings}
             onClose={closeModal}
             onGoToCategory={(catId) => openCategory(catId, 'All')}
             onGoToWallet={() => navigateTab('wallet')}
@@ -584,7 +824,7 @@ export default function App() {
 
         {route.modal === 'admin-pin' && (
           <AdminPinModal
-            expectedPin={store.settings.adminPin}
+            expectedPin={liveSettings.adminPin}
             onUnlock={() => {
               closeModal();
               setTimeout(() => openAdmin(), 20);
@@ -603,8 +843,8 @@ export default function App() {
         {/* Initial 1.2s Branded Splash Screen (once per session) */}
         {showSplash && (
           <SplashScreen
-            storeName={store.settings.storeName}
-            location={store.settings.location}
+            storeName={liveSettings.storeName}
+            location={liveSettings.location}
             onFinish={handleFinishSplash}
           />
         )}

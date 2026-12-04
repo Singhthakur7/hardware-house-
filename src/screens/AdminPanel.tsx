@@ -25,6 +25,11 @@ import {
 } from '../types/store';
 import { formatRupees } from '../services/storeService';
 import { ProductImage } from '../components/HardwareArtwork';
+import {
+  IN_HOUSE_VENDOR_ID,
+  IN_HOUSE_VENDOR_NAME,
+  sanitizeImageUrl,
+} from '../config';
 
 type AdminTab = 'products' | 'categories' | 'orders' | 'settings';
 
@@ -208,16 +213,29 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       .map((s) => ({ key: s.key.trim(), value: s.value.trim() }))
       .filter((s) => s.key && s.value);
 
+    const productId = editingProduct ? editingProduct.id : `prod-${Date.now()}`;
+    const trimmedName = pName.trim();
+    const safeImageUrl = sanitizeImageUrl(pImageUrl);
+    const matchedCategory = categories.find((c) => c.id === pCategoryId);
+
     const nextProduct: Product = {
-      id: editingProduct ? editingProduct.id : `prod-${Date.now()}`,
-      name: pName.trim(),
+      id: productId,
+      productId,
+      vendorId: editingProduct?.vendorId || IN_HOUSE_VENDOR_ID,
+      vendorName: editingProduct?.vendorName || IN_HOUSE_VENDOR_NAME,
+      name: trimmedName,
+      title: trimmedName,
       categoryId: pCategoryId,
+      category: matchedCategory?.name || pCategoryId,
       subCategory: pSubCategory.trim() || 'General',
       price: priceNum,
       mrp: Math.max(priceNum, mrpNum),
+      stock: editingProduct?.stock ?? (pInStock ? 100 : 0),
       unit: pUnit.trim() || '1 Piece',
       moq: moqNum,
       inStock: pInStock,
+      isActive: editingProduct?.isActive ?? true,
+      approvalStatus: editingProduct?.approvalStatus || 'approved',
       ordersPlaced: editingProduct?.ordersPlaced || 'New Arrival',
       rating: editingProduct?.rating || '0.0 (0 reviews)',
       deliveryText: pDeliveryText.trim() || 'Est. delivery in 4–7 days',
@@ -225,9 +243,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         pDescription.trim() ||
         'Quality hardware supply sourced directly by Hardware House.',
       specifications: cleanedSpecs,
-      imageUrl: pImageUrl.trim() || undefined,
+      imageUrl: safeImageUrl,
+      images: safeImageUrl ? [safeImageUrl] : editingProduct?.images,
       artworkKey: pArtworkKey,
       popular: editingProduct?.popular ?? true,
+      createdAt: editingProduct?.createdAt || new Date().toISOString(),
     };
 
     onSaveProduct(nextProduct);
@@ -311,10 +331,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       return;
     }
     onSaveSettings({
+      ...settings,
       storeName: sName.trim() || 'Hardware House',
       location: sLocation.trim() || 'Dadri, Greater Noida',
       whatsappNumber: sWhatsapp.replace(/\D/g, '') || '917830831124',
       displayPhone: sDisplayPhone.trim() || '+91 7830831124',
+      supportPhone: sDisplayPhone.trim() || '+91 7830831124',
       address: sAddress.trim() || 'Dadri, Greater Noida',
       adminPin: cleanPin,
       freeDeliveryThreshold: Math.max(0, Number(sFreeThreshold) || 1500),

@@ -48,7 +48,14 @@ export const storeService = {
               Array.isArray(parsed.notifications)
                 ? parsed.notifications
                 : INITIAL_STORE_STATE.notifications,
-            cart: Array.isArray(parsed.cart) ? parsed.cart : [],
+            cart: Array.isArray(parsed.cart)
+              ? parsed.cart.map((c) => ({
+                  productId: c.productId,
+                  vendorId: c.vendorId || 'hardware-house-inhouse',
+                  vendorName: c.vendorName || 'Hardware House',
+                  quantity: c.quantity,
+                }))
+              : [],
             wishlist: Array.isArray(parsed.wishlist) ? parsed.wishlist : [],
             orders: Array.isArray(parsed.orders) ? parsed.orders : [],
             transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
@@ -154,6 +161,7 @@ export function buildProductInquiryMessage(
     `I want to enquire about this hardware item:`,
     ``,
     `*Product:* ${product.name}`,
+    `*Sold by:* ${product.vendorName || settings.storeName}`,
     `*Price:* ₹${product.price} / ${product.unit}`,
     `*Quantity:* ${count} units (MOQ: ${product.moq})`,
     `*Approx Total:* ₹${(product.price * count).toLocaleString('en-IN')}`,
@@ -166,7 +174,7 @@ export function buildOrderWhatsAppMessage(order: Order, settings: StoreSettings)
   const itemLines = order.items
     .map(
       (item, idx) =>
-        `${idx + 1}. ${item.name} (${item.unit}) x ${item.quantity} = ₹${item.subtotal.toLocaleString('en-IN')}`
+        `${idx + 1}. ${item.name} [${item.vendorName || settings.storeName}] (${item.unit}) x ${item.quantity} = ₹${item.subtotal.toLocaleString('en-IN')}`
     )
     .join('\n');
 

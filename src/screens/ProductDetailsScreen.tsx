@@ -164,6 +164,14 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
             {product.name}
           </h2>
 
+          {/* Vendor Attribution */}
+          <p className="mt-1.5 text-[12.5px] text-neutral-500">
+            Sold by:{' '}
+            <span className="font-semibold text-neutral-800">
+              {product.vendorName || settings.storeName}
+            </span>
+          </p>
+
           {/* Rating Row: Yellow star + 0.0 (0 reviews) > */}
           <button
             type="button"

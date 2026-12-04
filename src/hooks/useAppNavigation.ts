@@ -90,10 +90,13 @@ function isSameRoute(a: RouteState, b: RouteState): boolean {
   );
 }
 
-export function useAppNavigation() {
+export function useAppNavigation(enabled = true) {
   const [route, setRoute] = useState<RouteState>(() => {
     if (typeof window !== 'undefined' && window.location.hash) {
-      return parseHashToRoute(window.location.hash);
+      const h = window.location.hash.toLowerCase();
+      if (!h.startsWith('#/super-admin') && !h.startsWith('#/vendor-admin')) {
+        return parseHashToRoute(window.location.hash);
+      }
     }
     return DEFAULT_ROUTE;
   });
@@ -108,19 +111,18 @@ export function useAppNavigation() {
     routeRef.current = route;
   }, [route]);
 
-  // Ensure initial hash & history state exist
+  // Ensure initial hash & history state exist ONLY on storefront routes
   useEffect(() => {
+    if (!enabled) return;
     try {
+      const p = window.location.pathname.toLowerCase();
+      if (p.startsWith('/super-admin') || p.startsWith('/vendor-admin')) return;
       const initialHash = encodeRouteToHash(routeRef.current);
-      if (window.location.hash !== initialHash) {
-        window.history.replaceState({ route: routeRef.current }, '', initialHash);
-      } else {
-        window.history.replaceState({ route: routeRef.current }, '', initialHash);
-      }
+      window.history.replaceState({ route: routeRef.current }, '', initialHash);
     } catch {
       // Safe guard for restricted WebViews
     }
-  }, []);
+  }, [enabled]);
 
   const pushRoute = useCallback((next: RouteState) => {
     const current = routeRef.current;

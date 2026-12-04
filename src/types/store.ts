@@ -1,5 +1,7 @@
 export type TabId = 'home' | 'categories' | 'cart' | 'wallet' | 'profile';
 
+export type PortalView = 'storefront' | 'super-admin' | 'vendor-admin';
+
 export type ProfileSubScreen =
   | 'orders'
   | 'transactions'
@@ -34,24 +36,49 @@ export interface ProductSpec {
   value: string;
 }
 
+export type ApprovalStatus = 'approved' | 'pending' | 'rejected';
+
+export interface Vendor {
+  vendorId: string;
+  shopName: string;
+  ownerName: string;
+  phone: string;
+  city: string;
+  loginId: string;
+  password: string;
+  commissionPercent: number;
+  isActive: boolean;
+  createdAt: string;
+}
+
 export interface Product {
   id: string;
+  productId?: string;
+  vendorId: string;
+  vendorName: string;
   name: string;
+  title?: string;
   categoryId: string;
+  category?: string;
   subCategory: string;
   price: number;
   mrp: number;
+  stock: number;
   unit: string;
   moq: number;
   inStock: boolean;
+  isActive: boolean;
+  approvalStatus: ApprovalStatus;
   ordersPlaced: string;
   rating: string;
   deliveryText: string;
   description: string;
   specifications: ProductSpec[];
   imageUrl?: string;
+  images?: string[];
   artworkKey: ArtworkKey;
   popular?: boolean;
+  createdAt?: string;
 }
 
 export interface Category {
@@ -63,34 +90,58 @@ export interface Category {
 
 export interface CartItem {
   productId: string;
+  vendorId: string;
+  vendorName: string;
   quantity: number;
 }
 
-export type OrderStatus = 'Pending' | 'Confirmed' | 'Shipped' | 'Delivered';
+export type OrderStatus =
+  | 'Pending'
+  | 'Confirmed'
+  | 'Shipped'
+  | 'Delivered'
+  | 'Cancelled';
+
+export type VendorItemStatus =
+  | 'pending'
+  | 'packed'
+  | 'shipped'
+  | 'delivered'
+  | 'cancelled';
 
 export type PaymentMode = 'Cash on Delivery' | 'UPI on Delivery';
 
 export interface OrderItemSnapshot {
   productId: string;
+  vendorId: string;
+  vendorName: string;
   name: string;
+  title: string;
   unit: string;
   price: number;
   quantity: number;
+  qty: number;
   subtotal: number;
+  vendorItemStatus: VendorItemStatus;
 }
 
 export interface Order {
   id: string;
+  orderId: string;
   createdAt: string;
   customerName: string;
   mobile: string;
+  phone: string;
   address: string;
   paymentMode: PaymentMode;
+  paymentMethod: PaymentMode;
   items: OrderItemSnapshot[];
   subtotal: number;
   deliveryCharge: number;
   total: number;
+  totalAmount: number;
   status: OrderStatus;
+  orderStatus: OrderStatus;
 }
 
 export interface WalletTransaction {
@@ -126,10 +177,14 @@ export interface StoreSettings {
   location: string;
   whatsappNumber: string; // e.g. "917830831124"
   displayPhone: string;   // e.g. "+91 7830831124"
+  supportPhone: string;   // mirrors displayPhone for /storeSettings schema
   address: string;
   adminPin: string;
   freeDeliveryThreshold: number;
   deliveryCharge: number;
+  requireProductApproval: boolean;
+  defaultCommissionPercent: number;
+  announcementBanner: string;
 }
 
 export interface NotificationItem {
@@ -149,6 +204,7 @@ export interface ProductSuggestion {
 }
 
 export interface StoreState {
+  vendors: Vendor[];
   products: Product[];
   categories: Category[];
   banners: PromoBanner[];

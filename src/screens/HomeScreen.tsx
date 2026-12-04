@@ -18,12 +18,20 @@ import {
 import { BrandLogo, HardwareArtwork } from '../components/HardwareArtwork';
 import { ProductCard } from '../components/ProductCard';
 
+interface VendorFilterOption {
+  id: string;
+  name: string;
+}
+
 interface HomeScreenProps {
   settings: StoreSettings;
   categories: Category[];
   products: Product[];
   banners: PromoBanner[];
   notifications: NotificationItem[];
+  vendorOptions: VendorFilterOption[];
+  selectedVendorId: string;
+  onSelectVendor: (vendorId: string) => void;
   getCartQty: (productId: string) => number;
   onOpenProduct: (productId: string) => void;
   onOpenCategory: (categoryId: string) => void;
@@ -39,6 +47,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   products,
   banners,
   notifications,
+  vendorOptions,
+  selectedVendorId,
+  onSelectVendor,
   getCartQty,
   onOpenProduct,
   onOpenCategory,
@@ -89,6 +100,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       (p) =>
         p.name.toLowerCase().includes(trimmedQuery) ||
         p.subCategory.toLowerCase().includes(trimmedQuery) ||
+        p.vendorName.toLowerCase().includes(trimmedQuery) ||
         p.description.toLowerCase().includes(trimmedQuery) ||
         p.specifications.some(
           (s) =>
@@ -99,9 +111,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }, [products, trimmedQuery]);
 
   const popularProducts = useMemo(() => {
-    const featured = products.filter((p) => p.popular);
-    return featured.length >= 4 ? featured : products.slice(0, 8);
-  }, [products]);
+    const vendorScoped =
+      selectedVendorId === 'all'
+        ? products
+        : products.filter((p) => p.vendorId === selectedVendorId);
+    if (selectedVendorId !== 'all') return vendorScoped;
+    const featured = vendorScoped.filter((p) => p.popular);
+    return featured.length >= 4 ? featured : vendorScoped.slice(0, 8);
+  }, [products, selectedVendorId]);
 
   const homeCategoryTiles = useMemo(
     () => [
@@ -227,6 +244,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </section>
         ) : (
           <>
+            {/* Optional Global Announcement Banner from Super Admin */}
+            {settings.announcementBanner && settings.announcementBanner.trim() !== '' && (
+              <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-orange-50 border border-orange-200/70 text-[11.5px] font-semibold text-[#C2410C] text-center">
+                {settings.announcementBanner}
+              </div>
+            )}
+
             {/* Auto-Sliding Promotional Banner Carousel */}
             {banners.length > 0 && (
               <section className="px-4 pt-4">
@@ -334,11 +358,66 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </section>
 
+            {/* Shop by Vendor / Store Filter Row */}
+            {vendorOptions.length > 1 && (
+              <section className="px-4 pt-5">
+                <div className="flex items-center justify-between mb-2">
+                  <h2 className="text-[14px] font-bold text-neutral-900">
+                    Shop by Vendor / Store
+                  </h2>
+                  {selectedVendorId !== 'all' && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectVendor('all')}
+                      className="text-[11.5px] font-semibold text-[#E85D1A]"
+                    >
+                      Show All
+                    </button>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                  <button
+                    type="button"
+                    onClick={() => onSelectVendor('all')}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                      selectedVendorId === 'all'
+                        ? 'bg-[#E85D1A] text-white'
+                        : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200/70'
+                    }`}
+                  >
+                    All Stores
+                  </button>
+                  {vendorOptions.map((v) => {
+                    const active = selectedVendorId === v.id;
+                    return (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => onSelectVendor(v.id)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                          active
+                            ? 'bg-[#E85D1A] text-white'
+                            : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200/70'
+                        }`}
+                      >
+                        {v.name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
             {/* Popular Hardware Products — 2-Column Grid */}
-            <section className="px-4 pt-6">
+            <section className="px-4 pt-5">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="text-[16px] font-bold text-neutral-900">
-                  Popular Hardware Products
+                  {selectedVendorId === 'all'
+                    ? 'Popular Hardware Products'
+                    : `${
+                        vendorOptions.find((v) => v.id === selectedVendorId)?.name ||
+                        'Store'
+                      } Products`}
                 </h2>
                 <button
                   type="button"
@@ -350,18 +429,33 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </button>
               </div>
 
-              <div className="grid grid-cols-2 gap-x-3 gap-y-4">
-                {popularProducts.map((product) => (
-                  <ProductCard
-                    key={product.id}
-                    product={product}
-                    cartQty={getCartQty(product.id)}
-                    onOpen={onOpenProduct}
-                    onAdd={onAddToCart}
-                    onUpdateQty={onUpdateCartQty}
-                  />
-                ))}
-              </div>
+              {popularProducts.length === 0 ? (
+                <div className="py-10 text-center bg-neutral-50 rounded-2xl border border-neutral-100 px-4">
+                  <p className="text-sm font-semibold text-neutral-700">
+                    No active products in this store yet
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onSelectVendor('all')}
+                    className="mt-2 text-xs font-bold text-[#E85D1A]"
+                  >
+                    Browse All Stores
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+                  {popularProducts.map((product) => (
+                    <ProductCard
+                      key={product.id}
+                      product={product}
+                      cartQty={getCartQty(product.id)}
+                      onOpen={onOpenProduct}
+                      onAdd={onAddToCart}
+                      onUpdateQty={onUpdateCartQty}
+                    />
+                  ))}
+                </div>
+              )}
             </section>
           </>
         )}

@@ -9,6 +9,9 @@ interface CategoriesScreenProps {
   products: Product[];
   selectedCategoryId: string;
   selectedSubCategory: string;
+  vendorOptions: { id: string; name: string }[];
+  selectedVendorId: string;
+  onSelectVendor: (vendorId: string) => void;
   getCartQty: (productId: string) => number;
   onSelectCategory: (categoryId: string, subCategory?: string) => void;
   onOpenProduct: (productId: string) => void;
@@ -21,6 +24,9 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
   products,
   selectedCategoryId,
   selectedSubCategory,
+  vendorOptions,
+  selectedVendorId,
+  onSelectVendor,
   getCartQty,
   onSelectCategory,
   onOpenProduct,
@@ -57,13 +63,16 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
         activeCategory.id === 'all' ||
         selectedSubCategory === 'All' ||
         p.subCategory === selectedSubCategory;
+      const vendorMatch =
+        selectedVendorId === 'all' || p.vendorId === selectedVendorId;
       const queryMatch =
         !q ||
         p.name.toLowerCase().includes(q) ||
+        p.vendorName.toLowerCase().includes(q) ||
         p.subCategory.toLowerCase().includes(q);
-      return catMatch && subMatch && queryMatch;
+      return catMatch && subMatch && vendorMatch && queryMatch;
     });
-  }, [products, activeCategory.id, selectedSubCategory, query]);
+  }, [products, activeCategory.id, selectedSubCategory, selectedVendorId, query]);
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -157,7 +166,7 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
           })}
         </aside>
 
-        {/* Right Pane: Sub-Category Filter Buttons + 2-Column Product Cards */}
+        {/* Right Pane: Sub-Category Filter Buttons + Vendor Filter + 2-Column Product Cards */}
         <main className="flex-1 flex flex-col min-w-0 bg-white overflow-hidden">
           {subCategoryTabs.length > 0 && (
             <div className="shrink-0 px-3 pt-2.5 pb-2 border-b border-neutral-100 flex items-center gap-2 overflow-x-auto no-scrollbar">
@@ -178,6 +187,27 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
                   </button>
                 );
               })}
+            </div>
+          )}
+
+          {vendorOptions.length > 1 && (
+            <div className="shrink-0 px-3 py-2 border-b border-neutral-100 flex items-center justify-between gap-2 bg-[#FAFAFB]">
+              <span className="text-[11px] font-semibold text-neutral-500 shrink-0">
+                Store:
+              </span>
+              <select
+                aria-label="Filter by Vendor"
+                value={selectedVendorId}
+                onChange={(e) => onSelectVendor(e.target.value)}
+                className="flex-1 h-8 px-2.5 rounded-lg border border-neutral-200 bg-white text-[11.5px] font-semibold text-neutral-800 focus:outline-none focus:border-[#E85D1A]"
+              >
+                <option value="all">All Hardware Stores</option>
+                {vendorOptions.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
             </div>
           )}
 

@@ -226,6 +226,12 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                       <h3 className="text-[13.5px] font-semibold text-neutral-900 leading-snug line-clamp-2">
                         {product.name}
                       </h3>
+                      <p className="text-[11px] text-neutral-500 mt-0.5 truncate">
+                        Sold by:{' '}
+                        <span className="font-semibold text-neutral-700">
+                          {product.vendorName || settings.storeName}
+                        </span>
+                      </p>
                       <p className="text-[11px] text-neutral-500 mt-0.5">
                         ₹{product.price} / {product.unit} · MOQ {product.moq}
                       </p>
