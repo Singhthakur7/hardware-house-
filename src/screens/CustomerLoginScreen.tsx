@@ -27,14 +27,16 @@ type LoginStep = 'phone' | 'otp' | 'profile';
 interface CustomerLoginScreenProps {
   settings: StoreSettings;
   reasonMessage?: string;
+  strictGate?: boolean;
   onLoginSuccess: (session: CustomerAuthSession) => void;
-  onBackToStore: () => void;
+  onBackToStore?: () => void;
   onShowToast: (text: string, type?: 'success' | 'info' | 'error') => void;
 }
 
 export const CustomerLoginScreen: React.FC<CustomerLoginScreenProps> = ({
   settings,
   reasonMessage,
+  strictGate = false,
   onLoginSuccess,
   onBackToStore,
   onShowToast,
@@ -127,14 +129,21 @@ export const CustomerLoginScreen: React.FC<CustomerLoginScreenProps> = ({
         return;
       }
 
-      // Returning customer with complete Name & Email -> Instant Login!
-      if (!result.isNewUser && result.customer) {
+      // Returning customer with complete Name & valid Email -> Instant Login!
+      const custName = (result.customer?.name || '').trim();
+      const custEmail = (result.customer?.email || '').trim().toLowerCase();
+      if (
+        !result.isNewUser &&
+        result.customer &&
+        custName.length >= 2 &&
+        isValidEmailAddress(custEmail)
+      ) {
         const cust = result.customer;
         const session = saveCustomerSession({
           id: cust.id,
           phone: cleanPhone,
-          name: (cust.name || '').trim(),
-          email: (cust.email || '').trim(),
+          name: custName,
+          email: custEmail,
           shop_name: cust.shop_name || '',
           address: cust.address || '',
           city: cust.city || '',
@@ -195,15 +204,21 @@ export const CustomerLoginScreen: React.FC<CustomerLoginScreenProps> = ({
       <div className="app-viewport relative w-full md:max-w-[430px] md:min-h-[min(780px,calc(100dvh-32px))] md:rounded-[30px] md:shadow-2xl md:border md:border-neutral-300/80 bg-[#FAFAFB] overflow-hidden flex flex-col">
         {/* Top Brand Gradient Header */}
         <header className="brand-gradient safe-top px-4 pt-3 pb-7 text-white rounded-b-[28px] shadow-sm">
-          <div className="flex items-center justify-between">
-            <button
-              type="button"
-              onClick={onBackToStore}
-              className="h-9 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 active:scale-95 transition"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Store</span>
-            </button>
+          <div
+            className={`flex items-center ${
+              strictGate ? 'justify-center' : 'justify-between'
+            }`}
+          >
+            {!strictGate && onBackToStore && (
+              <button
+                type="button"
+                onClick={onBackToStore}
+                className="h-9 px-3 rounded-full bg-white/15 hover:bg-white/25 text-white text-xs font-semibold inline-flex items-center gap-1.5 active:scale-95 transition"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                <span>Store</span>
+              </button>
+            )}
             <span className="inline-flex items-center gap-1 text-[11px] font-bold text-orange-100">
               <ShieldCheck className="w-3.5 h-3.5" />
               <span>Secure OTP Login</span>
@@ -488,15 +503,17 @@ export const CustomerLoginScreen: React.FC<CustomerLoginScreenProps> = ({
             )}
           </div>
 
-          <div className="mt-5 text-center">
-            <button
-              type="button"
-              onClick={onBackToStore}
-              className="text-xs font-semibold text-neutral-500 hover:text-neutral-800 transition"
-            >
-              Continue browsing without logging in
-            </button>
-          </div>
+          {!strictGate && onBackToStore && (
+            <div className="mt-5 text-center">
+              <button
+                type="button"
+                onClick={onBackToStore}
+                className="text-xs font-semibold text-neutral-500 hover:text-neutral-800 transition"
+              >
+                Continue browsing without logging in
+              </button>
+            </div>
+          )}
         </main>
       </div>
     </div>

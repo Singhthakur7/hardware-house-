@@ -47,10 +47,16 @@ interface OneSignalInstance {
   };
 }
 
+interface HardwareHouseAndroidBridge {
+  loginUser?: (externalUserId: string) => void;
+  logoutUser?: () => void;
+}
+
 declare global {
   interface Window {
     OneSignalDeferred?: Array<(oneSignal: OneSignalInstance) => void | Promise<void>>;
     OneSignal?: OneSignalInstance;
+    HardwareHouseAndroid?: HardwareHouseAndroidBridge;
   }
 }
 
@@ -212,6 +218,16 @@ export async function requestPushAlertPermission(): Promise<{
 export function identifyCustomerPushUser(phone: string): void {
   const cleanPhone = normalizePhoneForPush(phone);
   if (!cleanPhone) return;
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.HardwareHouseAndroid?.loginUser === 'function'
+    ) {
+      window.HardwareHouseAndroid.loginUser(cleanPhone);
+    }
+  } catch {
+    // Fail-safe for Android WebView bridge
+  }
   initPushNotifications();
   enqueueOneSignalTask(async (oneSignal) => {
     await oneSignal.login(cleanPhone);
@@ -227,6 +243,16 @@ export function identifyCustomerPushUser(phone: string): void {
 export function identifyVendorPushUser(vendorCode: string): void {
   const cleanCode = String(vendorCode || '').trim().toUpperCase();
   if (!cleanCode) return;
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.HardwareHouseAndroid?.loginUser === 'function'
+    ) {
+      window.HardwareHouseAndroid.loginUser(cleanCode);
+    }
+  } catch {
+    // Fail-safe for Android WebView bridge
+  }
   initPushNotifications();
   enqueueOneSignalTask(async (oneSignal) => {
     await oneSignal.login(cleanCode);
@@ -240,6 +266,16 @@ export function identifyVendorPushUser(vendorCode: string): void {
  * Tags & identifies the Super Admin.
  */
 export function identifyAdminPushUser(): void {
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.HardwareHouseAndroid?.loginUser === 'function'
+    ) {
+      window.HardwareHouseAndroid.loginUser('SUPER_ADMIN');
+    }
+  } catch {
+    // Fail-safe for Android WebView bridge
+  }
   initPushNotifications();
   enqueueOneSignalTask(async (oneSignal) => {
     await oneSignal.login('SUPER_ADMIN');
@@ -250,9 +286,19 @@ export function identifyAdminPushUser(): void {
 }
 
 /**
- * Clears push identity on logout.
+ * Clears push identity on logout (both Web OneSignal & Android APK bridge).
  */
 export function logoutPushUser(): void {
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.HardwareHouseAndroid?.logoutUser === 'function'
+    ) {
+      window.HardwareHouseAndroid.logoutUser();
+    }
+  } catch {
+    // Fail-safe for Android WebView bridge
+  }
   enqueueOneSignalTask(async (oneSignal) => {
     await oneSignal.logout();
   });

@@ -65,8 +65,10 @@ import { AdminPanel } from './screens/AdminPanel';
 import { SuperAdminPortal } from './portals/SuperAdminPortal';
 import { VendorAdminPortal } from './portals/VendorAdminPortal';
 import { CustomerLoginScreen } from './screens/CustomerLoginScreen';
+import { BrandLogo } from './components/HardwareArtwork';
 import {
   clearCustomerSession,
+  isCustomerSessionComplete,
   loadCustomerSession,
   normalizeIndianPhone,
   updateCustomerSessionFields,
@@ -134,6 +136,7 @@ export default function App() {
   });
   const [customerSession, setCustomerSession] =
     useState<CustomerAuthSession | null>(() => loadCustomerSession());
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
   const [loginRedirect, setLoginRedirect] = useState<{
     target: 'home' | 'checkout' | 'cart-drawer' | 'orders' | 'profile';
     reason?: string;
@@ -151,6 +154,7 @@ export default function App() {
 
   const [showSplash, setShowSplash] = useState<boolean>(() => {
     if (detectPortalFromUrl() !== 'storefront') return false;
+    if (!isCustomerSessionComplete(loadCustomerSession())) return false;
     try {
       return !window.sessionStorage.getItem(SPLASH_SESSION_KEY);
     } catch {
@@ -164,6 +168,33 @@ export default function App() {
   );
   const toastTimerRef = useRef<number | null>(null);
 
+  const isCustomerAuthenticated = isCustomerSessionComplete(customerSession);
+
+  // Verify persistent localStorage customer session on mount before unlocking any customer route
+  useEffect(() => {
+    const verified = loadCustomerSession();
+    if (isCustomerSessionComplete(verified) && verified) {
+      setCustomerSession(verified);
+      setStore((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          id: verified.id || prev.profile.id,
+          name: verified.name,
+          email: verified.email,
+          phone: verified.phone,
+          shopName: verified.shop_name || prev.profile.shopName || '',
+          address: verified.address || prev.profile.address || '',
+          city: verified.city || prev.profile.city || '',
+          pincode: verified.pincode || prev.profile.pincode || '',
+        },
+      }));
+    } else {
+      setCustomerSession(null);
+    }
+    setAuthChecked(true);
+  }, []);
+
   const {
     route,
     goBack,
@@ -176,7 +207,9 @@ export default function App() {
     closeModal,
     openAdmin,
     closeAdmin,
-  } = useAppNavigation(portalView === 'storefront');
+  } = useAppNavigation(
+    portalView === 'storefront' && authChecked && isCustomerAuthenticated
+  );
 
   // Keep portalView synced with browser back/forward & hash changes
   useEffect(() => {
@@ -190,6 +223,18 @@ export default function App() {
       window.removeEventListener('hashchange', syncPortal);
     };
   }, []);
+
+  // Automatically unlock /login if user already has a valid verified session
+  useEffect(() => {
+    if (authChecked && portalView === 'customer-login' && isCustomerAuthenticated) {
+      setPortalView('storefront');
+      try {
+        window.history.replaceState({ portal: 'storefront' }, '', '/#/home');
+      } catch {
+        // ignore
+      }
+    }
+  }, [authChecked, portalView, isCustomerAuthenticated]);
 
   // Subscribe to live store data sync
   useEffect(() => {
@@ -207,11 +252,10 @@ export default function App() {
   // Initialize push notifications safely once on load & tag verified customer on storefront
   useEffect(() => {
     initPushNotifications();
-    const activePhone = customerSession?.phone || store.profile.phone;
-    if (portalView === 'storefront' && activePhone) {
-      identifyCustomerPushUser(activePhone);
+    if (portalView === 'storefront' && isCustomerAuthenticated && customerSession?.phone) {
+      identifyCustomerPushUser(customerSession.phone);
     }
-  }, [portalView, customerSession?.phone, store.profile.phone]);
+  }, [portalView, isCustomerAuthenticated, customerSession?.phone]);
 
   const showToast = useCallback(
     (text: string, type: 'success' | 'info' | 'error' = 'success') => {
@@ -307,6 +351,8 @@ export default function App() {
           setTimeout(() => openProfileSubScreen('orders'), 40);
         } else if (redirect?.target === 'profile') {
           navigateTab('profile');
+        } else {
+          navigateTab('home');
         }
       }, 30);
     },
@@ -911,7 +957,15 @@ export default function App() {
     setCustomerSession(null);
     logoutPushUser();
     setStore((prev) => storeService.resetCustomerData(prev));
+    setConfirmedOrder(null);
+    setLoginRedirect(null);
     closeModal();
+    setPortalView('customer-login');
+    try {
+      window.history.replaceState({ portal: 'customer-login' }, '', '/login');
+    } catch {
+      // ignore in restricted WebView
+    }
     showToast('Logged out successfully', 'info');
   }, [closeModal, showToast]);
 
@@ -1182,18 +1236,34 @@ export default function App() {
     );
   }
 
-  // ==================== PORTAL 3: DEDICATED CUSTOMER OTP LOGIN (/login) ====================
-  if (portalView === 'customer-login') {
+  // ==================== AUTH CHECK LOADING STATE (PREVENTS FLASH OF PROTECTED CONTENT) ====================
+  if (!authChecked) {
+    return (
+      <div className="min-h-[100dvh] w-full bg-neutral-200/80 md:py-4 flex items-center justify-center">
+        <div className="app-viewport relative w-full md:max-w-[430px] md:h-[min(860px,calc(100dvh-32px))] md:rounded-[30px] md:shadow-2xl md:border md:border-neutral-300/80 bg-white overflow-hidden flex flex-col items-center justify-center px-6 text-center">
+          <div className="w-20 h-20 rounded-2xl bg-orange-50 border border-orange-100 p-2 shadow-sm flex items-center justify-center">
+            <BrandLogo className="w-full h-full" />
+          </div>
+          <p className="mt-4 text-[17px] font-extrabold tracking-tight text-neutral-900">
+            {liveSettings.storeName}
+          </p>
+          <div className="mt-3 w-6 h-6 rounded-full border-2 border-orange-200 border-t-[#E85D1A] animate-spin" />
+        </div>
+      </div>
+    );
+  }
+
+  // ==================== STRICT FULL-SCREEN CUSTOMER LOGIN GATE ====================
+  // Unauthenticated visitors on ANY customer route (/, /categories, /cart, /orders, /search, /product/*, /login)
+  // see ONLY the Full-Screen Customer Login Screen — zero Header, zero BottomNav, zero Menus, zero Products.
+  if (!isCustomerAuthenticated || portalView === 'customer-login') {
     return (
       <>
         <CustomerLoginScreen
           settings={liveSettings}
           reasonMessage={loginRedirect?.reason}
+          strictGate={true}
           onLoginSuccess={handleCustomerLoginSuccess}
-          onBackToStore={() => {
-            setLoginRedirect(null);
-            navigateToPortal('storefront');
-          }}
           onShowToast={showToast}
         />
         <Toast toast={toast} />

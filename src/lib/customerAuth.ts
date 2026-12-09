@@ -57,19 +57,33 @@ export function isValidEmailAddress(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
 }
 
+export function isCustomerSessionComplete(
+  session: Partial<CustomerAuthSession> | null | undefined
+): boolean {
+  if (!session) return false;
+  const cleanPhone = normalizeIndianPhone(session.phone || '');
+  const cleanName = String(session.name || '').trim();
+  const cleanEmail = String(session.email || '').trim();
+  return (
+    isValidIndianPhone(cleanPhone) &&
+    cleanName.length >= 2 &&
+    isValidEmailAddress(cleanEmail)
+  );
+}
+
 export function loadCustomerSession(): CustomerAuthSession | null {
   if (typeof window === 'undefined') return null;
   try {
     const raw = window.localStorage.getItem(SESSION_KEYS.customerAuth);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<CustomerAuthSession>;
+    if (!isCustomerSessionComplete(parsed)) return null;
     const cleanPhone = normalizeIndianPhone(parsed.phone || '');
-    if (!cleanPhone || !parsed.name?.trim()) return null;
     return {
       id: parsed.id,
       phone: cleanPhone,
-      name: parsed.name.trim(),
-      email: (parsed.email || '').trim(),
+      name: (parsed.name || '').trim(),
+      email: (parsed.email || '').trim().toLowerCase(),
       shop_name: parsed.shop_name || '',
       address: parsed.address || '',
       city: parsed.city || '',
