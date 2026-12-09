@@ -446,6 +446,90 @@ export const HardwareArtwork: React.FC<ArtworkProps> = ({
         </svg>
       );
 
+    case 'upvc-pipe':
+    case 'cat-pipes':
+      return (
+        <svg viewBox="0 0 240 240" className={className} fill="none" aria-hidden="true">
+          <rect width="240" height="240" rx="20" fill="#EFF6FF" />
+          {/* uPVC Pipe 1 */}
+          <g transform="translate(26, 62) rotate(-12)">
+            <rect x="0" y="0" width="176" height="36" rx="18" fill="#E2E8F0" stroke="#94A3B8" strokeWidth="2.5" />
+            <rect x="20" y="7" width="136" height="5" rx="2.5" fill="#2563EB" />
+            <ellipse cx="170" cy="18" rx="9" ry="18" fill="#1E293B" stroke="#94A3B8" strokeWidth="2.5" />
+          </g>
+          {/* CPVC Pipe 2 */}
+          <g transform="translate(36, 128) rotate(8)">
+            <rect x="0" y="0" width="166" height="34" rx="17" fill="#FEF3C7" stroke="#D97706" strokeWidth="2.5" />
+            <rect x="18" y="7" width="130" height="5" rx="2.5" fill="#DC2626" />
+            <ellipse cx="160" cy="17" rx="8" ry="17" fill="#78350F" stroke="#D97706" strokeWidth="2.5" />
+          </g>
+        </svg>
+      );
+
+    case 'opc-cement':
+    case 'cat-cement-plywood':
+      return (
+        <svg viewBox="0 0 240 240" className={className} fill="none" aria-hidden="true">
+          <rect width="240" height="240" rx="20" fill="#FEFCE8" />
+          {/* Cement 50Kg Sack */}
+          <rect x="52" y="34" width="136" height="172" rx="16" fill="#FACC15" stroke="#CA8A04" strokeWidth="3" />
+          <rect x="52" y="68" width="136" height="56" fill="#1E293B" />
+          <text x="120" y="94" textAnchor="middle" fill="#FACC15" fontSize="16" fontWeight="900" fontFamily="sans-serif">
+            OPC 53 GRADE
+          </text>
+          <text x="120" y="113" textAnchor="middle" fill="#FFFFFF" fontSize="11" fontWeight="700" fontFamily="sans-serif">
+            PORTLAND CEMENT
+          </text>
+          <rect x="78" y="144" width="84" height="28" rx="8" fill="#CA8A04" />
+          <text x="120" y="163" textAnchor="middle" fill="#FFFFFF" fontSize="13" fontWeight="800" fontFamily="sans-serif">
+            50 KG BAG
+          </text>
+        </svg>
+      );
+
+    case 'marine-plywood':
+      return (
+        <svg viewBox="0 0 240 240" className={className} fill="none" aria-hidden="true">
+          <rect width="240" height="240" rx="20" fill="#FFFBEB" />
+          {/* Stacked BWP Plywood Boards */}
+          <rect x="36" y="54" width="152" height="112" rx="8" fill="#B45309" stroke="#78350F" strokeWidth="2.5" />
+          <rect x="44" y="64" width="152" height="112" rx="8" fill="#D97706" stroke="#92400E" strokeWidth="2.5" />
+          <rect x="52" y="74" width="152" height="112" rx="8" fill="#F59E0B" stroke="#B45309" strokeWidth="2.5" />
+          <rect x="70" y="106" width="116" height="44" rx="6" fill="#78350F" />
+          <text x="128" y="126" textAnchor="middle" fill="#FEF3C7" fontSize="12" fontWeight="800" fontFamily="sans-serif">
+            BWP 710 MARINE
+          </text>
+          <text x="128" y="142" textAnchor="middle" fill="#FDE68A" fontSize="10" fontWeight="700" fontFamily="sans-serif">
+            8x4 FT · CALIBRATED
+          </text>
+        </svg>
+      );
+
+    case 'acrylic-paint':
+    case 'cat-paints':
+      return (
+        <svg viewBox="0 0 240 240" className={className} fill="none" aria-hidden="true">
+          <rect width="240" height="240" rx="20" fill="#FFF1F2" />
+          {/* Paint Bucket Handle */}
+          <path d="M58 84 C58 38, 182 38, 182 84" stroke="#64748B" strokeWidth="5" strokeLinecap="round" fill="none" />
+          {/* Paint Bucket Body */}
+          <path d="M54 74 L186 74 L174 196 C173 202 167 206 160 206 L80 206 C73 206 67 202 66 196 Z" fill="#FFFFFF" stroke="#CBD5E1" strokeWidth="3" />
+          <rect x="48" y="64" width="144" height="16" rx="8" fill="#E85D1A" />
+          {/* Paint Drips & Brand Band */}
+          <path d="M62 80 L178 80 L175 136 L65 136 Z" fill="#E85D1A" />
+          <text x="120" y="106" textAnchor="middle" fill="#FFFFFF" fontSize="14" fontWeight="900" fontFamily="sans-serif">
+            ACRYLIC EMULSION
+          </text>
+          <text x="120" y="124" textAnchor="middle" fill="#FEF08A" fontSize="10" fontWeight="700" fontFamily="sans-serif">
+            INTERIOR &amp; EXTERIOR
+          </text>
+          <rect x="86" y="156" width="68" height="24" rx="6" fill="#F1F5F9" />
+          <text x="120" y="172" textAnchor="middle" fill="#0F172A" fontSize="11" fontWeight="800" fontFamily="sans-serif">
+            1L / 4L / 20L
+          </text>
+        </svg>
+      );
+
     case 'cat-all':
     default:
       return (

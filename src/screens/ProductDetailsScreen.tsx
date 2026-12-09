@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   BadgeCheck,
@@ -10,7 +10,7 @@ import {
   Star,
   Truck,
 } from 'lucide-react';
-import { Product, StoreSettings } from '../types/store';
+import { Product, ProductVariant, StoreSettings } from '../types/store';
 import {
   buildProductInquiryMessage,
   buildWhatsAppUrl,
@@ -23,10 +23,14 @@ interface ProductDetailsScreenProps {
   product: Product;
   settings: StoreSettings;
   isWishlisted: boolean;
-  existingCartQty: number;
+  getVariantCartQty: (productId: string, variantId?: string) => number;
   onBack: () => void;
   onToggleWishlist: (productId: string) => void;
-  onAddToCartWithQty: (product: Product, qty: number) => void;
+  onAddToCartWithQty: (
+    product: Product,
+    qty: number,
+    variant: ProductVariant
+  ) => void;
   onShowToast: (text: string, type?: 'success' | 'info' | 'error') => void;
 }
 
@@ -34,23 +38,59 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
   product,
   settings,
   isWishlisted,
-  existingCartQty,
+  getVariantCartQty,
   onBack,
   onToggleWishlist,
   onAddToCartWithQty,
   onShowToast,
 }) => {
+  const variants: ProductVariant[] = useMemo(() => {
+    if (Array.isArray(product.variants) && product.variants.length > 0) {
+      return product.variants;
+    }
+    return [
+      {
+        id: `${product.id}-default`,
+        label: product.unit,
+        unit: product.unit,
+        brand: product.vendorName || settings.storeName,
+        price: product.price,
+        mrp: product.mrp,
+        stock: product.stock || 50,
+        sku: `HH-${product.id.slice(0, 6).toUpperCase()}`,
+      },
+    ];
+  }, [product, settings.storeName]);
+
+  const [selectedVariantId, setSelectedVariantId] = useState<string>(
+    () => variants[0].id
+  );
+  const selectedVariant = useMemo(
+    () =>
+      variants.find((v) => v.id === selectedVariantId) || variants[0],
+    [variants, selectedVariantId]
+  );
+
+  const existingVariantQty = getVariantCartQty(product.id, selectedVariant.id);
+
   const [quantity, setQuantity] = useState<number>(
-    existingCartQty >= product.moq ? existingCartQty : product.moq
+    existingVariantQty >= product.moq ? existingVariantQty : product.moq
   );
   const [showAllSpecs, setShowAllSpecs] = useState(true);
 
   useEffect(() => {
-    setQuantity(existingCartQty >= product.moq ? existingCartQty : product.moq);
+    setSelectedVariantId(variants[0].id);
     setShowAllSpecs(true);
-  }, [product.id, product.moq, existingCartQty]);
+  }, [product.id, variants]);
 
-  const discount = getDiscountPercent(product.price, product.mrp);
+  useEffect(() => {
+    setQuantity(
+      existingVariantQty >= product.moq ? existingVariantQty : product.moq
+    );
+  }, [selectedVariant.id, product.moq, existingVariantQty]);
+
+  const discount = getDiscountPercent(selectedVariant.price, selectedVariant.mrp);
+  const isVariantInStock = product.inStock && selectedVariant.stock > 0;
 
   const visibleSpecs = showAllSpecs
     ? product.specifications
@@ -70,20 +110,32 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
   };
 
   const handleIncrement = () => {
+    if (selectedVariant.stock > 0 && quantity >= selectedVariant.stock) {
+      onShowToast(
+        `Maximum available stock for ${selectedVariant.label} is ${selectedVariant.stock} units`,
+        'info'
+      );
+      return;
+    }
     setQuantity((q) => q + 1);
   };
 
   const handleWhatsAppEnquiry = () => {
-    const msg = buildProductInquiryMessage(product, settings, quantity);
+    const msg = buildProductInquiryMessage(
+      product,
+      settings,
+      quantity,
+      selectedVariant
+    );
     openExternalSafe(buildWhatsAppUrl(settings.whatsappNumber, msg));
   };
 
   const handleAddClick = () => {
-    if (!product.inStock) {
-      onShowToast('This item is currently out of stock', 'error');
+    if (!isVariantInStock) {
+      onShowToast('This variant is currently out of stock', 'error');
       return;
     }
-    onAddToCartWithQty(product, quantity);
+    onAddToCartWithQty(product, quantity, selectedVariant);
   };
 
   return (
@@ -152,7 +204,7 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
               </span>
             )}
             <span className="absolute bottom-2.5 right-3 text-[11px] font-semibold text-neutral-500 bg-white/90 px-2.5 py-1 rounded-md border border-neutral-200/70">
-              {product.unit}
+              {selectedVariant.unit}
             </span>
           </div>
         </div>
@@ -164,12 +216,16 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
             {product.name}
           </h2>
 
-          {/* Vendor Attribution */}
+          {/* Vendor & Brand / SKU Attribution */}
           <p className="mt-1.5 text-[12.5px] text-neutral-500">
             Sold by:{' '}
             <span className="font-semibold text-neutral-800">
               {product.vendorName || settings.storeName}
             </span>
+            <span aria-hidden="true"> · </span>
+            <span>Brand: {selectedVariant.brand}</span>
+            <span aria-hidden="true"> · </span>
+            <span className="tabular-nums">SKU: {selectedVariant.sku}</span>
           </p>
 
           {/* Rating Row: Yellow star + 0.0 (0 reviews) > */}
@@ -197,35 +253,111 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
             <span>{product.ordersPlaced}</span>
           </div>
 
-          {/* Price Row: ₹235 (Incl. of all taxes) */}
+          {/* Price Row: Live updates with selected variant */}
           <div className="mt-3.5 flex items-baseline gap-2 flex-wrap tabular-nums">
             <span className="text-[26px] font-extrabold text-neutral-950 leading-none">
-              ₹{product.price}
+              ₹{selectedVariant.price}
             </span>
             <span className="text-[13px] text-neutral-400 font-normal">
               (Incl. of all taxes)
             </span>
-            {product.mrp > product.price && (
+            {selectedVariant.mrp > selectedVariant.price && (
               <span className="text-[13px] text-neutral-400 line-through">
-                ₹{product.mrp}
+                ₹{selectedVariant.mrp}
               </span>
             )}
           </div>
 
+          {/* Dynamic Product Variants Selector (Size / Brand / Unit) */}
+          <section className="mt-4 pt-3 border-t border-neutral-100">
+            <div className="flex items-center justify-between mb-2">
+              <span className="text-[13px] font-bold text-neutral-900">
+                Select Size / Brand / Unit
+              </span>
+              <span className="text-[11.5px] text-neutral-500 tabular-nums">
+                {variants.length} {variants.length === 1 ? 'option' : 'options'}
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2">
+              {variants.map((variant) => {
+                const isSelected = variant.id === selectedVariant.id;
+                const variantCartQty = getVariantCartQty(product.id, variant.id);
+                return (
+                  <button
+                    key={variant.id}
+                    type="button"
+                    onClick={() => setSelectedVariantId(variant.id)}
+                    className={`w-full px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition active:scale-[0.99] ${
+                      isSelected
+                        ? 'border-[#E85D1A] bg-[#FFF7F2] shadow-2xs'
+                        : 'border-neutral-200 bg-white hover:border-neutral-300'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span
+                          className={`text-[13px] font-bold truncate ${
+                            isSelected ? 'text-[#E85D1A]' : 'text-neutral-900'
+                          }`}
+                        >
+                          {variant.label}
+                        </span>
+                        {variantCartQty > 0 && (
+                          <span className="text-[11px] font-semibold text-[#16A34A] shrink-0">
+                            · {variantCartQty} in cart
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11.5px] text-neutral-500 truncate mt-0.5">
+                        {variant.brand} · {variant.unit} ·{' '}
+                        <span
+                          className={
+                            variant.stock > 0
+                              ? 'text-[#15803D] font-medium'
+                              : 'text-rose-600 font-medium'
+                          }
+                        >
+                          {variant.stock > 0
+                            ? `${variant.stock} in stock`
+                            : 'Out of stock'}
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="text-right shrink-0 tabular-nums">
+                      <div className="text-[14.5px] font-extrabold text-neutral-950">
+                        ₹{variant.price}
+                      </div>
+                      {variant.mrp > variant.price && (
+                        <div className="text-[11px] text-neutral-400 line-through">
+                          ₹{variant.mrp}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
           {/* Minimum Order Text */}
-          <p className="mt-3 text-[13.5px] font-medium text-[#E85D1A]">
+          <p className="mt-3.5 text-[13.5px] font-medium text-[#E85D1A]">
             Minimum order: {product.moq} {product.moq === 1 ? 'unit' : 'units'}
           </p>
 
-          {/* In Stock + Circular - [qty] + Stepper */}
+          {/* In Stock + Live Stock Counter + Circular - [qty] + Stepper */}
           <div className="mt-2.5 flex items-center justify-between">
-            <span
-              className={`text-[14px] font-semibold ${
-                product.inStock ? 'text-[#16A34A]' : 'text-rose-600'
-              }`}
-            >
-              {product.inStock ? 'In Stock' : 'Out of Stock'}
-            </span>
+            <div>
+              <span
+                className={`text-[14px] font-semibold ${
+                  isVariantInStock ? 'text-[#16A34A]' : 'text-rose-600'
+                }`}
+              >
+                {isVariantInStock
+                  ? `In Stock (${selectedVariant.stock} available)`
+                  : 'Out of Stock'}
+              </span>
+            </div>
 
             <div className="flex items-center gap-2.5">
               <button
@@ -247,7 +379,7 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
                 type="button"
                 aria-label="Increase quantity"
                 onClick={handleIncrement}
-                disabled={!product.inStock}
+                disabled={!isVariantInStock}
                 className="w-[36px] h-[36px] rounded-full bg-[#FFF3E8] text-[#E85D1A] hover:bg-orange-100 flex items-center justify-center transition active:scale-95 disabled:opacity-40"
               >
                 <Plus className="w-4 h-4 stroke-[2.4]" />
@@ -302,7 +434,7 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
             </section>
           )}
 
-          {/* Est. Delivery Pill Box (Exact Screenshot 2 Match) */}
+          {/* Est. Delivery Box (Exact Screenshot 2 Match) */}
           <div className="mt-4 bg-[#EAF8EE] border border-[#BBF7D0] rounded-xl px-4 py-3 flex items-center gap-2.5 text-[#15803D]">
             <Truck className="w-[18px] h-[18px] shrink-0 stroke-[2]" />
             <span className="text-[13.5px] font-medium">{product.deliveryText}</span>
@@ -325,16 +457,18 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
         <button
           type="button"
           onClick={handleAddClick}
-          disabled={!product.inStock}
+          disabled={!isVariantInStock}
           className="w-full h-[48px] rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:bg-neutral-300 text-white font-bold text-[15px] shadow-md shadow-orange-500/20 flex items-center justify-center gap-2.5 active:scale-[0.985] transition-all"
         >
           <ShoppingCart className="w-[19px] h-[19px] stroke-[2.2]" />
-          <span>
-            {existingCartQty > 0
-              ? `Update Cart (${quantity} units · ₹${(
-                  product.price * quantity
+          <span className="truncate">
+            {existingVariantQty > 0
+              ? `Update Cart (${quantity} × ${selectedVariant.label} · ₹${(
+                  selectedVariant.price * quantity
                 ).toLocaleString('en-IN')})`
-              : `Add to Cart · ₹${(product.price * quantity).toLocaleString('en-IN')}`}
+              : `Add to Cart · ₹${(
+                  selectedVariant.price * quantity
+                ).toLocaleString('en-IN')}`}
           </span>
         </button>
       </div>

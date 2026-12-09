@@ -21,7 +21,12 @@ export const ProductCard: React.FC<ProductCardProps> = ({
   onAdd,
   onUpdateQty,
 }) => {
-  const discount = getDiscountPercent(product.price, product.mrp);
+  const primaryVariant = product.variants?.[0];
+  const displayPrice = primaryVariant ? primaryVariant.price : product.price;
+  const displayMrp = primaryVariant ? primaryVariant.mrp : product.mrp;
+  const displayUnit = primaryVariant ? primaryVariant.unit : product.unit;
+  const discount = getDiscountPercent(displayPrice, displayMrp);
+  const variantCount = product.variants?.length || 1;
 
   const handleDecrement = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -140,7 +145,10 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           </span>
         </p>
         <div className="mt-1 flex items-center justify-between gap-1 text-[11px] text-neutral-500">
-          <span className="truncate">{product.unit}</span>
+          <span className="truncate">
+            {displayUnit}
+            {variantCount > 1 ? ` · ${variantCount} options` : ''}
+          </span>
           {product.moq > 1 && (
             <span className="text-[10px] font-semibold text-[#E85D1A] shrink-0">
               MOQ {product.moq}
@@ -149,11 +157,11 @@ export const ProductCard: React.FC<ProductCardProps> = ({
         </div>
         <div className="mt-1.5 flex items-baseline gap-1.5 tabular-nums">
           <span className="text-[14px] font-extrabold text-neutral-950">
-            ₹{product.price}
+            ₹{displayPrice}
           </span>
-          {product.mrp > product.price && (
+          {displayMrp > displayPrice && (
             <span className="text-[11px] text-neutral-400 line-through">
-              ₹{product.mrp}
+              ₹{displayMrp}
             </span>
           )}
         </div>

@@ -16,6 +16,7 @@ import {
   Wallet,
 } from 'lucide-react';
 import {
+  CustomerAuthSession,
   ProfileSubScreen,
   StoreSettings,
   UserProfile,
@@ -36,6 +37,8 @@ interface ProfileScreenProps {
   onTriggerAdminPin: () => void;
   onOpenPortal: (portal: 'super-admin' | 'vendor-admin') => void;
   onShowToast: (text: string, type?: 'success' | 'info' | 'error') => void;
+  customerSession?: CustomerAuthSession | null;
+  onOpenCustomerLogin?: () => void;
 }
 
 export const ProfileScreen: React.FC<ProfileScreenProps> = ({
@@ -51,6 +54,8 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   onTriggerAdminPin,
   onOpenPortal,
   onShowToast,
+  customerSession = null,
+  onOpenCustomerLogin,
 }) => {
   // Hidden Admin Panel trigger: 5 taps on footer within 3 seconds
   const tapTimestampsRef = useRef<number[]>([]);
@@ -83,39 +88,73 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
   return (
     <div className="flex flex-col h-full bg-[#FAFAFB]">
       <div className="flex-1 overflow-y-auto no-scrollbar pb-8">
-        {/* Orange Gradient Top Header (Exact Video Match) */}
+        {/* Orange Gradient Top Header (Exact Video Match + Verified Customer Session) */}
         <div className="brand-gradient safe-top px-4 pt-4 pb-5 text-white rounded-b-[22px] shadow-sm">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h1 className="text-[20px] font-extrabold text-white truncate">
-                {profile.name}
-              </h1>
-              <p className="mt-0.5 text-[13.5px] font-medium text-orange-100 tabular-nums">
-                +91 {profile.phone}
-              </p>
+          {customerSession ? (
+            <>
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h1 className="text-[20px] font-extrabold text-white truncate">
+                      {profile.name || customerSession.name}
+                    </h1>
+                    <ShieldCheck className="w-4 h-4 text-emerald-300 shrink-0" />
+                  </div>
+                  <p className="mt-0.5 text-[13px] font-medium text-orange-100 tabular-nums">
+                    +91 {profile.phone || customerSession.phone}
+                  </p>
+                  {(profile.email || customerSession.email) && (
+                    <p className="text-[11.5px] text-orange-100/90 truncate">
+                      {profile.email || customerSession.email}
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={onEditProfile}
+                  className="shrink-0 px-3.5 py-1.5 rounded-full bg-white/20 hover:bg-white/30 text-white text-[12px] font-semibold backdrop-blur-xs active:scale-95 transition whitespace-nowrap"
+                >
+                  Edit Profile
+                </button>
+              </div>
+
+              {/* Editable Address Bar matching reference video */}
+              <button
+                type="button"
+                onClick={onEditProfile}
+                className="mt-4 w-full px-3.5 py-2.5 rounded-xl bg-white/18 hover:bg-white/24 flex items-center justify-between gap-2 text-left transition active:scale-[0.99]"
+              >
+                <span className="text-[12.5px] text-white/95 truncate">
+                  <span className="font-semibold">Add. </span>
+                  {profile.address || 'Add delivery address at checkout'}
+                </span>
+                <Pencil className="w-4 h-4 text-white shrink-0" />
+              </button>
+            </>
+          ) : (
+            <div className="space-y-3.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <h1 className="text-[20px] font-extrabold text-white truncate">
+                    Welcome to {settings.storeName}
+                  </h1>
+                  <p className="mt-0.5 text-[12.5px] text-orange-100">
+                    Sign in with mobile OTP to order &amp; view order history
+                  </p>
+                </div>
+              </div>
+              {onOpenCustomerLogin && (
+                <button
+                  type="button"
+                  onClick={onOpenCustomerLogin}
+                  className="w-full h-11 rounded-xl bg-white text-[#E85D1A] text-sm font-extrabold shadow-sm active:scale-[0.99] transition"
+                >
+                  Login with Mobile OTP
+                </button>
+              )}
             </div>
-
-            <button
-              type="button"
-              onClick={onEditProfile}
-              className="shrink-0 px-3.5 py-1.5 rounded-full bg-white/20 hover:bg-white/30 text-white text-[12px] font-semibold backdrop-blur-xs active:scale-95 transition whitespace-nowrap"
-            >
-              Edit Profile
-            </button>
-          </div>
-
-          {/* Editable Address Bar matching reference video */}
-          <button
-            type="button"
-            onClick={onEditProfile}
-            className="mt-4 w-full px-3.5 py-2.5 rounded-xl bg-white/18 hover:bg-white/24 flex items-center justify-between gap-2 text-left transition active:scale-[0.99]"
-          >
-            <span className="text-[12.5px] text-white/95 truncate">
-              <span className="font-semibold">Add. </span>
-              {profile.address || settings.location}
-            </span>
-            <Pencil className="w-4 h-4 text-white shrink-0" />
-          </button>
+          )}
         </div>
 
         {/* 3 Quick Action Cards Row (Order History, Transactions, Help Center) */}
@@ -312,7 +351,7 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
               <div className="flex items-center gap-3 min-w-0">
                 <LogOut className="w-[19px] h-[19px] text-neutral-600 shrink-0 stroke-[1.8]" />
                 <span className="text-[13.5px] font-medium text-neutral-800 truncate">
-                  Reset / Logout
+                  {customerSession ? 'Logout' : 'Reset Session'}
                 </span>
               </div>
               <ArrowUpRight className="w-4 h-4 text-neutral-400 shrink-0" />

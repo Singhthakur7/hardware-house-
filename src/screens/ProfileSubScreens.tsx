@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Download,
   Heart,
   MapPin,
   PhoneCall,
@@ -33,10 +34,17 @@ import {
   openExternalSafe,
 } from '../services/storeService';
 import {
+  buildMasterOrderCombinedSnapshot,
+  ensureSubOrderInvoiceSnapshot,
+  generateInvoicePDF,
+} from '../services/invoiceService';
+import {
   GoldCoinsIllustration,
   ProductImage,
   WhatsAppIcon,
 } from '../components/HardwareArtwork';
+import { InvoiceReceiptModal } from '../components/InvoiceReceiptModal';
+import { OrderTrackingTimeline } from '../components/OrderTrackingTimeline';
 
 interface ProfileSubScreensProps {
   subScreen: ProfileSubScreen;
@@ -96,6 +104,7 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
   const [suggestBrand, setSuggestBrand] = useState('');
   const [suggestNotes, setSuggestNotes] = useState('');
   const [policyTab, setPolicyTab] = useState<'terms' | 'privacy' | 'shipping'>('terms');
+  const [activeInvoiceOrder, setActiveInvoiceOrder] = useState<Order | null>(null);
 
   const wishlistProducts = products.filter((p) => wishlistIds.includes(p.id));
 
@@ -187,72 +196,197 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                 </p>
               </div>
             ) : (
-              orders.map((order) => (
-                <div
-                  key={order.id}
-                  className="bg-white rounded-2xl border border-neutral-200/70 p-4 shadow-2xs space-y-3"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="text-[14px] font-extrabold text-neutral-900 tabular-nums">
-                        {order.id}
-                      </p>
-                      <p className="text-[11px] text-neutral-400 mt-0.5">
-                        {order.createdAt} · {order.paymentMode}
-                      </p>
-                    </div>
-                    <span
-                      className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
-                        STATUS_STYLE[order.status]
-                      }`}
-                    >
-                      {order.status}
-                    </span>
-                  </div>
-
-                  <div className="bg-neutral-50 rounded-xl p-2.5 space-y-1.5 text-xs">
-                    {order.items.map((item, idx) => (
-                      <div
-                        key={`${order.id}-${idx}`}
-                        className="flex items-center justify-between gap-2 text-neutral-700"
-                      >
-                        <span className="truncate">
-                          {item.name} × {item.quantity}
-                        </span>
-                        <span className="font-bold text-neutral-900 tabular-nums shrink-0">
-                          ₹{item.subtotal.toLocaleString('en-IN')}
-                        </span>
+              orders.map((order) => {
+                const subOrders = order.subOrders || [];
+                const advancePaid =
+                  order.advancePayableNow ?? 2 * order.deliveryCharge;
+                const codBalance =
+                  order.remainingCodBalance ??
+                  Math.max(0, (order.grandTotal || order.total) - advancePaid);
+                return (
+                  <div
+                    key={order.id}
+                    className="bg-white rounded-2xl border border-neutral-200/70 p-4 shadow-2xs space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="text-[14px] font-mono font-black text-neutral-900 tabular-nums">
+                          Master Order: {order.id}
+                        </p>
+                        <p className="text-[11px] text-neutral-500 mt-0.5 tabular-nums">
+                          {order.invoiceNumber} · {order.paymentMode}
+                        </p>
                       </div>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center justify-between pt-1">
-                    <div className="text-xs text-neutral-500">
-                      Total:{' '}
-                      <span className="text-[15px] font-extrabold text-[#E85D1A] tabular-nums">
-                        {formatRupees(order.total, true)}
+                      <span
+                        className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
+                          STATUS_STYLE[order.status]
+                        }`}
+                      >
+                        {order.status}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openExternalSafe(
-                          buildWhatsAppUrl(
-                            settings.whatsappNumber,
-                            buildOrderWhatsAppMessage(order, settings)
-                          )
-                        )
-                      }
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#25D366] text-white text-xs font-bold active:scale-95 transition"
-                    >
-                      <WhatsAppIcon className="w-3.5 h-3.5" />
-                      <span>WhatsApp</span>
-                    </button>
+
+                    {subOrders.length > 0 && (
+                      <div className="space-y-2">
+                        {subOrders.map((sub, sIdx) => {
+                          const subSnap = ensureSubOrderInvoiceSnapshot(
+                            sub,
+                            order,
+                            settings,
+                            sIdx + 1
+                          );
+                          return (
+                            <div
+                              key={sub.subOrderId}
+                              className="bg-slate-50 rounded-xl border border-slate-200 p-2.5 space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <div>
+                                  <span className="font-mono font-black text-slate-900">
+                                    {sub.subOrderId}
+                                  </span>
+                                  <span className="block text-[10.5px] font-mono text-slate-600">
+                                    Invoice: {subSnap.invoiceNumber} · [
+                                    {sub.vendorCode}] {sub.vendorName}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    generateInvoicePDF(subSnap);
+                                    onShowToast(
+                                      `Downloaded ${subSnap.invoiceNumber} PDF!`,
+                                      'success'
+                                    );
+                                  }}
+                                  className="h-7 px-2.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
+                                >
+                                  <Download className="w-3 h-3 text-[#E85D1A]" />
+                                  <span>Invoice PDF</span>
+                                </button>
+                              </div>
+                              <OrderTrackingTimeline
+                                status={sub.status}
+                                awbCode={sub.awbCode}
+                                logisticsPartner={sub.logisticsPartner}
+                                rejectionNote={sub.videoRejectionNote}
+                                compact
+                              />
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="bg-neutral-50 rounded-xl p-2.5 space-y-1.5 text-xs">
+                      {order.items.map((item, idx) => (
+                        <div
+                          key={`${order.id}-${idx}`}
+                          className="flex items-start justify-between gap-2 text-neutral-700"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-neutral-900 truncate">
+                              {item.productName || item.name} ×{' '}
+                              {item.qty || item.quantity}
+                            </p>
+                            <p className="text-[11px] text-neutral-500 truncate">
+                              {item.variantLabel || item.unit} · [
+                              {item.vendorCode || 'V001'}]{' '}
+                              {item.vendorName || settings.storeName}
+                            </p>
+                          </div>
+                          <span className="font-bold text-neutral-900 tabular-nums shrink-0">
+                            ₹{(item.total || item.subtotal).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between pt-1 gap-2">
+                      <div className="text-xs text-neutral-600 space-y-0.5">
+                        <div>
+                          Grand Total:{' '}
+                          <span className="text-[14px] font-extrabold text-neutral-950 tabular-nums">
+                            {formatRupees(order.grandTotal || order.total)}
+                          </span>
+                        </div>
+                        <div className="text-[11px]">
+                          <span className="text-emerald-700 font-bold">
+                            Advance: {formatRupees(advancePaid)}
+                          </span>{' '}
+                          ·{' '}
+                          <span className="text-[#E85D1A] font-extrabold">
+                            COD Due: {formatRupees(codBalance)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setActiveInvoiceOrder(order)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 text-neutral-900 text-xs font-extrabold active:scale-95 transition"
+                        >
+                          <Receipt className="w-3.5 h-3.5 text-[#E85D1A]" />
+                          <span>View / Download Invoice (PDF)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const snap =
+                              subOrders.length === 1
+                                ? ensureSubOrderInvoiceSnapshot(
+                                    subOrders[0],
+                                    order,
+                                    settings,
+                                    1
+                                  )
+                                : buildMasterOrderCombinedSnapshot(
+                                    order,
+                                    settings
+                                  );
+                            generateInvoicePDF(snap);
+                            onShowToast(
+                              `Downloaded ${snap.invoiceNumber} PDF!`,
+                              'success'
+                            );
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E85D1A] text-white text-xs font-bold active:scale-95 transition"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>PDF</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            openExternalSafe(
+                              buildWhatsAppUrl(
+                                settings.whatsappSettings?.superAdminWhatsapp ||
+                                  settings.whatsappNumber,
+                                buildOrderWhatsAppMessage(order, settings)
+                              )
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#25D366] text-white text-xs font-bold active:scale-95 transition"
+                        >
+                          <WhatsAppIcon className="w-3.5 h-3.5" />
+                          <span>WhatsApp</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
+        )}
+
+        {activeInvoiceOrder && (
+          <InvoiceReceiptModal
+            order={activeInvoiceOrder}
+            settings={settings}
+            onClose={() => setActiveInvoiceOrder(null)}
+            onShowToast={onShowToast}
+          />
         )}
 
         {/* 2. TRANSACTIONS */}

@@ -173,6 +173,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   onClose,
 }) => {
   const [name, setName] = useState(profile.name);
+  const [email, setEmail] = useState(profile.email || '');
   const [phone, setPhone] = useState(profile.phone);
   const [address, setAddress] = useState(profile.address);
 
@@ -182,8 +183,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
     onSave({
       ...profile,
       name: name.trim(),
+      email: email.trim().toLowerCase() || profile.email,
       phone: phone.replace(/\D/g, '').slice(-10) || profile.phone,
-      address: address.trim() || 'Dadri, Greater Noida',
+      address: address.trim(),
     });
   };
 
@@ -218,6 +220,18 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
           </div>
           <div>
             <label className="block text-xs font-semibold text-neutral-700 mb-1">
+              Email ID
+            </label>
+            <input
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="yourname@gmail.com"
+              className="w-full h-11 px-3.5 rounded-xl border border-neutral-200 text-sm focus:outline-none focus:border-[#E85D1A]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-neutral-700 mb-1">
               Mobile Number
             </label>
             <input
@@ -236,7 +250,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               rows={2}
               value={address}
               onChange={(e) => setAddress(e.target.value)}
-              placeholder="Dadri, Greater Noida"
+              placeholder="Shop / site address, City, Pincode"
               className="w-full p-3.5 rounded-xl border border-neutral-200 text-sm focus:outline-none focus:border-[#E85D1A] resize-none"
             />
           </div>

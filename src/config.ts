@@ -13,6 +13,7 @@ export const IN_HOUSE_VENDOR_NAME = 'Hardware House';
 export const SESSION_KEYS = {
   superAdmin: 'hh_super_admin_session_v1',
   vendorAdmin: 'hh_vendor_admin_session_v1',
+  customerAuth: 'hh_customer_auth_session_v1',
 };
 
 export function sanitizeImageUrl(url?: string): string | undefined {

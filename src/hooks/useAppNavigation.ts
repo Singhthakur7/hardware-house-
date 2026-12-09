@@ -94,7 +94,12 @@ export function useAppNavigation(enabled = true) {
   const [route, setRoute] = useState<RouteState>(() => {
     if (typeof window !== 'undefined' && window.location.hash) {
       const h = window.location.hash.toLowerCase();
-      if (!h.startsWith('#/super-admin') && !h.startsWith('#/vendor-admin')) {
+      if (
+        !h.startsWith('#/super-admin') &&
+        !h.startsWith('#/vendor-admin') &&
+        h !== '#/admin' &&
+        h !== '#/vendor'
+      ) {
         return parseHashToRoute(window.location.hash);
       }
     }
@@ -116,7 +121,14 @@ export function useAppNavigation(enabled = true) {
     if (!enabled) return;
     try {
       const p = window.location.pathname.toLowerCase();
-      if (p.startsWith('/super-admin') || p.startsWith('/vendor-admin')) return;
+      if (
+        p.startsWith('/super-admin') ||
+        p.startsWith('/vendor-admin') ||
+        p === '/admin' ||
+        p === '/vendor'
+      ) {
+        return;
+      }
       const initialHash = encodeRouteToHash(routeRef.current);
       window.history.replaceState({ route: routeRef.current }, '', initialHash);
     } catch {

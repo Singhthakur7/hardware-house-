@@ -215,8 +215,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
     const productId = editingProduct ? editingProduct.id : `prod-${Date.now()}`;
     const trimmedName = pName.trim();
+    const trimmedUnit = pUnit.trim() || '1 Piece';
     const safeImageUrl = sanitizeImageUrl(pImageUrl);
     const matchedCategory = categories.find((c) => c.id === pCategoryId);
+    const nextStock = editingProduct?.stock ?? (pInStock ? 100 : 0);
 
     const nextProduct: Product = {
       id: productId,
@@ -230,8 +232,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
       subCategory: pSubCategory.trim() || 'General',
       price: priceNum,
       mrp: Math.max(priceNum, mrpNum),
-      stock: editingProduct?.stock ?? (pInStock ? 100 : 0),
-      unit: pUnit.trim() || '1 Piece',
+      stock: nextStock,
+      unit: trimmedUnit,
       moq: moqNum,
       inStock: pInStock,
       isActive: editingProduct?.isActive ?? true,
@@ -243,6 +245,21 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         pDescription.trim() ||
         'Quality hardware supply sourced directly by Hardware House.',
       specifications: cleanedSpecs,
+      variants:
+        editingProduct?.variants && editingProduct.variants.length > 0
+          ? editingProduct.variants
+          : [
+              {
+                id: `${productId}-default`,
+                label: trimmedUnit,
+                unit: trimmedUnit,
+                brand: editingProduct?.vendorName || IN_HOUSE_VENDOR_NAME,
+                price: priceNum,
+                mrp: Math.max(priceNum, mrpNum),
+                stock: nextStock,
+                sku: `HH-${productId.slice(-6).toUpperCase()}`,
+              },
+            ],
       imageUrl: safeImageUrl,
       images: safeImageUrl ? [safeImageUrl] : editingProduct?.images,
       artworkKey: pArtworkKey,

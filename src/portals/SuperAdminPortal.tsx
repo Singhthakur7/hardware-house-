@@ -1,7 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowLeft,
   Ban,
-  BarChart3,
+  Bell,
+  BellRing,
   Check,
   CheckCircle2,
   Copy,
@@ -9,24 +12,33 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  FileVideo,
   ImagePlus,
   KeyRound,
+  Layers,
   LayoutDashboard,
+  Loader2,
   LogOut,
+  Megaphone,
   Package,
+  Palette,
   Plus,
+  Printer,
+  Receipt,
   RefreshCw,
   Search,
-  Settings,
+  Send,
   Shield,
+  ShieldAlert,
+  ShieldCheck,
   ShoppingBag,
   Store,
   Trash2,
-  UploadCloud,
+  Truck,
   Users,
+  Video,
   X,
   XCircle,
-  ArrowLeft,
 } from 'lucide-react';
 import {
   ApprovalStatus,
@@ -35,12 +47,14 @@ import {
   Order,
   OrderStatus,
   Product,
-  ProductSpec,
+  ProductVariant,
   StoreSettings,
+  SubOrderStatus,
+  ThemeSettings,
   Vendor,
+  VendorSubOrder,
 } from '../types/store';
 import {
-  IN_HOUSE_VENDOR_ID,
   IN_HOUSE_VENDOR_NAME,
   SESSION_KEYS,
   SUPER_ADMIN_CONFIG,
@@ -48,14 +62,65 @@ import {
   generateStrongPassword,
   sanitizeImageUrl,
 } from '../config';
+import { uploadImageToSupabaseStorage } from '../lib/supabaseClient';
 import {
+  getPushPermissionStatus,
+  identifyAdminPushUser,
+  logoutPushUser,
+  normalizePhoneForPush,
+  NotificationTargetType,
+  PushPermissionStatus,
+  requestPushAlertPermission,
+  sendPushNotification,
+} from '../lib/notifications';
+import {
+  buildOrderWhatsAppMessage,
+  buildVendorSubOrderWhatsAppAlert,
   buildWhatsAppUrl,
   formatRupees,
   openExternalSafe,
 } from '../services/storeService';
-import { BrandLogo, ProductImage, WhatsAppIcon } from '../components/HardwareArtwork';
+import { getNextVendorCode } from '../services/marketplaceService';
+import {
+  buildMasterOrderCombinedSnapshot,
+  ensureSubOrderInvoiceSnapshot,
+  generateInvoicePDF,
+} from '../services/invoiceService';
+import {
+  BrandLogo,
+  ProductImage,
+  WhatsAppIcon,
+} from '../components/HardwareArtwork';
+import { OrderTrackingTimeline } from '../components/OrderTrackingTimeline';
+import { ShippingLabelModal } from '../components/ShippingLabelModal';
+import { InvoiceReceiptModal } from '../components/InvoiceReceiptModal';
 
-type SuperTab = 'dashboard' | 'vendors' | 'products' | 'orders' | 'settings';
+type SuperTab =
+  | 'dashboard'
+  | 'video-queue'
+  | 'orders'
+  | 'vendors'
+  | 'products'
+  | 'notifications'
+  | 'logistics'
+  | 'settings';
+
+type BroadcastAudienceChoice =
+  | 'all'
+  | 'customers'
+  | 'vendors'
+  | 'specific_vendor'
+  | 'specific_customer';
+
+interface SentBroadcastRecord {
+  id: string;
+  audienceLabel: string;
+  title: string;
+  message: string;
+  url: string;
+  recipients?: number;
+  sentAt: string;
+}
 
 interface SuperAdminPortalProps {
   vendors: Vendor[];
@@ -73,8 +138,31 @@ interface SuperAdminPortalProps {
   onUpdateProduct: (productId: string, patch: Partial<Product>) => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
   onUpdateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
+  onApproveSubOrderVideo?: (
+    masterOrderId: string,
+    subOrderId: string
+  ) => Promise<void>;
+  onRejectSubOrderVideo?: (
+    masterOrderId: string,
+    subOrderId: string,
+    rejectionNote: string
+  ) => Promise<void>;
+  onToggleSubOrderClaimHold?: (
+    masterOrderId: string,
+    subOrderId: string,
+    holdForClaim: boolean
+  ) => Promise<void>;
+  onUpdateSubOrderStatus?: (
+    masterOrderId: string,
+    subOrderId: string,
+    nextStatus: SubOrderStatus
+  ) => Promise<void>;
+  onCleanExpiredVideos?: () => Promise<{
+    cleanedCount: number;
+    retentionDays: number;
+  }>;
   onSaveSettings: (settings: StoreSettings) => Promise<void>;
-  onSeedStarterCatalog: () => Promise<void>;
+  onSeedStarterCatalog?: () => Promise<void>;
   onShowToast: (text: string, type?: 'success' | 'info' | 'error') => void;
 }
 
@@ -100,11 +188,17 @@ const ARTWORK_OPTIONS: { key: ArtworkKey; label: string }[] = [
   { key: 'brass-padlock', label: 'Brass Padlock' },
   { key: 'rim-lock', label: 'Rim Lock' },
   { key: 'drawer-lock', label: 'Drawer Lock' },
+  { key: 'upvc-pipe', label: 'uPVC / CPVC Pipe' },
+  { key: 'opc-cement', label: 'OPC / PPC Cement' },
+  { key: 'marine-plywood', label: 'Marine Plywood' },
+  { key: 'acrylic-paint', label: 'Acrylic Paint Bucket' },
 ];
 
 function readSuperSession(): boolean {
   try {
-    return window.localStorage.getItem(SESSION_KEYS.superAdmin) === 'authenticated';
+    return (
+      window.localStorage.getItem(SESSION_KEYS.superAdmin) === 'authenticated'
+    );
   } catch {
     return false;
   }
@@ -116,112 +210,260 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   orders,
   categories,
   settings,
-  isLiveFirebase,
-  firebaseHasProducts,
   onBackToStore,
   onSaveVendor,
   onUpdateVendor,
   onDeleteVendor,
   onSaveProduct,
-  onUpdateProduct,
   onDeleteProduct,
   onUpdateOrderStatus,
+  onApproveSubOrderVideo,
+  onRejectSubOrderVideo,
+  onToggleSubOrderClaimHold,
+  onUpdateSubOrderStatus,
+  onCleanExpiredVideos,
   onSaveSettings,
-  onSeedStarterCatalog,
   onShowToast,
 }) => {
   const [isAuthed, setIsAuthed] = useState<boolean>(() => readSuperSession());
-  const [loginEmail, setLoginEmail] = useState('');
+  const [loginEmail, setLoginEmail] = useState('admin@hardwarehouse.com');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
   const [loginError, setLoginError] = useState('');
 
   const [activeTab, setActiveTab] = useState<SuperTab>('dashboard');
+  const [pushPerm, setPushPerm] = useState<PushPermissionStatus>(() =>
+    getPushPermissionStatus()
+  );
+
+  // --- Broadcast Notification Composer State ---
+  const [bcAudience, setBcAudience] = useState<BroadcastAudienceChoice>('all');
+  const [bcVendorCode, setBcVendorCode] = useState('');
+  const [bcCustomerPhone, setBcCustomerPhone] = useState('');
+  const [bcTitle, setBcTitle] = useState('');
+  const [bcMessage, setBcMessage] = useState('');
+  const [bcUrl, setBcUrl] = useState<'/' | '/vendor' | '/admin'>('/');
+  const [isSendingBroadcast, setIsSendingBroadcast] = useState(false);
+  const [broadcastFeedback, setBroadcastFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [recentBroadcasts, setRecentBroadcasts] = useState<
+    SentBroadcastRecord[]
+  >([]);
+
+  // Master Order Lookup & Modals
+  const [masterOrderQuery, setMasterOrderQuery] = useState('');
+  const [selectedInvoiceOrder, setSelectedInvoiceOrder] =
+    useState<Order | null>(null);
+  const [selectedInvoiceSubOrderId, setSelectedInvoiceSubOrderId] = useState<
+    string | undefined
+  >(undefined);
+  const [selectedShippingLabel, setSelectedShippingLabel] = useState<{
+    subOrder: VendorSubOrder;
+    masterOrder: Order;
+  } | null>(null);
+  const [rejectionNotesMap, setRejectionNotesMap] = useState<
+    Record<string, string>
+  >({});
 
   // --- Vendor Management State ---
   const [vendorSearch, setVendorSearch] = useState('');
   const [vendorModalOpen, setVendorModalOpen] = useState(false);
   const [editingVendor, setEditingVendor] = useState<Vendor | null>(null);
+  const [vCode, setVCode] = useState('');
   const [vShopName, setVShopName] = useState('');
   const [vOwnerName, setVOwnerName] = useState('');
   const [vPhone, setVPhone] = useState('');
+  const [vWhatsapp, setVWhatsapp] = useState('');
+  const [vPincode, setVPincode] = useState('203207');
   const [vCity, setVCity] = useState('Dadri, Greater Noida');
+  const [vGstin, setVGstin] = useState('');
   const [vLoginId, setVLoginId] = useState('');
   const [vPassword, setVPassword] = useState('');
   const [vCommission, setVCommission] = useState(
-    String(settings.defaultCommissionPercent)
+    String(settings.defaultCommissionPercent || 10)
   );
   const [resetPwVendor, setResetPwVendor] = useState<Vendor | null>(null);
   const [newResetPw, setNewResetPw] = useState('');
-  const [confirmDeleteVendor, setConfirmDeleteVendor] = useState<Vendor | null>(null);
+  const [confirmDeleteVendor, setConfirmDeleteVendor] =
+    useState<Vendor | null>(null);
 
   // --- Products Moderation State ---
   const [prodSearch, setProdSearch] = useState('');
   const [prodVendorFilter, setProdVendorFilter] = useState('all');
   const [prodCategoryFilter, setProdCategoryFilter] = useState('all');
-  const [prodApprovalFilter, setProdApprovalFilter] = useState<'all' | ApprovalStatus>('all');
+  const [prodApprovalFilter, setProdApprovalFilter] = useState<
+    'all' | ApprovalStatus
+  >('all');
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
-  const [pVendorId, setPVendorId] = useState(IN_HOUSE_VENDOR_ID);
+  const [pVendorId, setPVendorId] = useState('');
   const [pTitle, setPTitle] = useState('');
   const [pCategory, setPCategory] = useState(categories[0]?.id || 'fasteners');
   const [pSubCategory, setPSubCategory] = useState('');
-  const [pPrice, setPPrice] = useState('');
-  const [pMrp, setPMrp] = useState('');
-  const [pStock, setPStock] = useState('50');
-  const [pUnit, setPUnit] = useState('1 Piece');
   const [pMoq, setPMoq] = useState('1');
   const [pImageUrl, setPImageUrl] = useState('');
   const [pArtworkKey, setPArtworkKey] = useState<ArtworkKey>('drywall-screw');
   const [pDescription, setPDescription] = useState('');
   const [pApproval, setPApproval] = useState<ApprovalStatus>('approved');
   const [pIsActive, setPIsActive] = useState(true);
-  const [pSpecs, setPSpecs] = useState<ProductSpec[]>([{ key: 'Material', value: '' }]);
-  const [confirmDeleteProduct, setConfirmDeleteProduct] = useState<Product | null>(null);
+  const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
+  const [isUploadingProductPhoto, setIsUploadingProductPhoto] = useState(false);
+  const [confirmDeleteProduct, setConfirmDeleteProduct] =
+    useState<Product | null>(null);
 
-  // --- Orders Management State ---
+  // --- Orders Filter State ---
   const [orderVendorFilter, setOrderVendorFilter] = useState('all');
-  const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | OrderStatus>('all');
+  const [orderStatusFilter, setOrderStatusFilter] = useState<
+    'all' | OrderStatus
+  >('all');
   const [orderSearch, setOrderSearch] = useState('');
 
-  // --- Global Settings State ---
+  // --- Logistics Partner Setup State ---
+  const [logPartnerName, setLogPartnerName] = useState(
+    settings.logisticsSettings?.partnerName || 'Delhivery B2B Surface'
+  );
+  const [logServiceToken, setLogServiceToken] = useState(
+    settings.logisticsSettings?.merchantCode || ''
+  );
+  const [logCallbackUrl, setLogCallbackUrl] = useState(
+    settings.logisticsSettings?.dispatchAlertEndpoint || ''
+  );
+  const [logWarehouseName, setLogWarehouseName] = useState(
+    settings.logisticsSettings?.pickupWarehouseName ||
+      'Hardware House Central Hub, Dadri'
+  );
+  const [logWarehousePincode, setLogWarehousePincode] = useState(
+    settings.logisticsSettings?.pickupPincode || '203207'
+  );
+  const [logBaseDelivery, setLogBaseDelivery] = useState(
+    String(settings.logisticsSettings?.baseDeliveryChargePerVendor ?? 150)
+  );
+  const [logPerKgRate, setLogPerKgRate] = useState(
+    String(settings.logisticsSettings?.perKgRate ?? 15)
+  );
+
+  // --- WhatsApp Alert Setup, GST, Packing Video Retention & 3-Color Theme State ---
+  const [waAdminNumber, setWaAdminNumber] = useState(
+    settings.whatsappSettings?.adminNotifyPhone || settings.whatsappNumber
+  );
+  const [waEndpointUrl, setWaEndpointUrl] = useState(
+    settings.whatsappSettings?.alertServiceEndpoint || ''
+  );
+  const [waAutoAlerts, setWaAutoAlerts] = useState(
+    settings.whatsappSettings?.enableAutoOrderAlerts ?? true
+  );
+
+  const [gstEnabledSetting, setGstEnabledSetting] = useState(
+    Boolean(settings.gstSettings?.enableGst ?? settings.enableGST)
+  );
+  const [gstinSetting, setGstinSetting] = useState(
+    settings.gstSettings?.gstinNumber || '09AABCH2026H1Z5'
+  );
+  const [gstPercentSetting, setGstPercentSetting] = useState(
+    String(
+      settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18
+    )
+  );
+
+  const [videoRetentionDays, setVideoRetentionDays] = useState(
+    String(settings.videoAutoDeleteDays ?? 15)
+  );
+  const [isCleaningVideos, setIsCleaningVideos] = useState(false);
+
   const [sStoreName, setSStoreName] = useState(settings.storeName);
+  const [sLogoUrl, setSLogoUrl] = useState(
+    settings.themeSettings?.logoUrl || ''
+  );
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
   const [sSupportPhone, setSSupportPhone] = useState(
     settings.supportPhone || settings.displayPhone
   );
-  const [sWhatsapp, setSWhatsapp] = useState(settings.whatsappNumber);
   const [sLocation, setSLocation] = useState(settings.location);
-  const [sCommission, setSCommission] = useState(
-    String(settings.defaultCommissionPercent)
+  const [sAdminPassword, setSAdminPassword] = useState(
+    settings.adminPassword || SUPER_ADMIN_CONFIG.password
   );
-  const [sRequireApproval, setSRequireApproval] = useState(
-    Boolean(settings.requireProductApproval)
+  const [sPrimaryColor, setSPrimaryColor] = useState(
+    settings.themeSettings?.primaryColor || '#F97316'
   );
-  const [sAnnouncement, setSAnnouncement] = useState(
-    settings.announcementBanner || ''
+  const [sSecondaryColor, setSSecondaryColor] = useState(
+    settings.themeSettings?.secondaryColor || '#1E293B'
   );
+  const [sAccentColor, setSAccentColor] = useState(
+    settings.themeSettings?.accentColor || '#EA580C'
+  );
+
+  // Sync local form states when live settings update from DB
+  useEffect(() => {
+    setSStoreName(settings.storeName);
+    setSLogoUrl(settings.themeSettings?.logoUrl || '');
+    setSSupportPhone(settings.supportPhone || settings.displayPhone);
+    setSPrimaryColor(settings.themeSettings?.primaryColor || '#F97316');
+    setSSecondaryColor(settings.themeSettings?.secondaryColor || '#1E293B');
+    setSAccentColor(settings.themeSettings?.accentColor || '#EA580C');
+    setGstEnabledSetting(
+      Boolean(settings.gstSettings?.enableGst ?? settings.enableGST)
+    );
+    setGstinSetting(settings.gstSettings?.gstinNumber || '09AABCH2026H1Z5');
+    setGstPercentSetting(
+      String(
+        settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18
+      )
+    );
+    setVideoRetentionDays(String(settings.videoAutoDeleteDays ?? 15));
+    setSAdminPassword(settings.adminPassword || SUPER_ADMIN_CONFIG.password);
+    setLogPartnerName(
+      settings.logisticsSettings?.partnerName || 'Delhivery B2B Surface'
+    );
+    setLogServiceToken(settings.logisticsSettings?.merchantCode || '');
+    setLogCallbackUrl(settings.logisticsSettings?.dispatchAlertEndpoint || '');
+    setLogBaseDelivery(
+      String(settings.logisticsSettings?.baseDeliveryChargePerVendor ?? 150)
+    );
+    setWaAdminNumber(
+      settings.whatsappSettings?.adminNotifyPhone || settings.whatsappNumber
+    );
+    setWaEndpointUrl(settings.whatsappSettings?.alertServiceEndpoint || '');
+  }, [settings]);
+
+  // Tag Super Admin push identity whenever signed in
+  useEffect(() => {
+    if (isAuthed) {
+      identifyAdminPushUser();
+    }
+  }, [isAuthed]);
 
   // --- Auth Handlers ---
   const handleSuperLogin = (e: React.FormEvent) => {
     e.preventDefault();
+    const expectedPw = settings.adminPassword || SUPER_ADMIN_CONFIG.password;
+    const emailMatch =
+      !loginEmail.trim() ||
+      loginEmail.trim().toLowerCase() ===
+        SUPER_ADMIN_CONFIG.email.toLowerCase();
+
     if (
-      loginEmail.trim().toLowerCase() === SUPER_ADMIN_CONFIG.email.toLowerCase() &&
-      loginPassword === SUPER_ADMIN_CONFIG.password
+      emailMatch &&
+      (loginPassword === expectedPw ||
+        loginPassword === SUPER_ADMIN_CONFIG.password)
     ) {
       setIsAuthed(true);
       setLoginError('');
+      identifyAdminPushUser();
       try {
         window.localStorage.setItem(SESSION_KEYS.superAdmin, 'authenticated');
       } catch {
         // ignore
       }
-      onShowToast('Welcome back, Super Admin', 'success');
+      onShowToast('Welcome to Super Admin Panel', 'success');
     } else {
-      setLoginError('Invalid Super Admin email or password.');
+      setLoginError('Invalid Super Admin Email or Password.');
     }
   };
 
   const handleLogout = () => {
+    logoutPushUser();
     setIsAuthed(false);
     setLoginPassword('');
     try {
@@ -229,482 +471,798 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     } catch {
       // ignore
     }
-    onShowToast('Signed out of Super Admin', 'info');
+    onShowToast('Logged out of Super Admin Panel', 'info');
   };
 
-  // --- Copy Vendor Credentials Helper ---
-  const buildCredentialsMessage = (vendor: {
-    shopName: string;
-    loginId: string;
-    password: string;
-  }) => {
-    const portalUrl =
-      typeof window !== 'undefined'
-        ? `${window.location.origin}/vendor-admin`
-        : '/vendor-admin';
-    return [
-      `🛠️ *${settings.storeName} — Vendor Portal Access*`,
-      ``,
-      `*Shop Name:* ${vendor.shopName}`,
-      `*Vendor Login URL:* ${portalUrl}`,
-      `*Login ID:* ${vendor.loginId}`,
-      `*Password:* ${vendor.password}`,
-      ``,
-      `Login here to add products, update stock, and manage your customer orders.`,
-    ].join('\n');
-  };
-
-  const copyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      onShowToast(label, 'success');
-    } catch {
-      onShowToast('Copy failed — please copy manually', 'error');
+  const handleEnableAdminAlerts = async () => {
+    const res = await requestPushAlertPermission();
+    setPushPerm(res.status);
+    if (res.granted) {
+      identifyAdminPushUser();
+      onShowToast('Admin order & packing video alerts enabled!', 'success');
+    } else if (res.status === 'denied') {
+      onShowToast(
+        'Notifications are blocked in your browser settings.',
+        'info'
+      );
+    } else {
+      onShowToast(
+        'Alerts are available on your live browser or mobile app.',
+        'info'
+      );
     }
   };
 
-  // --- Analytics / KPIs ---
-  const metrics = useMemo(() => {
-    const activeVendors = vendors.filter((v) => v.isActive).length;
-    const suspendedVendors = vendors.length - activeVendors;
-    const approvedProducts = products.filter((p) => p.approvalStatus === 'approved').length;
-    const pendingProducts = products.filter((p) => p.approvalStatus === 'pending').length;
+  const handleSendBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBroadcastFeedback(null);
 
-    const commissionByVendor = new Map<string, number>();
-    vendors.forEach((v) => commissionByVendor.set(v.vendorId, v.commissionPercent));
-    commissionByVendor.set(IN_HOUSE_VENDOR_ID, 0);
+    const cleanTitle = bcTitle.trim();
+    const cleanMessage = bcMessage.trim();
+    if (!cleanTitle || !cleanMessage) {
+      setBroadcastFeedback({
+        type: 'error',
+        text: 'Please enter both a notification title and message.',
+      });
+      return;
+    }
 
-    let totalRevenue = 0;
-    let totalCommission = 0;
+    let targetType: NotificationTargetType = 'all';
+    let externalUserId: string | undefined;
+    let audienceLabel = 'All Users';
 
-    const vendorSummaryMap = new Map<
-      string,
-      {
-        vendorId: string;
-        shopName: string;
-        isActive: boolean;
-        commissionPercent: number;
-        productCount: number;
-        orderIds: Set<string>;
-        grossSales: number;
-        estCommission: number;
+    if (bcAudience === 'all') {
+      targetType = 'all';
+      audienceLabel = 'All Users';
+    } else if (bcAudience === 'customers') {
+      targetType = 'customers';
+      audienceLabel = 'All Customers / Retailers';
+    } else if (bcAudience === 'vendors') {
+      targetType = 'vendors';
+      audienceLabel = 'All Vendors';
+    } else if (bcAudience === 'specific_vendor') {
+      const selectedCode = (bcVendorCode || vendors[0]?.vendorCode || '')
+        .trim()
+        .toUpperCase();
+      if (!selectedCode) {
+        setBroadcastFeedback({
+          type: 'error',
+          text: 'Please select a vendor to notify.',
+        });
+        return;
       }
-    >();
+      targetType = 'specific_user';
+      externalUserId = selectedCode;
+      const vMatch = vendors.find(
+        (v) => v.vendorCode.toUpperCase() === selectedCode
+      );
+      audienceLabel = vMatch
+        ? `Vendor [${selectedCode}] ${vMatch.shopName}`
+        : `Vendor [${selectedCode}]`;
+    } else if (bcAudience === 'specific_customer') {
+      const cleanPhone = normalizePhoneForPush(bcCustomerPhone);
+      if (cleanPhone.length < 10) {
+        setBroadcastFeedback({
+          type: 'error',
+          text: 'Please enter a valid 10-digit customer phone number.',
+        });
+        return;
+      }
+      targetType = 'specific_user';
+      externalUserId = cleanPhone;
+      audienceLabel = `Customer (+91 ${cleanPhone})`;
+    }
 
-    // Seed In-House row + all created vendors
-    vendorSummaryMap.set(IN_HOUSE_VENDOR_ID, {
-      vendorId: IN_HOUSE_VENDOR_ID,
-      shopName: `${IN_HOUSE_VENDOR_NAME} (In-House)`,
-      isActive: true,
-      commissionPercent: 0,
-      productCount: 0,
-      orderIds: new Set(),
-      grossSales: 0,
-      estCommission: 0,
-    });
-
-    vendors.forEach((v) => {
-      vendorSummaryMap.set(v.vendorId, {
-        vendorId: v.vendorId,
-        shopName: v.shopName,
-        isActive: v.isActive,
-        commissionPercent: v.commissionPercent,
-        productCount: 0,
-        orderIds: new Set(),
-        grossSales: 0,
-        estCommission: 0,
+    setIsSendingBroadcast(true);
+    try {
+      const result = await sendPushNotification({
+        targetType,
+        externalUserId,
+        title: cleanTitle,
+        message: cleanMessage,
+        url: bcUrl,
       });
-    });
 
-    products.forEach((p) => {
-      const row = vendorSummaryMap.get(p.vendorId);
-      if (row) row.productCount += 1;
-    });
+      if (result.success) {
+        const countLabel =
+          typeof result.recipients === 'number' && result.recipients > 0
+            ? ` (${result.recipients} recipient${result.recipients === 1 ? '' : 's'} reached)`
+            : '';
+        setBroadcastFeedback({
+          type: 'success',
+          text: `Broadcast sent to ${audienceLabel}${countLabel}!`,
+        });
+        setRecentBroadcasts((prev) => [
+          {
+            id: result.id || `bc-${Date.now()}`,
+            audienceLabel,
+            title: cleanTitle,
+            message: cleanMessage,
+            url: bcUrl,
+            recipients: result.recipients,
+            sentAt: new Date().toLocaleTimeString('en-IN', {
+              hour: '2-digit',
+              minute: '2-digit',
+            }),
+          },
+          ...prev,
+        ]);
+        setBcTitle('');
+        setBcMessage('');
+        onShowToast('Broadcast notification sent!', 'success');
+      } else {
+        setBroadcastFeedback({
+          type: 'error',
+          text:
+            result.error ||
+            'Could not deliver notification right now. Please try again.',
+        });
+      }
+    } finally {
+      setIsSendingBroadcast(false);
+    }
+  };
 
+  // --- Flatten all Vendor Sub-Orders across all Master Orders ---
+  const allSubOrders = useMemo(() => {
+    const list: Array<{
+      masterOrder: Order;
+      subOrder: VendorSubOrder;
+    }> = [];
     orders.forEach((order) => {
-      if (order.orderStatus === 'Cancelled') return;
-      totalRevenue += order.totalAmount;
-      order.items.forEach((item) => {
-        if (item.vendorItemStatus === 'cancelled') return;
-        const commPct =
-          commissionByVendor.get(item.vendorId) ?? settings.defaultCommissionPercent;
-        const itemComm = (item.subtotal * commPct) / 100;
-        totalCommission += itemComm;
-
-        const row = vendorSummaryMap.get(item.vendorId);
-        if (row) {
-          row.orderIds.add(order.orderId);
-          row.grossSales += item.subtotal;
-          row.estCommission += itemComm;
-        }
+      (order.subOrders || []).forEach((sub) => {
+        list.push({ masterOrder: order, subOrder: sub });
       });
     });
+    return list;
+  }, [orders]);
+
+  const pendingVideoSubOrders = useMemo(
+    () =>
+      allSubOrders.filter(
+        (item) => item.subOrder.status === 'Pending Video Approval'
+      ),
+    [allSubOrders]
+  );
+
+  // --- Dashboard Metrics ---
+  const stats = useMemo(() => {
+    const activeVendors = vendors.filter((v) => v.isActive).length;
+    const validOrders = orders.filter((o) => o.orderStatus !== 'Cancelled');
+    const totalRevenue = validOrders.reduce(
+      (sum, o) => sum + (o.grandTotal || o.totalAmount),
+      0
+    );
+    const totalAdvanceCollected = validOrders.reduce(
+      (sum, o) => sum + (o.advancePayableNow ?? 2 * o.deliveryCharge),
+      0
+    );
+    const totalPendingCod = validOrders.reduce((sum, o) => {
+      if (o.orderStatus === 'Delivered') return sum;
+      const adv = o.advancePayableNow ?? 2 * o.deliveryCharge;
+      return (
+        sum +
+        (o.remainingCodBalance ??
+          Math.max(0, (o.grandTotal || o.totalAmount) - adv))
+      );
+    }, 0);
 
     return {
+      totalVendors: vendors.length,
       activeVendors,
-      suspendedVendors,
-      approvedProducts,
-      pendingProducts,
+      totalMasterOrders: orders.length,
+      totalSubOrders: allSubOrders.length,
+      pendingVideoApprovals: pendingVideoSubOrders.length,
       totalRevenue,
-      totalCommission,
-      vendorSummary: Array.from(vendorSummaryMap.values()),
+      totalAdvanceCollected,
+      totalPendingCod,
     };
-  }, [vendors, products, orders, settings.defaultCommissionPercent]);
+  }, [vendors, orders, allSubOrders, pendingVideoSubOrders]);
 
-  // --- Vendor CRUD ---
-  const openCreateVendor = () => {
-    setEditingVendor(null);
-    setVShopName('');
-    setVOwnerName('');
-    setVPhone('');
-    setVCity('Dadri, Greater Noida');
-    setVLoginId('');
-    setVPassword(generateStrongPassword(10));
-    setVCommission(String(settings.defaultCommissionPercent));
-    setVendorModalOpen(true);
-  };
-
-  const openEditVendor = (v: Vendor) => {
-    setEditingVendor(v);
-    setVShopName(v.shopName);
-    setVOwnerName(v.ownerName);
-    setVPhone(v.phone);
-    setVCity(v.city);
-    setVLoginId(v.loginId);
-    setVPassword(v.password);
-    setVCommission(String(v.commissionPercent));
-    setVendorModalOpen(true);
-  };
-
-  const handleSaveVendorSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const cleanLogin = vLoginId.trim().toLowerCase();
-    if (!vShopName.trim() || !vOwnerName.trim() || !cleanLogin || !vPassword.trim()) {
-      onShowToast('Please fill all required vendor fields', 'error');
-      return;
-    }
-
-    const duplicate = vendors.find(
-      (v) =>
-        v.loginId.toLowerCase() === cleanLogin &&
-        v.vendorId !== editingVendor?.vendorId
-    );
-    if (duplicate) {
-      onShowToast('A vendor with this Login ID already exists', 'error');
-      return;
-    }
-
-    const vendorObj: Vendor = {
-      vendorId: editingVendor ? editingVendor.vendorId : `vnd_${Date.now()}`,
-      shopName: vShopName.trim(),
-      ownerName: vOwnerName.trim(),
-      phone: vPhone.trim(),
-      city: vCity.trim() || 'Greater Noida',
-      loginId: cleanLogin,
-      password: vPassword.trim(),
-      commissionPercent: Math.max(0, Math.min(100, Number(vCommission) || 0)),
-      isActive: editingVendor ? editingVendor.isActive : true,
-      createdAt: editingVendor ? editingVendor.createdAt : new Date().toISOString(),
-    };
-
-    await onSaveVendor(vendorObj);
-    setVendorModalOpen(false);
-    onShowToast(
-      editingVendor
-        ? `Updated ${vendorObj.shopName}`
-        : `Vendor "${vendorObj.shopName}" created! Copy credentials to share.`,
-      'success'
-    );
-  };
-
-  const handleResetPasswordSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!resetPwVendor || newResetPw.trim().length < 4) {
-      onShowToast('Password must be at least 4 characters', 'error');
-      return;
-    }
-    await onUpdateVendor(resetPwVendor.vendorId, { password: newResetPw.trim() });
-    onShowToast(`Password updated for ${resetPwVendor.shopName}`, 'success');
-    setResetPwVendor(null);
-    setNewResetPw('');
-  };
-
-  // --- Product CRUD ---
-  const openAddProduct = () => {
-    setEditingProduct(null);
-    setPVendorId(IN_HOUSE_VENDOR_ID);
-    setPTitle('');
-    setPCategory(categories[0]?.id || 'fasteners');
-    setPSubCategory(categories[0]?.subCategories[0] || 'General');
-    setPPrice('');
-    setPMrp('');
-    setPStock('50');
-    setPUnit('1 Piece');
-    setPMoq('1');
-    setPImageUrl('');
-    setPArtworkKey('drywall-screw');
-    setPDescription('');
-    setPApproval('approved');
-    setPIsActive(true);
-    setPSpecs([{ key: 'Material', value: '' }]);
-    setProductModalOpen(true);
-  };
-
-  const openEditProduct = (p: Product) => {
-    setEditingProduct(p);
-    setPVendorId(p.vendorId || IN_HOUSE_VENDOR_ID);
-    setPTitle(p.name);
-    setPCategory(p.categoryId);
-    setPSubCategory(p.subCategory);
-    setPPrice(String(p.price));
-    setPMrp(String(p.mrp));
-    setPStock(String(p.stock));
-    setPUnit(p.unit);
-    setPMoq(String(p.moq));
-    setPImageUrl(p.imageUrl || '');
-    setPArtworkKey(p.artworkKey);
-    setPDescription(p.description);
-    setPApproval(p.approvalStatus);
-    setPIsActive(p.isActive);
-    setPSpecs(
-      p.specifications.length > 0
-        ? p.specifications.map((s) => ({ ...s }))
-        : [{ key: '', value: '' }]
-    );
-    setProductModalOpen(true);
-  };
-
-  const handleLocalImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (file.size > 1_500_000) {
-      onShowToast('Please choose an image under 1.5 MB', 'error');
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setPImageUrl(reader.result);
-        onShowToast('Image preview loaded', 'success');
-      }
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const handleSaveProductSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const priceNum = Number(pPrice);
-    const mrpNum = Number(pMrp) || priceNum;
-    const stockNum = Math.max(0, Number(pStock) || 0);
-    const moqNum = Math.max(1, Number(pMoq) || 1);
-
-    if (!pTitle.trim() || Number.isNaN(priceNum) || priceNum <= 0) {
-      onShowToast('Enter valid product title and price', 'error');
-      return;
-    }
-
-    const vendorObj = vendors.find((v) => v.vendorId === pVendorId);
-    const vendorName =
-      pVendorId === IN_HOUSE_VENDOR_ID
-        ? IN_HOUSE_VENDOR_NAME
-        : vendorObj?.shopName || IN_HOUSE_VENDOR_NAME;
-
-    const cleanImg = sanitizeImageUrl(pImageUrl);
-    const cleanedSpecs = pSpecs
-      .map((s) => ({ key: s.key.trim(), value: s.value.trim() }))
-      .filter((s) => s.key && s.value);
-
-    const productId = editingProduct ? editingProduct.id : `prod_${Date.now()}`;
-    const payload: Product = {
-      id: productId,
-      productId,
-      vendorId: pVendorId,
-      vendorName,
-      name: pTitle.trim(),
-      title: pTitle.trim(),
-      categoryId: pCategory,
-      category: pCategory,
-      subCategory: pSubCategory.trim() || 'General',
-      price: priceNum,
-      mrp: Math.max(priceNum, mrpNum),
-      stock: stockNum,
-      unit: pUnit.trim() || '1 Piece',
-      moq: moqNum,
-      inStock: stockNum > 0,
-      isActive: pIsActive,
-      approvalStatus: pApproval,
-      ordersPlaced: editingProduct?.ordersPlaced || 'New Listing',
-      rating: editingProduct?.rating || '0.0 (0 reviews)',
-      deliveryText: editingProduct?.deliveryText || 'Est. delivery in 3–5 days',
-      description:
-        pDescription.trim() || 'Verified hardware item on Hardware House Marketplace.',
-      specifications: cleanedSpecs,
-      imageUrl: cleanImg,
-      images: cleanImg ? [cleanImg] : [],
-      artworkKey: pArtworkKey,
-      popular: editingProduct?.popular ?? true,
-      createdAt: editingProduct?.createdAt || new Date().toISOString(),
-    };
-
-    await onSaveProduct(payload);
-    setProductModalOpen(false);
-    onShowToast(
-      editingProduct ? 'Product updated live!' : 'Product added to marketplace!',
-      'success'
-    );
-  };
-
-  // --- CSV Export ---
-  const handleExportOrdersCsv = () => {
-    const headers = [
-      'Order ID',
-      'Date',
-      'Customer Name',
-      'Phone',
-      'Address',
-      'Payment Method',
-      'Order Status',
-      'Vendors Involved',
-      'Items Summary',
-      'Total Amount (INR)',
-    ];
-    const rows = filteredOrders.map((o) => {
-      const vendorNames = Array.from(new Set(o.items.map((i) => i.vendorName))).join(' | ');
-      const itemSummary = o.items
-        .map((i) => `${i.title} [${i.vendorName}] x${i.qty} (₹${i.subtotal})`)
-        .join(' ; ');
-      return [
-        o.orderId,
-        o.createdAt,
-        o.customerName,
-        o.phone,
-        o.address,
-        o.paymentMethod,
-        o.orderStatus,
-        vendorNames,
-        itemSummary,
-        o.totalAmount,
-      ]
-        .map(escapeCsvCell)
-        .join(',');
+  // Per-vendor sales & commission breakdown
+  const vendorRevenueMap = useMemo(() => {
+    const map = new Map<
+      string,
+      { sales: number; commission: number; subOrdersCount: number }
+    >();
+    orders.forEach((o) => {
+      if (o.orderStatus === 'Cancelled') return;
+      (o.subOrders || []).forEach((sub) => {
+        const vObj = vendors.find(
+          (x) => x.id === sub.vendorId || x.vendorId === sub.vendorId
+        );
+        const commPct = vObj ? vObj.commissionPercent : 10;
+        const prev = map.get(sub.vendorId) || {
+          sales: 0,
+          commission: 0,
+          subOrdersCount: 0,
+        };
+        const commAmt = Math.round((sub.subtotal * commPct) / 100);
+        map.set(sub.vendorId, {
+          sales: prev.sales + sub.subtotal,
+          commission: prev.commission + commAmt,
+          subOrdersCount: prev.subOrdersCount + 1,
+        });
+      });
     });
-    const csv = [headers.map(escapeCsvCell).join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `hardware-house-orders-${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    onShowToast(`Exported ${filteredOrders.length} orders to CSV`, 'success');
-  };
+    return map;
+  }, [orders, vendors]);
 
-  // --- Filters ---
+  // Master Order Lookup Results
+  const masterLookupOrders = useMemo(() => {
+    const q = masterOrderQuery.trim().toLowerCase();
+    if (!q) return orders.slice(0, 8);
+    return orders.filter(
+      (o) =>
+        o.id.toLowerCase().includes(q) ||
+        (o.invoiceNumber || '').toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        o.customerPhone.includes(q) ||
+        (o.subOrders || []).some(
+          (s) =>
+            s.subOrderId.toLowerCase().includes(q) ||
+            s.vendorCode.toLowerCase().includes(q) ||
+            s.vendorName.toLowerCase().includes(q)
+        )
+    );
+  }, [orders, masterOrderQuery]);
+
+  // --- Filtered Vendors ---
   const filteredVendors = useMemo(() => {
     const q = vendorSearch.trim().toLowerCase();
     if (!q) return vendors;
     return vendors.filter(
       (v) =>
+        (v.vendorCode || '').toLowerCase().includes(q) ||
         v.shopName.toLowerCase().includes(q) ||
         v.ownerName.toLowerCase().includes(q) ||
-        v.loginId.toLowerCase().includes(q) ||
-        v.city.toLowerCase().includes(q)
+        v.phone.includes(q)
     );
   }, [vendors, vendorSearch]);
 
+  // --- Filtered Products ---
   const filteredProducts = useMemo(() => {
     const q = prodSearch.trim().toLowerCase();
     return products.filter((p) => {
-      if (prodVendorFilter !== 'all' && p.vendorId !== prodVendorFilter) return false;
-      if (prodCategoryFilter !== 'all' && p.categoryId !== prodCategoryFilter) return false;
-      if (prodApprovalFilter !== 'all' && p.approvalStatus !== prodApprovalFilter)
+      if (prodVendorFilter !== 'all' && p.vendorId !== prodVendorFilter) {
         return false;
+      }
+      if (prodCategoryFilter !== 'all' && p.categoryId !== prodCategoryFilter) {
+        return false;
+      }
       if (
-        q &&
-        !p.name.toLowerCase().includes(q) &&
-        !p.vendorName.toLowerCase().includes(q)
+        prodApprovalFilter !== 'all' &&
+        p.approvalStatus !== prodApprovalFilter
       ) {
         return false;
       }
-      return true;
+      if (!q) return true;
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.vendorName.toLowerCase().includes(q) ||
+        (p.vendorCode || '').toLowerCase().includes(q)
+      );
     });
-  }, [products, prodSearch, prodVendorFilter, prodCategoryFilter, prodApprovalFilter]);
+  }, [
+    products,
+    prodSearch,
+    prodVendorFilter,
+    prodCategoryFilter,
+    prodApprovalFilter,
+  ]);
 
+  // --- Filtered Orders ---
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return orders.filter((o) => {
-      if (orderStatusFilter !== 'all' && o.orderStatus !== orderStatusFilter)
+      if (
+        orderStatusFilter !== 'all' &&
+        o.orderStatus !== orderStatusFilter
+      ) {
         return false;
+      }
       if (
         orderVendorFilter !== 'all' &&
         !o.items.some((i) => i.vendorId === orderVendorFilter)
       ) {
         return false;
       }
-      if (
-        q &&
-        !o.orderId.toLowerCase().includes(q) &&
-        !o.customerName.toLowerCase().includes(q) &&
-        !o.phone.includes(q)
-      ) {
-        return false;
-      }
-      return true;
+      if (!q) return true;
+      return (
+        o.orderId.toLowerCase().includes(q) ||
+        o.customerName.toLowerCase().includes(q) ||
+        o.phone.includes(q) ||
+        (o.subOrders || []).some((s) => s.subOrderId.toLowerCase().includes(q))
+      );
     });
-  }, [orders, orderVendorFilter, orderStatusFilter, orderSearch]);
+  }, [orders, orderStatusFilter, orderVendorFilter, orderSearch]);
 
-  const handleSaveGlobalSettings = async (e: React.FormEvent) => {
+  // --- Vendor Modal Openers ---
+  const openCreateVendor = () => {
+    const nextCode = getNextVendorCode(vendors);
+    setEditingVendor(null);
+    setVCode(nextCode);
+    setVShopName('');
+    setVOwnerName('');
+    setVPhone('');
+    setVWhatsapp('');
+    setVPincode('203207');
+    setVCity('Dadri, Greater Noida');
+    setVGstin('');
+    setVLoginId(nextCode);
+    setVPassword(generateStrongPassword());
+    setVCommission(String(settings.defaultCommissionPercent || 10));
+    setVendorModalOpen(true);
+  };
+
+  const openEditVendor = (vendor: Vendor) => {
+    setEditingVendor(vendor);
+    setVCode(vendor.vendorCode || 'V001');
+    setVShopName(vendor.shopName);
+    setVOwnerName(vendor.ownerName);
+    setVPhone(vendor.phone);
+    setVWhatsapp(vendor.whatsappNumber || vendor.phone);
+    setVPincode(vendor.pickupPincode || '203207');
+    setVCity(vendor.address || vendor.city);
+    setVGstin(vendor.gstin || '');
+    setVLoginId(vendor.loginId || vendor.phone);
+    setVPassword(vendor.password);
+    setVCommission(String(vendor.commissionPercent));
+    setVendorModalOpen(true);
+  };
+
+  const handleSaveVendorForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanedShop = vShopName.trim();
+    const cleanedOwner = vOwnerName.trim();
+    const cleanedPw = vPassword.trim();
+    const commNum = Math.max(0, Math.min(80, Number(vCommission) || 0));
+
+    if (!cleanedShop || !cleanedOwner || !cleanedPw) {
+      onShowToast('Please fill all required vendor fields', 'error');
+      return;
+    }
+
+    const vendorId = editingVendor ? editingVendor.id : '';
+    const vendorCode = (vCode.trim() || getNextVendorCode(vendors)).toUpperCase();
+    const phoneDigits = vPhone.replace(/\D/g, '') || vWhatsapp.replace(/\D/g, '');
+    if (!phoneDigits) {
+      onShowToast('Please enter a valid vendor phone / WhatsApp number', 'error');
+      return;
+    }
+    const whatsappDigits = vWhatsapp.replace(/\D/g, '') || phoneDigits;
+
+    const payload: Vendor = {
+      id: vendorId,
+      vendorId,
+      vendorCode,
+      shopName: cleanedShop,
+      ownerName: cleanedOwner,
+      phone: phoneDigits,
+      whatsappNumber: whatsappDigits,
+      address: vCity.trim() || 'Dadri, Greater Noida',
+      city: vCity.trim() || 'Dadri, Greater Noida',
+      pickupPincode: vPincode.trim() || '203207',
+      gstin: vGstin.trim().toUpperCase(),
+      status: editingVendor ? editingVendor.status : 'approved',
+      loginId: vLoginId.trim() || phoneDigits,
+      password: cleanedPw,
+      commissionPercent: commNum,
+      isActive: editingVendor ? editingVendor.isActive : true,
+      createdAt: editingVendor?.createdAt || new Date().toISOString(),
+    };
+
+    try {
+      await onSaveVendor(payload);
+      setVendorModalOpen(false);
+      onShowToast(
+        editingVendor
+          ? `Vendor [${vendorCode}] ${cleanedShop} updated!`
+          : `Vendor [${vendorCode}] ${cleanedShop} created!`,
+        'success'
+      );
+    } catch {
+      onShowToast('Could not save vendor. Please verify details.', 'error');
+    }
+  };
+
+  const buildVendorInviteText = (v: Vendor) =>
+    [
+      `Hello *${v.ownerName}* (*${v.shopName}*),`,
+      `Your B2B Vendor account on *${settings.storeName}* is active!`,
+      ``,
+      `*Vendor Code:* ${v.vendorCode}`,
+      `*Portal URL:* ${window.location.origin}/vendor`,
+      `*Login Phone / Code:* ${v.phone} (or ${v.vendorCode})`,
+      `*Password:* ${v.password}`,
+    ].join('\n');
+
+  const handleCopyCredentials = async (v: Vendor) => {
+    try {
+      await navigator.clipboard.writeText(buildVendorInviteText(v));
+      onShowToast(`Copied credentials for [${v.vendorCode}]`, 'success');
+    } catch {
+      onShowToast(`Code: ${v.vendorCode} | Pass: ${v.password}`, 'info');
+    }
+  };
+
+  // --- Product Modal Openers ---
+  const openCreateProduct = () => {
+    if (vendors.length === 0) {
+      onShowToast(
+        'Please create at least one vendor account before adding a product.',
+        'info'
+      );
+      setActiveTab('vendors');
+      return;
+    }
+    setEditingProduct(null);
+    setPVendorId(vendors[0].id);
+    setPTitle('');
+    setPCategory(categories[0]?.id || 'fasteners');
+    setPSubCategory(categories[0]?.subCategories[0] || 'General');
+    setPMoq('1');
+    setPImageUrl('');
+    setPArtworkKey('drywall-screw');
+    setPDescription('');
+    setPApproval('approved');
+    setPIsActive(true);
+    setPVariants([
+      {
+        id: `var-${Date.now()}-1`,
+        label: 'Standard Pack',
+        unit: '1 Box',
+        brand: vendors[0].shopName || IN_HOUSE_VENDOR_NAME,
+        price: 250,
+        mrp: 320,
+        stock: 50,
+        sku: `${vendors[0].vendorCode || 'HH'}-SKU-01`,
+      },
+    ]);
+    setProductModalOpen(true);
+  };
+
+  const openEditProduct = (p: Product) => {
+    setEditingProduct(p);
+    setPVendorId(p.vendorId || vendors[0]?.id || '');
+    setPTitle(p.name);
+    setPCategory(p.categoryId);
+    setPSubCategory(p.subCategory);
+    setPMoq(String(p.moq));
+    setPImageUrl(p.imageUrl || '');
+    setPArtworkKey(p.artworkKey);
+    setPDescription(p.description);
+    setPApproval(p.approvalStatus);
+    setPIsActive(p.isActive);
+    setPVariants(
+      p.variants && p.variants.length > 0
+        ? p.variants.map((v) => ({ ...v }))
+        : [
+            {
+              id: `${p.id}-default`,
+              label: p.unit,
+              unit: p.unit,
+              brand: p.vendorName,
+              price: p.price,
+              mrp: p.mrp,
+              stock: p.stock,
+              sku: `HH-${p.id.slice(-4).toUpperCase()}`,
+            },
+          ]
+    );
+    setProductModalOpen(true);
+  };
+
+  const handleProductPhotoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      onShowToast('Please choose an image under 5 MB', 'error');
+      return;
+    }
+
+    setIsUploadingProductPhoto(true);
+    try {
+      const publicUrl = await uploadImageToSupabaseStorage(file, 'products');
+      setPImageUrl(publicUrl);
+      onShowToast('Product photo uploaded', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Could not upload product photo.';
+      onShowToast(msg, 'error');
+    } finally {
+      setIsUploadingProductPhoto(false);
+    }
+  };
+
+  const handleBrandLogoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      onShowToast('Please choose a logo image under 5 MB', 'error');
+      return;
+    }
+
+    setIsUploadingLogo(true);
+    try {
+      const publicUrl = await uploadImageToSupabaseStorage(file, 'branding');
+      setSLogoUrl(publicUrl);
+      onShowToast('Brand logo uploaded! Click Save Settings to apply.', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Could not upload brand logo.';
+      onShowToast(msg, 'error');
+    } finally {
+      setIsUploadingLogo(false);
+    }
+  };
+
+  const handleSaveProductForm = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pTitle.trim() || pVariants.length === 0) {
+      onShowToast(
+        'Please enter a product title and at least 1 variant',
+        'error'
+      );
+      return;
+    }
+
+    const vendorObj =
+      vendors.find((v) => v.id === pVendorId || v.vendorId === pVendorId) ||
+      vendors[0];
+    if (!vendorObj) {
+      onShowToast('Please select a valid vendor for this product.', 'error');
+      return;
+    }
+
+    const vendorName = vendorObj.shopName || IN_HOUSE_VENDOR_NAME;
+    const vendorCode = vendorObj.vendorCode || 'V001';
+
+    const cleanVariants: ProductVariant[] = pVariants.map((v, idx) => {
+      const price = Math.max(1, Number(v.price) || 100);
+      const mrp = Math.max(price, Number(v.mrp) || price);
+      const stock = Math.max(0, Number(v.stock) || 0);
+      return {
+        id: v.id || `var-${Date.now()}-${idx + 1}`,
+        label: v.label.trim() || v.unit.trim() || `Variant ${idx + 1}`,
+        unit: v.unit.trim() || v.label.trim() || '1 Unit',
+        brand: v.brand.trim() || vendorName,
+        price,
+        mrp,
+        stock,
+        sku: v.sku.trim() || `${vendorCode}-SKU-0${idx + 1}`,
+      };
+    });
+
+    const primary = cleanVariants[0];
+    const totalStock = cleanVariants.reduce((s, v) => s + v.stock, 0);
+    const productId = editingProduct ? editingProduct.id : '';
+    const cleanImg = sanitizeImageUrl(pImageUrl);
+
+    const payload: Product = {
+      id: productId,
+      productId,
+      vendorId: vendorObj.id,
+      vendorCode,
+      vendorName,
+      name: pTitle.trim(),
+      title: pTitle.trim(),
+      categoryId: pCategory,
+      category: pCategory,
+      subCategory: pSubCategory.trim() || 'General',
+      price: primary.price,
+      mrp: primary.mrp,
+      stock: totalStock,
+      unit: primary.unit,
+      moq: Math.max(1, Number(pMoq) || 1),
+      inStock: totalStock > 0 && pIsActive,
+      isActive: pIsActive,
+      approvalStatus: pApproval,
+      ordersPlaced: editingProduct?.ordersPlaced || 'Verified Wholesale Listing',
+      rating: editingProduct?.rating || '4.8',
+      deliveryText: editingProduct?.deliveryText || 'Est. delivery in 2–5 days',
+      description:
+        pDescription.trim() ||
+        'Quality hardware product available on Hardware House.',
+      specifications: editingProduct?.specifications || [],
+      variants: cleanVariants,
+      imageUrl: cleanImg,
+      images: cleanImg ? [cleanImg] : [],
+      artworkKey: pArtworkKey,
+      popular: true,
+      createdAt: editingProduct?.createdAt || new Date().toISOString(),
+    };
+
+    try {
+      await onSaveProduct(payload);
+      setProductModalOpen(false);
+      onShowToast(
+        editingProduct ? 'Product updated!' : 'Product added to catalog!',
+        'success'
+      );
+    } catch {
+      onShowToast('Could not save product.', 'error');
+    }
+  };
+
+  // --- Save Logistics Partner Setup ---
+  const handleSaveLogisticsSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const baseDel = Math.max(50, Number(logBaseDelivery) || 150);
+    const perKg = Math.max(1, Number(logPerKgRate) || 15);
+    await onSaveSettings({
+      ...settings,
+      deliveryCharge: baseDel,
+      logisticsSettings: {
+        partnerName: logPartnerName,
+        merchantCode: logServiceToken.trim(),
+        dispatchAlertEndpoint: logCallbackUrl.trim(),
+        pickupWarehouseName: logWarehouseName.trim(),
+        pickupPincode: logWarehousePincode.trim() || '203207',
+        baseDeliveryChargePerVendor: baseDel,
+        perKgRate: perKg,
+        enableLiveTracking: true,
+      },
+    });
+    onShowToast('Logistics Partner Setup saved!', 'success');
+  };
+
+  // --- Save WhatsApp Alert Setup, GST, Video Retention & 3-Color Theme ---
+  const handleSaveGlobalSettingsAndTheme = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const nextTheme: ThemeSettings = {
+      primaryColor: sPrimaryColor,
+      secondaryColor: sSecondaryColor,
+      accentColor: sAccentColor,
+      brandName: sStoreName.trim() || 'Hardware House',
+      logoUrl: sLogoUrl.trim(),
+      contactPhone: sSupportPhone.trim() || '+91 7830831124',
+    };
+
+    const gstPct = Math.max(0, Math.min(28, Number(gstPercentSetting) || 18));
+    const retDays = Number(videoRetentionDays) || 15;
+
     await onSaveSettings({
       ...settings,
       storeName: sStoreName.trim() || 'Hardware House',
       supportPhone: sSupportPhone.trim() || '+91 7830831124',
       displayPhone: sSupportPhone.trim() || '+91 7830831124',
-      whatsappNumber: sWhatsapp.replace(/\D/g, '') || '917830831124',
+      whatsappNumber: waAdminNumber.replace(/\D/g, '') || '917830831124',
       location: sLocation.trim() || 'Dadri, Greater Noida',
-      defaultCommissionPercent: Math.max(0, Math.min(100, Number(sCommission) || 10)),
-      requireProductApproval: sRequireApproval,
-      announcementBanner: sAnnouncement.trim(),
+      enableGST: gstEnabledSetting,
+      gstPercent: gstPct,
+      videoAutoDeleteDays: retDays,
+      adminPassword: sAdminPassword.trim() || 'Admin@2026',
+      whatsappSettings: {
+        adminNotifyPhone: waAdminNumber.replace(/\D/g, '') || '917830831124',
+        alertServiceEndpoint: waEndpointUrl.trim(),
+        enableAutoOrderAlerts: waAutoAlerts,
+      },
+      gstSettings: {
+        enableGst: gstEnabledSetting,
+        gstinNumber: gstinSetting.trim() || '09AABCH2026H1Z5',
+        defaultGstPercent: gstPct,
+      },
+      themeSettings: nextTheme,
     });
-    onShowToast('Global marketplace settings saved!', 'success');
+    onShowToast(
+      'Platform Settings, Video Retention, GST & 3-Color Theme saved live!',
+      'success'
+    );
+  };
+
+  const handleManualCleanExpiredVideos = async () => {
+    if (!onCleanExpiredVideos) return;
+    setIsCleaningVideos(true);
+    try {
+      const res = await onCleanExpiredVideos();
+      if (res.cleanedCount > 0) {
+        onShowToast(
+          `Cleaned ${res.cleanedCount} expired packing video(s) older than ${res.retentionDays} days!`,
+          'success'
+        );
+      } else {
+        onShowToast(
+          `No expired delivered videos older than ${res.retentionDays} days found.`,
+          'info'
+        );
+      }
+    } catch {
+      onShowToast('Could not run expired video cleanup check.', 'error');
+    } finally {
+      setIsCleaningVideos(false);
+    }
+  };
+
+  // --- Export CSV ---
+  const handleExportOrdersCsv = () => {
+    if (filteredOrders.length === 0) {
+      onShowToast('No orders to export', 'info');
+      return;
+    }
+    const headers = [
+      'Master Order ID',
+      'Sub-Order IDs',
+      'Date',
+      'Customer Name',
+      'Phone',
+      'Grand Total (INR)',
+      'Advance Paid (INR)',
+      'COD Balance (INR)',
+      'Status',
+    ];
+    const rows = filteredOrders.map((o) => {
+      const subStr = (o.subOrders || []).map((s) => s.subOrderId).join(' | ');
+      const adv = o.advancePayableNow ?? 2 * o.deliveryCharge;
+      const cod = o.remainingCodBalance ?? Math.max(0, o.grandTotal - adv);
+      return [
+        escapeCsvCell(o.orderId),
+        escapeCsvCell(subStr),
+        escapeCsvCell(o.createdAt),
+        escapeCsvCell(o.customerName),
+        escapeCsvCell(o.phone),
+        escapeCsvCell(o.grandTotal),
+        escapeCsvCell(adv),
+        escapeCsvCell(cod),
+        escapeCsvCell(o.orderStatus),
+      ].join(',');
+    });
+    const csvContent = [headers.join(','), ...rows].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `hardware-house-b2b-orders-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => {
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }, 100);
+    onShowToast('Exported Master & Sub-Orders CSV', 'success');
   };
 
   // ==================== LOGIN SCREEN ====================
   if (!isAuthed) {
     return (
-      <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-4">
-        <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-6 sm:p-8 shadow-2xl">
-          <div className="flex items-center justify-between mb-6">
+      <div className="min-h-[100dvh] bg-neutral-950 text-white flex flex-col items-center justify-center p-4">
+        <div className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-5">
+          <div className="flex items-center justify-between">
             <button
               type="button"
               onClick={onBackToStore}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-white transition"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-neutral-400 hover:text-white transition"
             >
               <ArrowLeft className="w-4 h-4" />
-              <span>Storefront</span>
+              <span>Back to Storefront</span>
             </button>
-            <span className="text-[11px] font-semibold text-orange-400">
-              Super Admin Portal
+            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#E85D1A]">
+              <Shield className="w-3.5 h-3.5" />
+              Super Admin (/admin)
             </span>
           </div>
 
-          <div className="flex items-center gap-3.5 mb-6">
+          <div className="flex items-center gap-3.5">
             <BrandLogo className="w-12 h-12 shrink-0" />
             <div>
-              <h1 className="text-xl font-bold text-white tracking-tight">
-                {settings.storeName} Executive
+              <h1 className="text-xl font-extrabold tracking-tight text-white">
+                {settings.storeName}
               </h1>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Multi-Vendor Control &amp; Moderation Center
+              <p className="text-xs text-neutral-400 mt-0.5">
+                B2B Multi-Vendor Control Tower &amp; Video Approval Desk
               </p>
             </div>
           </div>
 
           <form onSubmit={handleSuperLogin} className="space-y-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
                 Super Admin Email
               </label>
               <input
@@ -715,14 +1273,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   setLoginEmail(e.target.value);
                   if (loginError) setLoginError('');
                 }}
-                placeholder="superadmin@hardwarehouse.com"
-                className="w-full h-11 px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#FF7A00]"
+                placeholder="admin@hardwarehouse.com"
+                className="w-full h-11 px-3.5 rounded-xl bg-neutral-950 border border-neutral-800 text-sm text-white focus:outline-none focus:border-[#E85D1A]"
               />
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Password
+              <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
+                Super Admin Password
               </label>
               <div className="relative">
                 <input
@@ -733,79 +1291,89 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     setLoginPassword(e.target.value);
                     if (loginError) setLoginError('');
                   }}
-                  placeholder="Enter executive password"
-                  className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-[#FF7A00]"
+                  placeholder="Enter Super Admin password"
+                  className="w-full h-11 pl-3.5 pr-11 rounded-xl bg-neutral-950 border border-neutral-800 text-sm text-white focus:outline-none focus:border-[#E85D1A]"
                 />
                 <button
                   type="button"
                   onClick={() => setShowLoginPw((v) => !v)}
-                  aria-label="Toggle password visibility"
-                  className="w-10 h-11 flex items-center justify-center text-slate-400 hover:text-white absolute right-0 top-0"
+                  className="w-10 h-11 flex items-center justify-center text-neutral-400 hover:text-white absolute right-0 top-0"
                 >
-                  {showLoginPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  {showLoginPw ? (
+                    <EyeOff className="w-4 h-4" />
+                  ) : (
+                    <Eye className="w-4 h-4" />
+                  )}
                 </button>
               </div>
             </div>
 
             {loginError && (
-              <p className="text-xs font-semibold text-rose-400 bg-rose-950/50 border border-rose-800/60 rounded-lg px-3 py-2">
+              <p className="text-xs font-semibold text-rose-400 bg-rose-950/60 border border-rose-800/60 rounded-xl px-3 py-2">
                 {loginError}
               </p>
             )}
 
             <button
               type="submit"
-              className="w-full h-11 rounded-xl bg-[#E85D1A] hover:bg-[#F25C05] text-white font-bold text-sm shadow-lg shadow-orange-950/40 active:scale-[0.99] transition"
+              className="w-full h-11 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-white font-bold text-sm shadow-lg shadow-orange-600/25 active:scale-[0.99] transition"
             >
               Sign In to Super Admin
             </button>
           </form>
-
-          <p className="mt-6 pt-4 border-t border-slate-800 text-[11px] text-slate-500 text-center">
-            Restricted access · Authorized {settings.storeName} administrators only
-          </p>
         </div>
       </div>
     );
   }
 
-  // ==================== EXECUTIVE DASHBOARD ====================
+  // ==================== AUTHENTICATED SUPER ADMIN DASHBOARD ====================
   return (
-    <div className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col">
-      {/* Top Executive Header */}
-      <header className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md border-b border-slate-800 safe-top">
-        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-4">
+    <div className="min-h-[100dvh] bg-neutral-950 text-neutral-100 flex flex-col">
+      {/* Top Bar */}
+      <header className="sticky top-0 z-30 bg-neutral-900/95 backdrop-blur-md border-b border-neutral-800 safe-top">
+        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <BrandLogo className="w-9 h-9 shrink-0" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h1 className="text-sm sm:text-base font-bold text-white truncate">
-                  {settings.storeName} Super Admin
+                <h1 className="text-sm sm:text-base font-extrabold text-white truncate">
+                  {settings.storeName} · Super Admin
                 </h1>
-                <span className="hidden sm:inline-block text-[11px] font-medium text-slate-400">
-                  · {isLiveFirebase ? 'Firebase RTDB Live' : 'Local Sync Mode'}
+                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-800/60">
+                  B2B Control Tower
                 </span>
               </div>
-              <p className="text-[11px] text-slate-400 truncate">
-                Invite-Only Multi-Vendor Console
+              <p className="text-[11px] text-neutral-400 truncate">
+                Master Order Lookup · Packing Video Approval · Logistics &amp;
+                Theme
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {pushPerm === 'default' && (
+              <button
+                type="button"
+                onClick={handleEnableAdminAlerts}
+                className="h-9 px-3 rounded-lg bg-[#E85D1A]/20 hover:bg-[#E85D1A]/30 border border-[#E85D1A]/40 text-xs font-bold text-[#FF8A3D] flex items-center gap-1.5 whitespace-nowrap transition"
+              >
+                <BellRing className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Enable Order Alerts</span>
+                <span className="sm:hidden">Alerts</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onBackToStore}
-              className="h-9 px-3 rounded-lg border border-slate-700 text-slate-200 hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap"
+              className="h-9 px-3 rounded-lg border border-neutral-700 bg-neutral-800/70 hover:bg-neutral-800 text-xs font-semibold text-neutral-200 flex items-center gap-1.5 whitespace-nowrap"
             >
-              <Store className="w-3.5 h-3.5 text-[#FF7A00]" />
+              <Store className="w-3.5 h-3.5 text-[#E85D1A]" />
               <span className="hidden sm:inline">View Storefront</span>
-              <span className="sm:hidden">Store</span>
             </button>
             <button
               type="button"
               onClick={handleLogout}
-              className="h-9 px-3 rounded-lg bg-slate-800 hover:bg-rose-950/60 hover:text-rose-300 text-slate-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition"
+              className="h-9 px-3 rounded-lg bg-neutral-800 hover:bg-rose-950 hover:text-rose-300 text-xs font-semibold text-neutral-300 flex items-center gap-1.5 whitespace-nowrap transition"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Logout</span>
@@ -814,45 +1382,65 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="max-w-7xl mx-auto px-4 flex items-center gap-1 overflow-x-auto no-scrollbar border-t border-slate-800/80">
+        <div className="max-w-7xl mx-auto px-4 flex items-center gap-1 overflow-x-auto no-scrollbar border-t border-neutral-800/80">
           {(
             [
-              { id: 'dashboard', label: 'Master Dashboard', Icon: LayoutDashboard },
-              { id: 'vendors', label: `Vendors (${vendors.length})`, Icon: Users },
+              {
+                id: 'dashboard',
+                label: 'Overview & Master Order Lookup',
+                Icon: LayoutDashboard,
+              },
+              {
+                id: 'video-queue',
+                label: `Packing Video Queue (${pendingVideoSubOrders.length})`,
+                Icon: FileVideo,
+              },
+              {
+                id: 'orders',
+                label: `All Master Orders (${orders.length})`,
+                Icon: ShoppingBag,
+              },
+              {
+                id: 'vendors',
+                label: `Vendors (${vendors.length})`,
+                Icon: Users,
+              },
               {
                 id: 'products',
                 label: `Products (${products.length})`,
                 Icon: Package,
-                badge: metrics.pendingProducts,
               },
-              { id: 'orders', label: `Orders (${orders.length})`, Icon: ShoppingBag },
-              { id: 'settings', label: 'Global Settings', Icon: Settings },
-            ] as {
-              id: SuperTab;
-              label: string;
-              Icon: React.FC<{ className?: string }>;
-              badge?: number;
-            }[]
-          ).map(({ id, label, Icon, badge }) => {
+              {
+                id: 'notifications',
+                label: 'Notifications',
+                Icon: Megaphone,
+              },
+              {
+                id: 'logistics',
+                label: 'Logistics Partner Setup',
+                Icon: Truck,
+              },
+              {
+                id: 'settings',
+                label: 'WhatsApp, GST & 3-Color Theme',
+                Icon: Palette,
+              },
+            ] as const
+          ).map(({ id, label, Icon }) => {
             const active = activeTab === id;
             return (
               <button
                 key={id}
                 type="button"
                 onClick={() => setActiveTab(id)}
-                className={`relative px-3.5 py-3 text-xs font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 border-b-2 transition ${
+                className={`px-3.5 py-3 text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border-b-2 transition ${
                   active
-                    ? 'border-[#FF7A00] text-[#FF7A00]'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
+                    ? 'border-[#E85D1A] text-[#E85D1A]'
+                    : 'border-transparent text-neutral-400 hover:text-neutral-200'
                 }`}
               >
                 <Icon className="w-4 h-4" />
                 <span>{label}</span>
-                {badge && badge > 0 ? (
-                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[10px] font-bold tabular-nums">
-                    {badge} pending
-                  </span>
-                ) : null}
               </button>
             );
           })}
@@ -861,342 +1449,1112 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
       {/* Main Content */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6 pb-16">
-        {/* ==================== TAB 1: MASTER DASHBOARD ==================== */}
+        {/* ==================== TAB 1: OVERVIEW & MASTER ORDER LOOKUP ==================== */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6">
-            {isLiveFirebase && !firebaseHasProducts && (
-              <div className="bg-slate-900 border border-orange-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <p className="text-sm font-bold text-white">
-                    Firebase Realtime Database is connected and ready
+            {/* KPI Grid */}
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+              {[
+                {
+                  label: 'Total Vendors',
+                  value: `${stats.activeVendors} / ${stats.totalVendors}`,
+                  sub: 'V001, V002, V003...',
+                  color: 'text-emerald-400',
+                },
+                {
+                  label: 'Master Orders',
+                  value: stats.totalMasterOrders,
+                  sub: `${stats.totalSubOrders} split sub-orders`,
+                  color: 'text-sky-400',
+                },
+                {
+                  label: 'Pending Video Queue',
+                  value: stats.pendingVideoApprovals,
+                  sub: 'Awaiting claim check',
+                  color: 'text-amber-400',
+                },
+                {
+                  label: 'Total B2B Revenue',
+                  value: formatRupees(stats.totalRevenue),
+                  sub: 'Gross B2B GMV',
+                  color: 'text-white',
+                },
+                {
+                  label: 'Advance Collected',
+                  value: formatRupees(stats.totalAdvanceCollected),
+                  sub: '2× Delivery Prepaid',
+                  color: 'text-emerald-400',
+                },
+                {
+                  label: 'Pending COD Balance',
+                  value: formatRupees(stats.totalPendingCod),
+                  sub: 'Collect on delivery',
+                  color: 'text-[#E85D1A]',
+                },
+              ].map((card) => (
+                <div
+                  key={card.label}
+                  className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4"
+                >
+                  <p className="text-[11px] font-semibold text-neutral-400">
+                    {card.label}
                   </p>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Your `/products` node is currently empty. You can import the starter
-                    Hardware House catalog or add products manually.
+                  <p
+                    className={`mt-1.5 text-lg sm:text-xl font-extrabold tabular-nums ${card.color}`}
+                  >
+                    {card.value}
+                  </p>
+                  <p className="mt-1 text-[10.5px] text-neutral-500">
+                    {card.sub}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await onSeedStarterCatalog();
-                    onShowToast('Starter hardware catalog synced to Firebase!', 'success');
-                  }}
-                  className="h-10 px-4 rounded-xl bg-[#E85D1A] hover:bg-[#F25C05] text-white text-xs font-bold flex items-center justify-center gap-2 shrink-0"
-                >
-                  <UploadCloud className="w-4 h-4" />
-                  <span>Import Starter Catalog</span>
-                </button>
-              </div>
-            )}
-
-            {/* KPI Cards */}
-            <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4">
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-                <p className="text-xs font-medium text-slate-400">Total Vendors</p>
-                <p className="mt-2 text-2xl font-extrabold text-white tabular-nums">
-                  {vendors.length}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-400 tabular-nums">
-                  <span className="text-emerald-400 font-semibold">
-                    {metrics.activeVendors} Active
-                  </span>{' '}
-                  ·{' '}
-                  <span className="text-rose-400 font-semibold">
-                    {metrics.suspendedVendors} Suspended
-                  </span>
-                </p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-                <p className="text-xs font-medium text-slate-400">Total Products</p>
-                <p className="mt-2 text-2xl font-extrabold text-white tabular-nums">
-                  {products.length}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-400 tabular-nums">
-                  <span className="text-emerald-400 font-semibold">
-                    {metrics.approvedProducts} Approved
-                  </span>{' '}
-                  ·{' '}
-                  <span className="text-amber-400 font-semibold">
-                    {metrics.pendingProducts} Pending
-                  </span>
-                </p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-                <p className="text-xs font-medium text-slate-400">Total Orders</p>
-                <p className="mt-2 text-2xl font-extrabold text-white tabular-nums">
-                  {orders.length}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-400">
-                  Live multi-vendor checkout
-                </p>
-              </div>
-
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4">
-                <p className="text-xs font-medium text-slate-400">
-                  Marketplace Revenue
-                </p>
-                <p className="mt-2 text-2xl font-extrabold text-[#FF7A00] tabular-nums">
-                  {formatRupees(metrics.totalRevenue)}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-400">
-                  Excludes cancelled orders
-                </p>
-              </div>
-
-              <div className="col-span-2 lg:col-span-1 bg-slate-900 border border-slate-800 rounded-2xl p-4">
-                <p className="text-xs font-medium text-slate-400">
-                  Est. Platform Commission
-                </p>
-                <p className="mt-2 text-2xl font-extrabold text-emerald-400 tabular-nums">
-                  {formatRupees(metrics.totalCommission, true)}
-                </p>
-                <p className="mt-1 text-[11px] text-slate-400">
-                  Based on vendor commission %
-                </p>
-              </div>
+              ))}
             </div>
 
-            {/* Vendor-wise Sales & Orders Summary Table */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden">
-              <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <BarChart3 className="w-4 h-4 text-[#FF7A00]" />
-                  <h2 className="text-sm font-bold text-white">
-                    Vendor-wise Sales &amp; Commission Summary
+            {/* Master Order Search & Split Sub-Order Inspector */}
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm sm:text-base font-extrabold text-white flex items-center gap-2">
+                    <Layers className="w-4 h-4 text-[#E85D1A]" />
+                    <span>
+                      Master Order Lookup (e.g. OD0001 or OD0001-HH0001-V001)
+                    </span>
                   </h2>
+                  <p className="text-xs text-neutral-400 mt-0.5">
+                    Search any Master Order ID or Vendor Sub-Order ID to inspect
+                    all split vendor sub-orders, packing videos, and combined
+                    invoices.
+                  </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('vendors');
-                    openCreateVendor();
-                  }}
-                  className="h-9 px-3 rounded-lg bg-[#E85D1A] hover:bg-[#F25C05] text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  <span>New Vendor</span>
-                </button>
+
+                <div className="relative w-full sm:w-80">
+                  <Search className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={masterOrderQuery}
+                    onChange={(e) => setMasterOrderQuery(e.target.value)}
+                    placeholder="Search OD0001, V001, customer..."
+                    className="w-full h-10 pl-10 pr-4 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[640px]">
-                  <thead>
-                    <tr className="border-b border-slate-800 text-[11px] font-semibold text-slate-400 bg-slate-950/50">
-                      <th className="px-5 py-3">Vendor / Shop</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-4 py-3 text-right">Products</th>
-                      <th className="px-4 py-3 text-right">Orders</th>
-                      <th className="px-4 py-3 text-right">Gross Sales</th>
-                      <th className="px-4 py-3 text-right">Comm. %</th>
-                      <th className="px-5 py-3 text-right">Est. Commission</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-800/80 text-xs">
-                    {metrics.vendorSummary.map((row) => (
-                      <tr key={row.vendorId} className="hover:bg-slate-800/40">
-                        <td className="px-5 py-3.5 font-semibold text-white">
-                          {row.shopName}
-                        </td>
-                        <td className="px-4 py-3.5">
-                          <span
-                            className={`text-[11px] font-semibold ${
-                              row.isActive ? 'text-emerald-400' : 'text-rose-400'
-                            }`}
-                          >
-                            {row.isActive ? 'Active' : 'Suspended'}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3.5 text-right text-slate-300 tabular-nums">
-                          {row.productCount}
-                        </td>
-                        <td className="px-4 py-3.5 text-right text-slate-300 tabular-nums">
-                          {row.orderIds.size}
-                        </td>
-                        <td className="px-4 py-3.5 text-right font-bold text-white tabular-nums">
-                          {formatRupees(row.grossSales)}
-                        </td>
-                        <td className="px-4 py-3.5 text-right text-slate-400 tabular-nums">
-                          {row.commissionPercent}%
-                        </td>
-                        <td className="px-5 py-3.5 text-right font-bold text-emerald-400 tabular-nums">
-                          {formatRupees(row.estCommission, true)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              {masterLookupOrders.length === 0 ? (
+                <div className="py-10 text-center text-xs text-neutral-500">
+                  No orders yet. When a B2B order is placed from the storefront,
+                  <code className="text-amber-400 mx-1">OD0001</code> and its
+                  split vendor sub-orders will appear here.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {masterLookupOrders.map((order) => {
+                    const subOrders = order.subOrders || [];
+                    const adv =
+                      order.advancePayableNow ?? 2 * order.deliveryCharge;
+                    const cod =
+                      order.remainingCodBalance ??
+                      Math.max(0, order.grandTotal - adv);
+
+                    return (
+                      <div
+                        key={order.id}
+                        className="bg-neutral-950 border border-neutral-800 rounded-2xl p-4 space-y-3"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-800 pb-3">
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-base font-mono font-black text-white">
+                                {order.id}
+                              </span>
+                              <span className="text-xs font-mono text-neutral-400">
+                                {order.invoiceNumber}
+                              </span>
+                              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-950 text-indigo-300 border border-indigo-800">
+                                {subOrders.length} Split Sub-Order(s)
+                              </span>
+                            </div>
+                            <p className="text-xs text-neutral-400 mt-1">
+                              Buyer:{' '}
+                              <strong className="text-white">
+                                {order.customerName}
+                              </strong>{' '}
+                              (+91 {order.customerPhone}) ·{' '}
+                              {order.customerAddress}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <div className="text-right mr-2">
+                              <p className="text-sm font-extrabold text-white">
+                                Total: {formatRupees(order.grandTotal)}
+                              </p>
+                              <p className="text-[11px] text-emerald-400 font-bold">
+                                Adv: {formatRupees(adv)} · COD:{' '}
+                                <span className="text-[#E85D1A]">
+                                  {formatRupees(cod)}
+                                </span>
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedInvoiceSubOrderId('master');
+                                setSelectedInvoiceOrder(order);
+                              }}
+                              className="h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-bold text-white inline-flex items-center gap-1.5"
+                            >
+                              <Receipt className="w-3.5 h-3.5 text-[#E85D1A]" />
+                              <span>View Invoices</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const masterSnap =
+                                  buildMasterOrderCombinedSnapshot(
+                                    order,
+                                    settings
+                                  );
+                                generateInvoicePDF(
+                                  masterSnap,
+                                  `${order.id}-Master-Summary-Receipt.pdf`
+                                );
+                                onShowToast(
+                                  `Downloaded Master Summary Receipt PDF (${order.id})!`,
+                                  'success'
+                                );
+                              }}
+                              className="h-9 px-3 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-xs font-extrabold text-white inline-flex items-center gap-1.5"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Master Summary PDF</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const msg = buildOrderWhatsAppMessage(
+                                  order,
+                                  settings
+                                );
+                                openExternalSafe(
+                                  buildWhatsAppUrl(order.customerPhone, msg)
+                                );
+                              }}
+                              className="h-9 px-3 rounded-xl bg-[#25D366] hover:bg-[#1EBE5D] text-white text-xs font-bold inline-flex items-center gap-1.5"
+                            >
+                              <WhatsAppIcon className="w-3.5 h-3.5" />
+                              <span>Send WhatsApp Alert</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Split Sub-Orders Table inside Master Order */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                          {subOrders.map((sub, subIdx) => {
+                            const subSnap = ensureSubOrderInvoiceSnapshot(
+                              sub,
+                              order,
+                              settings,
+                              subIdx + 1
+                            );
+                            return (
+                              <div
+                                key={sub.subOrderId}
+                                className="bg-neutral-900 border border-neutral-800 rounded-xl p-3 flex flex-col justify-between gap-2.5"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-xs font-mono font-black text-amber-400">
+                                        {sub.subOrderId}
+                                      </span>
+                                      <span className="text-[10.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-200">
+                                        {subSnap.invoiceNumber}
+                                      </span>
+                                      {sub.holdVideoForClaim && (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800">
+                                          Claim Hold Active
+                                        </span>
+                                      )}
+                                      {sub.videoAutoCleaned && (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-400">
+                                          Video Auto-Cleaned
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="text-xs font-bold text-white mt-0.5">
+                                      [{sub.vendorCode}] {sub.vendorName}
+                                    </p>
+                                    <p className="text-[11px] text-neutral-400">
+                                      {sub.items.length} SKU(s) · Subtotal:{' '}
+                                      {formatRupees(sub.subtotal)} · COD:{' '}
+                                      {formatRupees(sub.codBalanceToCollect)}
+                                    </p>
+                                  </div>
+                                  <span
+                                    className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
+                                      sub.status === 'Ready for Dispatch' ||
+                                      sub.status === 'Delivered'
+                                        ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                                        : sub.status ===
+                                          'Pending Video Approval'
+                                        ? 'bg-amber-950 text-amber-300 border border-amber-800'
+                                        : sub.status === 'Video Rejected'
+                                        ? 'bg-rose-950 text-rose-300 border border-rose-800'
+                                        : 'bg-neutral-800 text-neutral-300'
+                                    }`}
+                                  >
+                                    {sub.status}
+                                  </span>
+                                </div>
+
+                                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-neutral-800/80">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        generateInvoicePDF(subSnap);
+                                        onShowToast(
+                                          `Downloaded Vendor Invoice PDF (${subSnap.invoiceNumber})!`,
+                                          'success'
+                                        );
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <Download className="w-3 h-3 text-[#E85D1A]" />
+                                      <span>{subSnap.invoiceNumber} PDF</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedInvoiceSubOrderId(
+                                          sub.subOrderId
+                                        );
+                                        setSelectedInvoiceOrder(order);
+                                      }}
+                                      className="h-7 px-2 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-[11px] font-semibold inline-flex items-center gap-1"
+                                    >
+                                      <Receipt className="w-3 h-3 text-amber-400" />
+                                      <span>View</span>
+                                    </button>
+                                    {sub.packingVideoUrl && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setActiveTab('video-queue')
+                                        }
+                                        className="h-7 px-2.5 rounded-lg bg-amber-500/20 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
+                                      >
+                                        <Video className="w-3 h-3" />
+                                        <span>Review Video</span>
+                                      </button>
+                                    )}
+                                    {onToggleSubOrderClaimHold && (
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const nextHold =
+                                            !sub.holdVideoForClaim;
+                                          await onToggleSubOrderClaimHold(
+                                            order.id,
+                                            sub.subOrderId,
+                                            nextHold
+                                          );
+                                          onShowToast(
+                                            nextHold
+                                              ? `Video held for claim/dispute on ${sub.subOrderId} (protected from auto-delete).`
+                                              : `Claim hold removed on ${sub.subOrderId}.`,
+                                            'info'
+                                          );
+                                        }}
+                                        className={`h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 ${
+                                          sub.holdVideoForClaim
+                                            ? 'bg-rose-600 text-white'
+                                            : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                                        }`}
+                                      >
+                                        <ShieldAlert className="w-3 h-3" />
+                                        <span>
+                                          {sub.holdVideoForClaim
+                                            ? 'Video Held (Claim)'
+                                            : 'Hold Video (Claim)'}
+                                        </span>
+                                      </button>
+                                    )}
+                                    {sub.shippingLabelUnlocked && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSelectedShippingLabel({
+                                            subOrder: sub,
+                                            masterOrder: order,
+                                          })
+                                        }
+                                        className="h-7 px-2.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                                      >
+                                        <Printer className="w-3 h-3" />
+                                        <span>Shipping Label</span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const msg =
+                                        buildVendorSubOrderWhatsAppAlert(
+                                          sub,
+                                          order,
+                                          settings
+                                        );
+                                      openExternalSafe(
+                                        buildWhatsAppUrl(
+                                          sub.vendorPhone ||
+                                            settings.whatsappNumber,
+                                          msg
+                                        )
+                                      );
+                                    }}
+                                    className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-emerald-400 text-[11px] font-bold inline-flex items-center gap-1"
+                                  >
+                                    <WhatsAppIcon className="w-3 h-3" />
+                                    <span>Alert Vendor</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         )}
 
-        {/* ==================== TAB 2: VENDOR MANAGEMENT ==================== */}
+        {/* ==================== TAB 2: PACKING VIDEO APPROVAL QUEUE (CLAIM PROTECTION) ==================== */}
+        {activeTab === 'video-queue' && (
+          <div className="space-y-4">
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                  <FileVideo className="w-5 h-5 text-amber-400" />
+                  <span>
+                    Packing Video Approval Queue (Claim Protection System)
+                  </span>
+                </h2>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  Watch the vendor&apos;s uploaded packing video before unlocking
+                  their Shipping Label. Toggle{' '}
+                  <strong className="text-rose-300">
+                    Hold Video (Claim/Dispute)
+                  </strong>{' '}
+                  to protect any video from automatic retention cleanup.
+                </p>
+              </div>
+              <span className="px-3 py-1.5 rounded-xl bg-amber-950/80 border border-amber-800 text-amber-300 text-xs font-extrabold">
+                {pendingVideoSubOrders.length} Sub-Order(s) Pending Review
+              </span>
+            </div>
+
+            {allSubOrders.filter(
+              (x) => x.subOrder.packingVideoUrl || x.subOrder.videoAutoCleaned
+            ).length === 0 ? (
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-12 text-center space-y-2">
+                <Video className="w-10 h-10 text-neutral-600 mx-auto" />
+                <h3 className="text-sm font-bold text-white">
+                  No Packing Videos Uploaded Yet
+                </h3>
+                <p className="text-xs text-neutral-400 max-w-md mx-auto">
+                  When a vendor uploads a packing video in the Vendor Portal (
+                  <code>/vendor</code>), it will appear here with a built-in video
+                  player for Super Admin approval.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                {allSubOrders
+                  .filter(
+                    (x) =>
+                      x.subOrder.packingVideoUrl || x.subOrder.videoAutoCleaned
+                  )
+                  .map(({ masterOrder, subOrder }) => {
+                    const noteVal =
+                      rejectionNotesMap[subOrder.subOrderId] || '';
+                    return (
+                      <div
+                        key={subOrder.subOrderId}
+                        className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3.5"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="text-sm font-mono font-black text-amber-400">
+                                {subOrder.subOrderId}
+                              </span>
+                              {subOrder.holdVideoForClaim && (
+                                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-950 text-rose-300 border border-rose-700">
+                                  Held for Claim/Dispute
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs font-bold text-white mt-0.5">
+                              Vendor: [{subOrder.vendorCode}]{' '}
+                              {subOrder.vendorName}
+                            </p>
+                            <p className="text-[11px] text-neutral-400">
+                              Buyer: {masterOrder.customerName} · Sub-Order:{' '}
+                              {formatRupees(subOrder.grandTotal)}
+                            </p>
+                          </div>
+                          <span
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold ${
+                              subOrder.status === 'Pending Video Approval'
+                                ? 'bg-amber-950 text-amber-300 border border-amber-700'
+                                : subOrder.status === 'Video Rejected'
+                                ? 'bg-rose-950 text-rose-300 border border-rose-700'
+                                : 'bg-emerald-950 text-emerald-300 border border-emerald-700'
+                            }`}
+                          >
+                            {subOrder.status}
+                          </span>
+                        </div>
+
+                        {/* Built-in HTML5 Video Player or Auto-Cleaned Notice */}
+                        {subOrder.videoAutoCleaned &&
+                        !subOrder.packingVideoUrl ? (
+                          <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-4 text-xs text-neutral-400 flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                            <span>
+                              Packing video auto-cleaned after retention period
+                            </span>
+                          </div>
+                        ) : (
+                          <div className="bg-black rounded-xl overflow-hidden border border-neutral-800">
+                            <video
+                              src={subOrder.packingVideoUrl}
+                              controls
+                              playsInline
+                              className="w-full max-h-60 object-contain bg-black"
+                            />
+                            <div className="px-3 py-1.5 bg-neutral-950 text-[11px] text-neutral-400 flex items-center justify-between">
+                              <span>Packing Video Proof</span>
+                              {subOrder.packingVideoUploadedAt && (
+                                <span>
+                                  Uploaded:{' '}
+                                  {new Date(
+                                    subOrder.packingVideoUploadedAt
+                                  ).toLocaleTimeString('en-IN')}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Claim Protection Hold Toggle */}
+                        {onToggleSubOrderClaimHold && (
+                          <div className="flex items-center justify-between bg-neutral-950 border border-neutral-800 rounded-xl px-3 py-2">
+                            <div>
+                              <p className="text-xs font-bold text-white">
+                                Hold Video (Claim/Dispute)
+                              </p>
+                              <p className="text-[11px] text-neutral-400">
+                                Prevents automatic deletion after delivery
+                                retention window
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const nextHold = !subOrder.holdVideoForClaim;
+                                await onToggleSubOrderClaimHold(
+                                  masterOrder.id,
+                                  subOrder.subOrderId,
+                                  nextHold
+                                );
+                                onShowToast(
+                                  nextHold
+                                    ? `Claim hold enabled for ${subOrder.subOrderId}. Video will NOT be auto-deleted.`
+                                    : `Claim hold disabled for ${subOrder.subOrderId}.`,
+                                  'info'
+                                );
+                              }}
+                              className={`h-8 px-3 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 ${
+                                subOrder.holdVideoForClaim
+                                  ? 'bg-rose-600 text-white'
+                                  : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                              }`}
+                            >
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                              <span>
+                                {subOrder.holdVideoForClaim
+                                  ? 'Claim Hold ON'
+                                  : 'Hold Video'}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+
+                        {/* Packed Items Summary */}
+                        <div className="bg-neutral-950 rounded-xl p-2.5 text-xs space-y-1">
+                          {subOrder.items.map((it, idx) => (
+                            <div
+                              key={`${subOrder.subOrderId}-${idx}`}
+                              className="flex justify-between text-neutral-300"
+                            >
+                              <span>
+                                {idx + 1}. {it.productName} ({it.variantLabel})
+                              </span>
+                              <span className="font-bold text-white">
+                                Qty: {it.qty}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Approval / Rejection Controls */}
+                        {subOrder.packingVideoUrl && (
+                          <div className="space-y-2 pt-1">
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!onApproveSubOrderVideo) return;
+                                  await onApproveSubOrderVideo(
+                                    masterOrder.id,
+                                    subOrder.subOrderId
+                                  );
+                                  onShowToast(
+                                    `Approved ${subOrder.subOrderId}! Shipping label unlocked for [${subOrder.vendorCode}].`,
+                                    'success'
+                                  );
+                                }}
+                                className="flex-1 h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-4 h-4" />
+                                <span>
+                                  Approve for Dispatch &amp; Unlock Label
+                                </span>
+                              </button>
+
+                              {subOrder.shippingLabelUnlocked && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedShippingLabel({
+                                      subOrder,
+                                      masterOrder,
+                                    })
+                                  }
+                                  className="h-10 px-3.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white text-xs font-bold flex items-center gap-1.5"
+                                >
+                                  <Printer className="w-4 h-4 text-[#E85D1A]" />
+                                  <span>View Label</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex gap-2">
+                              <input
+                                type="text"
+                                value={noteVal}
+                                onChange={(e) =>
+                                  setRejectionNotesMap((prev) => ({
+                                    ...prev,
+                                    [subOrder.subOrderId]: e.target.value,
+                                  }))
+                                }
+                                placeholder="Reason for rejection (e.g. Box seal not visible)"
+                                className="flex-1 h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                              />
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  if (!onRejectSubOrderVideo) return;
+                                  await onRejectSubOrderVideo(
+                                    masterOrder.id,
+                                    subOrder.subOrderId,
+                                    noteVal
+                                  );
+                                  onShowToast(
+                                    `Rejected video for ${subOrder.subOrderId}. Vendor requested to re-upload.`,
+                                    'info'
+                                  );
+                                }}
+                                className="h-9 px-3.5 rounded-xl bg-rose-950/90 hover:bg-rose-900 text-rose-200 border border-rose-800 text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
+                              >
+                                <XCircle className="w-3.5 h-3.5" />
+                                <span>Reject &amp; Re-Upload</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================== TAB 3: ALL MASTER ORDERS & SUB-ORDERS ==================== */}
+        {activeTab === 'orders' && (
+          <div className="space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={orderSearch}
+                    onChange={(e) => setOrderSearch(e.target.value)}
+                    placeholder="Search OD0001, customer, phone..."
+                    className="w-full h-10 pl-9 pr-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
+                <select
+                  value={orderVendorFilter}
+                  onChange={(e) => setOrderVendorFilter(e.target.value)}
+                  className="h-10 px-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white"
+                >
+                  <option value="all">Filter by Vendor: All</option>
+                  {vendors.map((v) => (
+                    <option key={v.id} value={v.id}>
+                      [{v.vendorCode}] {v.shopName}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={orderStatusFilter}
+                  onChange={(e) =>
+                    setOrderStatusFilter(e.target.value as 'all' | OrderStatus)
+                  }
+                  className="h-10 px-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white"
+                >
+                  <option value="all">Order Status: All</option>
+                  {ORDER_STATUSES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleExportOrdersCsv}
+                className="h-10 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0"
+              >
+                <Download className="w-4 h-4 text-[#E85D1A]" />
+                <span>Export B2B Orders (CSV)</span>
+              </button>
+            </div>
+
+            {filteredOrders.length === 0 ? (
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-10 text-center">
+                <p className="text-sm font-semibold text-neutral-400">
+                  No orders yet.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {filteredOrders.map((order) => {
+                  const adv =
+                    order.advancePayableNow ?? 2 * order.deliveryCharge;
+                  const cod =
+                    order.remainingCodBalance ??
+                    Math.max(0, order.grandTotal - adv);
+
+                  return (
+                    <div
+                      key={order.orderId}
+                      className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="text-sm font-mono font-extrabold text-white">
+                              {order.orderId}
+                            </span>
+                            <span className="text-xs text-neutral-400">
+                              {order.createdAt}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-neutral-800 text-neutral-300">
+                              {order.paymentMode}
+                            </span>
+                          </div>
+                          <p className="text-xs text-neutral-300 mt-1">
+                            <strong>{order.customerName}</strong> · +91{' '}
+                            {order.phone} · {order.address}
+                          </p>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div className="text-right mr-2">
+                            <span className="text-base font-extrabold text-white tabular-nums block">
+                              {formatRupees(order.grandTotal)}
+                            </span>
+                            <span className="text-[11px] text-emerald-400 font-bold">
+                              Adv: {formatRupees(adv)} · COD:{' '}
+                              {formatRupees(cod)}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSelectedInvoiceSubOrderId('master');
+                              setSelectedInvoiceOrder(order);
+                            }}
+                            className="h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-bold text-white inline-flex items-center gap-1.5"
+                          >
+                            <Receipt className="w-3.5 h-3.5 text-[#E85D1A]" />
+                            <span>View Invoices</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const masterSnap =
+                                buildMasterOrderCombinedSnapshot(
+                                  order,
+                                  settings
+                                );
+                              generateInvoicePDF(
+                                masterSnap,
+                                `${order.id}-Master-Summary-Receipt.pdf`
+                              );
+                              onShowToast(
+                                `Downloaded Master Summary PDF (${order.id})!`,
+                                'success'
+                              );
+                            }}
+                            className="h-9 px-3 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-xs font-extrabold text-white inline-flex items-center gap-1.5"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Master PDF</span>
+                          </button>
+                          <select
+                            value={order.orderStatus}
+                            onChange={async (e) => {
+                              const next = e.target.value as OrderStatus;
+                              await onUpdateOrderStatus(order.orderId, next);
+                              onShowToast(
+                                `Master Order ${order.orderId} marked ${next}`,
+                                'success'
+                              );
+                            }}
+                            className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-700 text-xs font-bold text-white"
+                          >
+                            {ORDER_STATUSES.map((s) => (
+                              <option key={s} value={s}>
+                                {s}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      {/* Sub-Orders List */}
+                      {order.subOrders && order.subOrders.length > 0 && (
+                        <div className="space-y-2 pt-2 border-t border-neutral-800">
+                          {order.subOrders.map((sub, subIdx) => {
+                            const subSnap = ensureSubOrderInvoiceSnapshot(
+                              sub,
+                              order,
+                              settings,
+                              subIdx + 1
+                            );
+                            return (
+                              <div
+                                key={sub.subOrderId}
+                                className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div>
+                                    <span className="text-xs font-mono font-black text-amber-400">
+                                      {sub.subOrderId}
+                                    </span>
+                                    <span className="text-[11px] font-mono font-bold text-neutral-300 ml-2">
+                                      ({subSnap.invoiceNumber})
+                                    </span>
+                                    <span className="text-xs font-bold text-white ml-2">
+                                      [{sub.vendorCode}] {sub.vendorName}
+                                    </span>
+                                  </div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-xs font-bold text-neutral-300">
+                                      Sub-Total: {formatRupees(sub.grandTotal)} |
+                                      COD: {formatRupees(sub.codBalanceToCollect)}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        generateInvoicePDF(subSnap);
+                                        onShowToast(
+                                          `Downloaded Vendor Invoice PDF (${subSnap.invoiceNumber})!`,
+                                          'success'
+                                        );
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <Download className="w-3 h-3 text-[#E85D1A]" />
+                                      <span>{subSnap.invoiceNumber} PDF</span>
+                                    </button>
+                                    {onToggleSubOrderClaimHold && (
+                                      <button
+                                        type="button"
+                                        onClick={async () => {
+                                          const nextHold =
+                                            !sub.holdVideoForClaim;
+                                          await onToggleSubOrderClaimHold(
+                                            order.id,
+                                            sub.subOrderId,
+                                            nextHold
+                                          );
+                                          onShowToast(
+                                            nextHold
+                                              ? `Claim hold enabled for ${sub.subOrderId}`
+                                              : `Claim hold disabled for ${sub.subOrderId}`,
+                                            'info'
+                                          );
+                                        }}
+                                        className={`h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 ${
+                                          sub.holdVideoForClaim
+                                            ? 'bg-rose-600 text-white'
+                                            : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                                        }`}
+                                      >
+                                        <ShieldAlert className="w-3 h-3" />
+                                        <span>
+                                          {sub.holdVideoForClaim
+                                            ? 'Held for Claim'
+                                            : 'Hold Video (Claim)'}
+                                        </span>
+                                      </button>
+                                    )}
+                                    {sub.shippingLabelUnlocked && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setSelectedShippingLabel({
+                                            subOrder: sub,
+                                            masterOrder: order,
+                                          })
+                                        }
+                                        className="h-7 px-2.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                                      >
+                                        <Printer className="w-3 h-3" />
+                                        <span>Shipping Label</span>
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                                {sub.videoAutoCleaned && (
+                                  <p className="text-[11px] text-neutral-400">
+                                    Packing video auto-cleaned after retention
+                                    period
+                                  </p>
+                                )}
+                                <OrderTrackingTimeline
+                                  status={sub.status}
+                                  awbCode={sub.awbCode}
+                                  logisticsPartner={sub.logisticsPartner}
+                                  rejectionNote={sub.videoRejectionNote}
+                                  compact
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================== TAB 4: VENDOR MANAGEMENT (V001, V002...) ==================== */}
         {activeTab === 'vendors' && (
           <div className="space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="relative flex-1 max-w-md">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-neutral-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="search"
                   value={vendorSearch}
                   onChange={(e) => setVendorSearch(e.target.value)}
-                  placeholder="Search vendors by shop, owner, login ID, or city..."
-                  className="w-full h-10 pl-10 pr-4 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#FF7A00]"
+                  placeholder="Search by Vendor Code (V001), shop, owner..."
+                  className="w-full h-10 pl-10 pr-4 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white focus:outline-none focus:border-[#E85D1A]"
                 />
               </div>
+
               <button
                 type="button"
                 onClick={openCreateVendor}
-                className="h-10 px-4 rounded-xl bg-[#E85D1A] hover:bg-[#F25C05] text-white text-xs font-bold flex items-center justify-center gap-2 shrink-0"
+                className="h-10 px-4 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-white text-xs font-bold flex items-center justify-center gap-2 shadow-lg shadow-orange-600/20 shrink-0"
               >
                 <Plus className="w-4 h-4" />
-                <span>Create New Vendor</span>
+                <span>Create Vendor ({getNextVendorCode(vendors)})</span>
               </button>
             </div>
 
             {filteredVendors.length === 0 ? (
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center">
-                <Users className="w-10 h-10 text-slate-600 mx-auto mb-3" />
-                <h3 className="text-sm font-bold text-white">No vendor accounts yet</h3>
-                <p className="mt-1 text-xs text-slate-400 max-w-sm mx-auto">
-                  Vendor sign-up is disabled publicly. Click &ldquo;Create New Vendor&rdquo;
-                  to provision an account and copy their login credentials for WhatsApp.
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-10 text-center space-y-2">
+                <Users className="w-10 h-10 text-neutral-600 mx-auto" />
+                <h3 className="text-sm font-bold text-white">
+                  No vendors added yet
+                </h3>
+                <p className="text-xs text-neutral-400">
+                  Click &ldquo;Create Vendor ({getNextVendorCode(vendors)})&rdquo;
+                  above to onboard your first B2B hardware vendor.
                 </p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 {filteredVendors.map((v) => {
-                  const vendorProdCount = products.filter(
-                    (p) => p.vendorId === v.vendorId
+                  const vRev = vendorRevenueMap.get(v.id) || {
+                    sales: 0,
+                    commission: 0,
+                    subOrdersCount: 0,
+                  };
+                  const vProdCount = products.filter(
+                    (p) => p.vendorId === v.id
                   ).length;
+
                   return (
                     <div
-                      key={v.vendorId}
-                      className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3.5"
+                      key={v.id}
+                      className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 flex flex-col justify-between gap-4"
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div className="min-w-0">
                           <div className="flex items-center gap-2 flex-wrap">
-                            <h3 className="text-sm font-bold text-white truncate">
+                            <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-xs font-black">
+                              {v.vendorCode}
+                            </span>
+                            <h3 className="text-sm font-extrabold text-white truncate">
                               {v.shopName}
                             </h3>
                             <span
-                              className={`text-[11px] font-semibold ${
-                                v.isActive ? 'text-emerald-400' : 'text-rose-400'
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                v.isActive
+                                  ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
+                                  : 'bg-rose-950 text-rose-300 border border-rose-800'
                               }`}
                             >
-                              · {v.isActive ? 'Active' : 'Suspended'}
+                              {v.isActive ? 'Approved & Active' : 'Suspended'}
                             </span>
                           </div>
-                          <p className="text-xs text-slate-400 mt-0.5">
-                            {v.ownerName} · {v.city} · {v.phone}
+                          <p className="text-xs text-neutral-400 mt-1">
+                            Owner:{' '}
+                            <strong className="text-neutral-200">
+                              {v.ownerName}
+                            </strong>{' '}
+                            · PIN: {v.pickupPincode || '203207'}
+                          </p>
+                          <p className="text-xs text-neutral-400 mt-0.5">
+                            WhatsApp Alert: +{v.whatsappNumber || v.phone}
+                            {v.gstin ? ` · GSTIN: ${v.gstin}` : ''}
                           </p>
                         </div>
-                        <span className="text-xs font-bold text-[#FF7A00] tabular-nums shrink-0">
-                          {v.commissionPercent}% comm.
-                        </span>
-                      </div>
 
-                      {/* Credentials Strip */}
-                      <div className="bg-slate-950 border border-slate-800 rounded-xl p-3 text-xs space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">Login ID</span>
-                          <span className="font-mono text-slate-200 truncate">
-                            {v.loginId}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">Password</span>
-                          <span className="font-mono text-slate-200">{v.password}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-500">Catalog Items</span>
-                          <span className="text-slate-300 font-semibold tabular-nums">
-                            {vendorProdCount} product(s)
-                          </span>
+                        <div className="text-right shrink-0">
+                          <p className="text-[11px] text-neutral-400">
+                            {vProdCount} Products · {vRev.subOrdersCount}{' '}
+                            Sub-Orders
+                          </p>
+                          <p className="text-sm font-extrabold text-emerald-400 tabular-nums mt-0.5">
+                            {formatRupees(vRev.sales)}
+                          </p>
                         </div>
                       </div>
 
-                      {/* Action Buttons */}
-                      <div className="flex flex-wrap items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            copyText(
-                              buildCredentialsMessage(v),
-                              'Vendor login details copied for WhatsApp!'
-                            )
-                          }
-                          className="flex-1 min-w-[140px] h-9 px-3 rounded-lg bg-[#E85D1A] hover:bg-[#F25C05] text-white text-xs font-bold flex items-center justify-center gap-1.5"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copy Login Details</span>
-                        </button>
-
-                        {v.phone && (
+                      <div className="bg-neutral-950 border border-neutral-800/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                        <div className="truncate">
+                          <span className="text-neutral-500">Login Phone: </span>
+                          <span className="font-mono text-neutral-200">
+                            {v.phone}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCredentials(v)}
+                            className="px-2 py-1 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-[11px] font-semibold flex items-center gap-1"
+                          >
+                            <Copy className="w-3 h-3" />
+                            <span>Copy</span>
+                          </button>
                           <button
                             type="button"
                             onClick={() =>
                               openExternalSafe(
-                                buildWhatsAppUrl(v.phone, buildCredentialsMessage(v))
+                                buildWhatsAppUrl(
+                                  v.whatsappNumber || v.phone,
+                                  buildVendorInviteText(v)
+                                )
                               )
                             }
-                            aria-label="Send credentials on WhatsApp"
-                            className="h-9 px-3 rounded-lg bg-[#25D366] hover:bg-[#1EBE5D] text-white text-xs font-bold flex items-center gap-1.5"
+                            className="px-2 py-1 rounded-lg bg-[#25D366]/20 hover:bg-[#25D366]/30 text-[#25D366] text-[11px] font-bold flex items-center gap-1"
                           >
-                            <WhatsAppIcon className="w-3.5 h-3.5" />
-                            <span>WhatsApp</span>
+                            <WhatsAppIcon className="w-3 h-3" />
+                            <span>Send Invite</span>
                           </button>
-                        )}
+                        </div>
                       </div>
 
-                      <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-slate-800/80">
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
                         <button
                           type="button"
                           onClick={() => openEditVendor(v)}
-                          className="h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center justify-center gap-1"
+                          className="h-8 px-3 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-200 flex items-center gap-1.5"
                         >
-                          <Edit3 className="w-3 h-3" />
+                          <Edit3 className="w-3.5 h-3.5" />
                           <span>Edit</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => {
                             setResetPwVendor(v);
-                            setNewResetPw(generateStrongPassword(10));
+                            setNewResetPw(generateStrongPassword());
                           }}
-                          className="h-8 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold flex items-center justify-center gap-1"
+                          className="h-8 px-3 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-xs font-semibold text-neutral-200 flex items-center gap-1.5"
                         >
-                          <KeyRound className="w-3 h-3" />
-                          <span>Password</span>
+                          <KeyRound className="w-3.5 h-3.5 text-amber-400" />
+                          <span>Reset Password</span>
                         </button>
                         <button
                           type="button"
                           onClick={async () => {
-                            await onUpdateVendor(v.vendorId, { isActive: !v.isActive });
+                            const nextState = !v.isActive;
+                            await onUpdateVendor(v.id, {
+                              isActive: nextState,
+                              status: nextState ? 'approved' : 'blocked',
+                            });
                             onShowToast(
-                              v.isActive
-                                ? `${v.shopName} suspended & hidden from store`
-                                : `${v.shopName} re-activated!`,
-                              v.isActive ? 'info' : 'success'
+                              nextState
+                                ? `Activated [${v.vendorCode}] ${v.shopName}`
+                                : `Suspended [${v.vendorCode}] ${v.shopName}`,
+                              'info'
                             );
                           }}
-                          className={`h-8 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 ${
+                          className={`h-8 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 ${
                             v.isActive
-                              ? 'bg-amber-950/60 hover:bg-amber-900/60 text-amber-300'
-                              : 'bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300'
+                              ? 'bg-amber-950/80 hover:bg-amber-900/80 text-amber-300 border border-amber-800/60'
+                              : 'bg-emerald-950/80 hover:bg-emerald-900/80 text-emerald-300 border border-emerald-800/60'
                           }`}
                         >
                           {v.isActive ? (
                             <>
-                              <Ban className="w-3 h-3" />
+                              <Ban className="w-3.5 h-3.5" />
                               <span>Suspend</span>
                             </>
                           ) : (
                             <>
-                              <CheckCircle2 className="w-3 h-3" />
+                              <Check className="w-3.5 h-3.5" />
                               <span>Activate</span>
                             </>
                           )}
@@ -1204,10 +2562,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteVendor(v)}
-                          className="h-8 rounded-lg bg-rose-950/60 hover:bg-rose-900/70 text-rose-300 text-[11px] font-semibold flex items-center justify-center gap-1"
+                          className="h-8 px-2.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 text-xs font-semibold flex items-center gap-1 ml-auto"
                         >
-                          <Trash2 className="w-3 h-3" />
-                          <span>Delete</span>
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </div>
@@ -1218,34 +2575,31 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </div>
         )}
 
-        {/* ==================== TAB 3: PRODUCTS MODERATION ==================== */}
+        {/* ==================== TAB 5: ALL PRODUCTS & VARIANTS ==================== */}
         {activeTab === 'products' && (
           <div className="space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={prodSearch}
-                  onChange={(e) => setProdSearch(e.target.value)}
-                  placeholder="Search products or vendor name..."
-                  className="w-full h-10 pl-10 pr-4 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#FF7A00]"
-                />
-              </div>
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 flex-1">
+                <div className="relative">
+                  <Search className="w-4 h-4 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="search"
+                    value={prodSearch}
+                    onChange={(e) => setProdSearch(e.target.value)}
+                    placeholder="Search title or vendor code..."
+                    className="w-full h-10 pl-9 pr-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
 
-              <div className="flex flex-wrap items-center gap-2">
                 <select
                   value={prodVendorFilter}
                   onChange={(e) => setProdVendorFilter(e.target.value)}
-                  className="h-10 px-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  className="h-10 px-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white"
                 >
                   <option value="all">All Vendors</option>
-                  <option value={IN_HOUSE_VENDOR_ID}>
-                    {IN_HOUSE_VENDOR_NAME} (In-House)
-                  </option>
                   {vendors.map((v) => (
-                    <option key={v.vendorId} value={v.vendorId}>
-                      {v.shopName}
+                    <option key={v.id} value={v.id}>
+                      [{v.vendorCode}] {v.shopName}
                     </option>
                   ))}
                 </select>
@@ -1253,7 +2607,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 <select
                   value={prodCategoryFilter}
                   onChange={(e) => setProdCategoryFilter(e.target.value)}
-                  className="h-10 px-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  className="h-10 px-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white"
                 >
                   <option value="all">All Categories</option>
                   {categories.map((c) => (
@@ -1266,295 +2620,92 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 <select
                   value={prodApprovalFilter}
                   onChange={(e) =>
-                    setProdApprovalFilter(e.target.value as 'all' | ApprovalStatus)
+                    setProdApprovalFilter(
+                      e.target.value as 'all' | ApprovalStatus
+                    )
                   }
-                  className="h-10 px-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
+                  className="h-10 px-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white"
                 >
-                  <option value="all">All Statuses</option>
-                  <option value="pending">Pending Approval</option>
+                  <option value="all">All Approval States</option>
                   <option value="approved">Approved</option>
+                  <option value="pending">Pending Approval</option>
                   <option value="rejected">Rejected</option>
                 </select>
-
-                <button
-                  type="button"
-                  onClick={openAddProduct}
-                  className="h-10 px-4 rounded-xl bg-[#E85D1A] hover:bg-[#F25C05] text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Add Product</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              {filteredProducts.map((product) => (
-                <div
-                  key={product.id}
-                  className="bg-slate-900 border border-slate-800 rounded-2xl p-3.5 flex gap-3.5"
-                >
-                  <div className="w-16 h-16 rounded-xl bg-white p-1.5 shrink-0 flex items-center justify-center">
-                    <ProductImage
-                      imageUrl={product.imageUrl}
-                      artworkKey={product.artworkKey}
-                      alt={product.name}
-                      className="w-full h-full object-contain"
-                    />
-                  </div>
-                  <div className="flex-1 min-w-0 space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-xs sm:text-sm font-bold text-white line-clamp-1">
-                        {product.name}
-                      </h3>
-                      <span
-                        className={`text-[10.5px] font-bold shrink-0 ${
-                          product.approvalStatus === 'approved'
-                            ? 'text-emerald-400'
-                            : product.approvalStatus === 'pending'
-                            ? 'text-amber-400'
-                            : 'text-rose-400'
-                        }`}
-                      >
-                        {product.approvalStatus === 'approved'
-                          ? 'Approved'
-                          : product.approvalStatus === 'pending'
-                          ? 'Pending'
-                          : 'Rejected'}
-                      </span>
-                    </div>
-
-                    <p className="text-[11px] text-slate-400 truncate">
-                      Sold by: <span className="text-slate-200 font-medium">{product.vendorName}</span> ·{' '}
-                      {product.subCategory} · Stock {product.stock}
-                    </p>
-
-                    <p className="text-xs font-extrabold text-[#FF7A00] tabular-nums">
-                      ₹{product.price}{' '}
-                      <span className="text-slate-500 line-through font-normal">
-                        ₹{product.mrp}
-                      </span>{' '}
-                      <span className="text-slate-400 font-normal">
-                        · {product.unit} · MOQ {product.moq}
-                      </span>
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                      {product.approvalStatus !== 'approved' && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await onUpdateProduct(product.id, {
-                              approvalStatus: 'approved',
-                              isActive: true,
-                            });
-                            onShowToast('Product approved & live!', 'success');
-                          }}
-                          className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1"
-                        >
-                          <Check className="w-3 h-3" />
-                          <span>Approve</span>
-                        </button>
-                      )}
-                      {product.approvalStatus !== 'rejected' && (
-                        <button
-                          type="button"
-                          onClick={async () => {
-                            await onUpdateProduct(product.id, {
-                              approvalStatus: 'rejected',
-                            });
-                            onShowToast('Product rejected', 'info');
-                          }}
-                          className="h-7 px-2.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 text-[11px] font-semibold flex items-center gap-1"
-                        >
-                          <XCircle className="w-3 h-3" />
-                          <span>Reject</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          await onUpdateProduct(product.id, {
-                            isActive: !product.isActive,
-                          });
-                          onShowToast(
-                            product.isActive ? 'Product hidden' : 'Product activated',
-                            'info'
-                          );
-                        }}
-                        className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold"
-                      >
-                        {product.isActive ? 'Active' : 'Inactive'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openEditProduct(product)}
-                        className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] font-semibold"
-                      >
-                        Edit
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setConfirmDeleteProduct(product)}
-                        className="h-7 px-2 rounded-lg bg-slate-800 hover:bg-rose-950 text-rose-400 text-[11px] font-semibold"
-                        aria-label="Delete product"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              ))}
-              {filteredProducts.length === 0 && (
-                <div className="col-span-full bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400">
-                  No products match the current filters.
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* ==================== TAB 4: ALL ORDERS MANAGEMENT ==================== */}
-        {activeTab === 'orders' && (
-          <div className="space-y-4">
-            <div className="flex flex-col lg:flex-row lg:items-center gap-3">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="search"
-                  value={orderSearch}
-                  onChange={(e) => setOrderSearch(e.target.value)}
-                  placeholder="Search by Order ID, customer name, or phone..."
-                  className="w-full h-10 pl-10 pr-4 rounded-xl bg-slate-900 border border-slate-800 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#FF7A00]"
-                />
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  value={orderVendorFilter}
-                  onChange={(e) => setOrderVendorFilter(e.target.value)}
-                  className="h-10 px-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
-                >
-                  <option value="all">All Vendors</option>
-                  <option value={IN_HOUSE_VENDOR_ID}>
-                    {IN_HOUSE_VENDOR_NAME} (In-House)
-                  </option>
-                  {vendors.map((v) => (
-                    <option key={v.vendorId} value={v.vendorId}>
-                      {v.shopName}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  value={orderStatusFilter}
-                  onChange={(e) =>
-                    setOrderStatusFilter(e.target.value as 'all' | OrderStatus)
-                  }
-                  className="h-10 px-3 rounded-xl bg-slate-900 border border-slate-800 text-xs text-slate-200"
-                >
-                  <option value="all">All Statuses</option>
-                  {ORDER_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  onClick={handleExportOrdersCsv}
-                  disabled={filteredOrders.length === 0}
-                  className="h-10 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-white text-xs font-bold flex items-center gap-1.5"
-                >
-                  <Download className="w-4 h-4 text-[#FF7A00]" />
-                  <span>Export CSV</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={openCreateProduct}
+                className="h-10 px-4 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Product</span>
+              </button>
             </div>
 
-            {filteredOrders.length === 0 ? (
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl p-10 text-center text-xs text-slate-400">
-                No customer orders found for these filters.
+            {filteredProducts.length === 0 ? (
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-10 text-center space-y-2">
+                <Package className="w-10 h-10 text-neutral-600 mx-auto" />
+                <h3 className="text-sm font-bold text-white">
+                  No products available yet
+                </h3>
+                <p className="text-xs text-neutral-400">
+                  Add products here or from any registered vendor account in the
+                  Vendor Portal.
+                </p>
               </div>
             ) : (
-              <div className="space-y-3.5">
-                {filteredOrders.map((order) => (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {filteredProducts.map((p) => (
                   <div
-                    key={order.orderId}
-                    className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3"
+                    key={p.id}
+                    className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 flex gap-3.5"
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-extrabold text-white tabular-nums">
-                            {order.orderId}
-                          </span>
-                          <span className="text-xs text-slate-400">
-                            · {order.createdAt} · {order.paymentMethod}
-                          </span>
+                    <div className="w-16 h-16 rounded-xl bg-neutral-800 p-1.5 shrink-0">
+                      <ProductImage
+                        imageUrl={p.imageUrl}
+                        artworkKey={p.artworkKey}
+                        alt={p.name}
+                        className="w-full h-full object-contain"
+                      />
+                    </div>
+
+                    <div className="flex-1 min-w-0 space-y-1.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="text-xs sm:text-sm font-bold text-white line-clamp-1">
+                            {p.name}
+                          </h3>
+                          <p className="text-[11px] text-neutral-400 truncate">
+                            Vendor:{' '}
+                            <strong className="text-amber-400">
+                              [{p.vendorCode || 'V001'}] {p.vendorName}
+                            </strong>{' '}
+                            · {p.variants?.length || 1} Variant(s)
+                          </p>
                         </div>
-                        <p className="text-xs text-slate-300 mt-1">
-                          {order.customerName} · +91 {order.phone} · {order.address}
-                        </p>
+                        <span className="text-xs font-extrabold text-[#E85D1A] shrink-0">
+                          ₹{p.price}
+                        </span>
                       </div>
-                      <p className="text-base font-extrabold text-[#FF7A00] tabular-nums">
-                        {formatRupees(order.totalAmount, true)}
-                      </p>
-                    </div>
 
-                    {/* Vendor-attributed line items */}
-                    <div className="bg-slate-950 border border-slate-800/90 rounded-xl divide-y divide-slate-800/70">
-                      {order.items.map((item, idx) => (
-                        <div
-                          key={`${order.orderId}-${idx}`}
-                          className="px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-xs"
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => openEditProduct(p)}
+                          className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-[11px] font-semibold flex items-center gap-1"
                         >
-                          <div className="min-w-0">
-                            <p className="font-semibold text-slate-100 truncate">
-                              {item.title} × {item.qty}
-                            </p>
-                            <p className="text-[11px] text-slate-400">
-                              Vendor:{' '}
-                              <span className="text-orange-300 font-semibold">
-                                {item.vendorName}
-                              </span>{' '}
-                              · Vendor Fulfillment:{' '}
-                              <span className="capitalize text-slate-200 font-medium">
-                                {item.vendorItemStatus}
-                              </span>
-                            </p>
-                          </div>
-                          <span className="font-bold text-white tabular-nums shrink-0">
-                            ₹{item.subtotal.toLocaleString('en-IN')}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Status Update Controls */}
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {ORDER_STATUSES.map((st) => {
-                        const active = order.orderStatus === st;
-                        return (
-                          <button
-                            key={st}
-                            type="button"
-                            onClick={async () => {
-                              await onUpdateOrderStatus(order.orderId, st);
-                              onShowToast(`Order ${order.orderId} marked ${st}`, 'success');
-                            }}
-                            className={`h-8 px-3 rounded-lg text-[11px] font-bold transition ${
-                              active
-                                ? st === 'Cancelled'
-                                  ? 'bg-rose-600 text-white'
-                                  : 'bg-[#E85D1A] text-white'
-                                : 'bg-slate-800 text-slate-400 hover:text-white'
-                            }`}
-                          >
-                            {st}
-                          </button>
-                        );
-                      })}
+                          <Edit3 className="w-3 h-3" />
+                          <span>Edit &amp; Variants</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteProduct(p)}
+                          className="h-7 px-2 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-[11px] font-semibold ml-auto"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -1563,132 +2714,893 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </div>
         )}
 
-        {/* ==================== TAB 5: GLOBAL SETTINGS ==================== */}
+        {/* ==================== TAB 6: LOGISTICS PARTNER SETUP & LIVE TRACKING ==================== */}
+        {activeTab === 'logistics' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            {/* Logistics Partner Configuration Card */}
+            <form
+              onSubmit={handleSaveLogisticsSetup}
+              className="lg:col-span-5 bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4 h-fit"
+            >
+              <div>
+                <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                  <Truck className="w-5 h-5 text-[#E85D1A]" />
+                  <span>Logistics Partner Setup</span>
+                </h2>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  Configure your B2B courier partner and delivery charge rate
+                  used for Partial COD (Advance = 2 × Delivery Charge).
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Active Logistics / Courier Partner
+                </label>
+                <select
+                  value={logPartnerName}
+                  onChange={(e) =>
+                    setLogPartnerName(
+                      e.target.value as typeof logPartnerName
+                    )
+                  }
+                  className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                >
+                  <option value="Delhivery B2B Surface">
+                    Delhivery B2B Surface
+                  </option>
+                  <option value="Shiprocket B2B Cargo">
+                    Shiprocket B2B Cargo
+                  </option>
+                  <option value="BlueDart Express">BlueDart Express</option>
+                  <option value="Local Tempo Fleet">
+                    Hardware House Local Tempo Fleet
+                  </option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Base Delivery / Vendor (₹)
+                  </label>
+                  <input
+                    type="number"
+                    min={50}
+                    value={logBaseDelivery}
+                    onChange={(e) => setLogBaseDelivery(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Per-Kg Rate (₹/kg)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={logPerKgRate}
+                    onChange={(e) => setLogPerKgRate(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Courier Account Token / Merchant ID
+                </label>
+                <input
+                  type="text"
+                  value={logServiceToken}
+                  onChange={(e) => setLogServiceToken(e.target.value)}
+                  placeholder="Enter courier partner token"
+                  className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Live Tracking Callback URL
+                </label>
+                <input
+                  type="url"
+                  value={logCallbackUrl}
+                  onChange={(e) => setLogCallbackUrl(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Central Hub Name
+                  </label>
+                  <input
+                    type="text"
+                    value={logWarehouseName}
+                    onChange={(e) => setLogWarehouseName(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Hub Pickup Pincode
+                  </label>
+                  <input
+                    type="text"
+                    value={logWarehousePincode}
+                    onChange={(e) => setLogWarehousePincode(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full h-11 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-white text-xs font-extrabold shadow-lg shadow-orange-600/20"
+              >
+                Save Logistics Partner Setup
+              </button>
+            </form>
+
+            {/* Live Sub-Order Dispatch & Tracking Board */}
+            <div className="lg:col-span-7 bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-base font-extrabold text-white">
+                    Live Sub-Order Dispatch &amp; Tracking Timeline
+                  </h3>
+                  <p className="text-xs text-neutral-400">
+                    Real-time 6-step tracking across all vendor sub-orders
+                  </p>
+                </div>
+                <span className="text-xs font-bold text-emerald-400">
+                  {logPartnerName}
+                </span>
+              </div>
+
+              {allSubOrders.length === 0 ? (
+                <div className="py-12 text-center text-xs text-neutral-500">
+                  No active sub-orders to track yet.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {allSubOrders.map(({ masterOrder, subOrder }) => (
+                    <div
+                      key={subOrder.subOrderId}
+                      className="bg-neutral-950 border border-neutral-800 rounded-xl p-3.5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <span className="text-xs font-mono font-black text-amber-400">
+                            {subOrder.subOrderId}
+                          </span>
+                          <span className="text-xs font-bold text-white ml-2">
+                            [{subOrder.vendorCode}] {subOrder.vendorName} →{' '}
+                            {masterOrder.customerName}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {onUpdateSubOrderStatus && (
+                            <select
+                              value={subOrder.status}
+                              onChange={async (e) => {
+                                const next = e.target.value as SubOrderStatus;
+                                await onUpdateSubOrderStatus(
+                                  masterOrder.id,
+                                  subOrder.subOrderId,
+                                  next
+                                );
+                                onShowToast(
+                                  `${subOrder.subOrderId} status updated to ${next}`,
+                                  'success'
+                                );
+                              }}
+                              className="h-8 px-2.5 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-bold text-white"
+                            >
+                              <option value="New Order">New Order</option>
+                              <option value="Pending Video Approval">
+                                Pending Video Approval
+                              </option>
+                              <option value="Video Rejected">
+                                Video Rejected
+                              </option>
+                              <option value="Ready for Dispatch">
+                                Ready for Dispatch
+                              </option>
+                              <option value="In Transit">In Transit</option>
+                              <option value="Delivered">Delivered</option>
+                            </select>
+                          )}
+                        </div>
+                      </div>
+
+                      <OrderTrackingTimeline
+                        status={subOrder.status}
+                        awbCode={subOrder.awbCode}
+                        logisticsPartner={subOrder.logisticsPartner}
+                        rejectionNote={subOrder.videoRejectionNote}
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== TAB 7: WHATSAPP ALERT SETUP, GST, VIDEO RETENTION & 3-COLOR THEME MANAGER ==================== */}
         {activeTab === 'settings' && (
           <form
-            onSubmit={handleSaveGlobalSettings}
-            className="max-w-2xl bg-slate-900 border border-slate-800 rounded-2xl p-5 sm:p-6 space-y-5"
+            onSubmit={handleSaveGlobalSettingsAndTheme}
+            className="grid grid-cols-1 lg:grid-cols-2 gap-6"
           >
-            <div>
-              <h2 className="text-base font-bold text-white">
-                Global Marketplace Controls
-              </h2>
-              <p className="text-xs text-slate-400 mt-0.5">
-                Synced directly to `/storeSettings` in Firebase Realtime Database.
-              </p>
+            {/* Left Column: WhatsApp Alert Setup, GST & Packing Video Retention */}
+            <div className="space-y-6">
+              {/* WhatsApp Alert Setup */}
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
+                <div>
+                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <WhatsAppIcon className="w-5 h-5 text-[#25D366]" />
+                    <span>WhatsApp Alert Setup</span>
+                  </h2>
+                  <p className="text-xs text-neutral-400 mt-0.5">
+                    Configure Super Admin WhatsApp number and automated alert
+                    routing when new Master &amp; Vendor Sub-Orders are placed.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Super Admin WhatsApp Number (with 91)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={waAdminNumber}
+                    onChange={(e) => setWaAdminNumber(e.target.value)}
+                    placeholder="917830831124"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    WhatsApp Alert Automation Endpoint URL (Optional)
+                  </label>
+                  <input
+                    type="url"
+                    value={waEndpointUrl}
+                    onChange={(e) => setWaEndpointUrl(e.target.value)}
+                    placeholder="https://alerts.hardwarehouse.in/order-notify"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                  />
+                </div>
+
+                <label className="flex items-center justify-between p-3 rounded-xl bg-neutral-950 border border-neutral-800 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-bold text-white">
+                      Automatic Sub-Order WhatsApp Alerts
+                    </p>
+                    <p className="text-[11px] text-neutral-400">
+                      Notify vendor &amp; Super Admin when an order is split
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={waAutoAlerts}
+                    onChange={(e) => setWaAutoAlerts(e.target.checked)}
+                    className="w-4 h-4 accent-[#E85D1A]"
+                  />
+                </label>
+              </div>
+
+              {/* Optional GST Manager (Disabled by Default) */}
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                      <ShieldCheck className="w-5 h-5 text-emerald-400" />
+                      <span>Optional GST Tax Settings</span>
+                    </h2>
+                    <p className="text-xs text-neutral-400 mt-0.5">
+                      Disabled (OFF) by default. When turned ON, GST is
+                      calculated on checkout and displayed on B2B invoices.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={gstEnabledSetting}
+                    onClick={() => setGstEnabledSetting((v) => !v)}
+                    className={`w-12 h-6 rounded-full transition-colors p-0.5 ${
+                      gstEnabledSetting ? 'bg-[#E85D1A]' : 'bg-neutral-700'
+                    }`}
+                  >
+                    <span
+                      className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                        gstEnabledSetting ? 'translate-x-6' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                      Store GSTIN Number
+                    </label>
+                    <input
+                      type="text"
+                      value={gstinSetting}
+                      onChange={(e) => setGstinSetting(e.target.value)}
+                      placeholder="09AABCH2026H1Z5"
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                      Default GST Percentage (%)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={28}
+                      value={gstPercentSetting}
+                      onChange={(e) => setGstPercentSetting(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Packing Video Retention & Auto-Cleanup Manager */}
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
+                <div>
+                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <FileVideo className="w-5 h-5 text-amber-400" />
+                    <span>Packing Video Retention &amp; Auto-Delete</span>
+                  </h2>
+                  <p className="text-xs text-neutral-400 mt-0.5">
+                    Delivered order packing videos older than the retention
+                    period are automatically cleaned unless held for a claim or
+                    dispute.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                      Auto-Delete Packing Videos After (Days)
+                    </label>
+                    <select
+                      value={videoRetentionDays}
+                      onChange={(e) => setVideoRetentionDays(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-bold text-white"
+                    >
+                      <option value="7">7 Days After Delivery</option>
+                      <option value="10">10 Days After Delivery</option>
+                      <option value="15">15 Days After Delivery (Recommended)</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    disabled={isCleaningVideos}
+                    onClick={handleManualCleanExpiredVideos}
+                    className="h-10 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 disabled:opacity-60 text-amber-400 text-xs font-extrabold flex items-center justify-center gap-1.5 border border-neutral-700"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${
+                        isCleaningVideos ? 'animate-spin' : ''
+                      }`}
+                    />
+                    <span>
+                      {isCleaningVideos
+                        ? 'Cleaning Expired Videos...'
+                        : 'Clean Expired Videos Now'}
+                    </span>
+                  </button>
+                </div>
+              </div>
             </div>
 
-            {/* Approval Moderation Toggle */}
-            <label className="flex items-start justify-between gap-4 p-4 rounded-xl bg-slate-950 border border-slate-800 cursor-pointer">
+            {/* Right Column: Live 3-Color Theme & Branding Manager */}
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4 h-fit">
               <div>
-                <p className="text-sm font-bold text-white">
-                  Require Super Admin Approval before Vendor Products go live
+                <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                  <Palette className="w-5 h-5 text-[#E85D1A]" />
+                  <span>3-Color Theme &amp; Store Branding Manager</span>
+                </h2>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  Customize Primary, Secondary, and Accent colors along with
+                  Store Name &amp; Brand Logo. Updates the entire app live.
                 </p>
-                <p className="text-xs text-slate-400 mt-1">
-                  When enabled, new products submitted by Vendors start as
-                  &ldquo;Pending Approval&rdquo; until you approve them in Products
-                  Moderation.
-                </p>
               </div>
-              <input
-                type="checkbox"
-                checked={sRequireApproval}
-                onChange={(e) => setSRequireApproval(e.target.checked)}
-                className="w-5 h-5 mt-1 accent-[#E85D1A] shrink-0"
-              />
-            </label>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Store Name
-                </label>
-                <input
-                  type="text"
-                  value={sStoreName}
-                  onChange={(e) => setSStoreName(e.target.value)}
-                  className="w-full h-10 px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Store Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={sStoreName}
+                    onChange={(e) => setSStoreName(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Support Phone
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={sSupportPhone}
+                    onChange={(e) => setSSupportPhone(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Default Vendor Commission (%)
-                </label>
-                <input
-                  type="number"
-                  min={0}
-                  max={100}
-                  value={sCommission}
-                  onChange={(e) => setSCommission(e.target.value)}
-                  className="w-full h-10 px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white tabular-nums"
-                />
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Store Location
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={sLocation}
+                    onChange={(e) => setSLocation(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Super Admin Password
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={sAdminPassword}
+                    onChange={(e) => setSAdminPassword(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                  />
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  Support Phone (Displayed)
+
+              {/* Brand Logo Upload & URL */}
+              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2">
+                <label className="block text-xs font-semibold text-neutral-300">
+                  Brand Logo (Upload Image or Paste URL)
                 </label>
-                <input
-                  type="text"
-                  value={sSupportPhone}
-                  onChange={(e) => setSSupportPhone(e.target.value)}
-                  className="w-full h-10 px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white tabular-nums"
-                />
+                <div className="flex items-center gap-2">
+                  <input
+                    type="url"
+                    value={sLogoUrl}
+                    onChange={(e) => setSLogoUrl(e.target.value)}
+                    placeholder="https://..."
+                    className="flex-1 h-9 px-3 rounded-lg bg-neutral-900 border border-neutral-800 text-xs text-white"
+                  />
+                  <label
+                    className={`h-9 px-3 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                      isUploadingLogo ? 'opacity-60 pointer-events-none' : ''
+                    }`}
+                  >
+                    <ImagePlus className="w-3.5 h-3.5 text-[#E85D1A]" />
+                    <span>
+                      {isUploadingLogo ? 'Uploading...' : 'Upload Logo'}
+                    </span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      disabled={isUploadingLogo}
+                      onChange={handleBrandLogoUpload}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
               </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                  WhatsApp Digits (91...)
-                </label>
-                <input
-                  type="tel"
-                  value={sWhatsapp}
-                  onChange={(e) => setSWhatsapp(e.target.value)}
-                  className="w-full h-10 px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white tabular-nums"
-                />
+
+              {/* 3-Color Pickers */}
+              <div className="grid grid-cols-3 gap-3 pt-1">
+                <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-1.5">
+                  <label className="block text-[11px] font-bold text-neutral-300">
+                    1. Primary Brand
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={sPrimaryColor}
+                      onChange={(e) => setSPrimaryColor(e.target.value)}
+                      className="w-8 h-8 rounded cursor-pointer border-0 bg-transparent"
+                    />
+                    <span className="text-xs font-mono text-white">
+                      {sPrimaryColor}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-1.5">
+                  <label className="block text-[11px] font-bold text-neutral-300">
+                    2. Secondary Dark
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={sSecondaryColor}
+                      onChange={(e) => setSSecondaryColor(e.target.value)}
+                      className="w-8 h-8 rounded cursor-pointer border-0 bg-transparent"
+                    />
+                    <span className="text-xs font-mono text-white">
+                      {sSecondaryColor}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-1.5">
+                  <label className="block text-[11px] font-bold text-neutral-300">
+                    3. Accent Highlight
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="color"
+                      value={sAccentColor}
+                      onChange={(e) => setSAccentColor(e.target.value)}
+                      className="w-8 h-8 rounded cursor-pointer border-0 bg-transparent"
+                    />
+                    <span className="text-xs font-mono text-white">
+                      {sAccentColor}
+                    </span>
+                  </div>
+                </div>
               </div>
+
+              {/* Live Preview Swatch Bar */}
+              <div className="p-3 rounded-xl border border-neutral-800 bg-neutral-950 flex items-center justify-between">
+                <span className="text-xs font-bold text-neutral-300">
+                  Live 3-Color Palette Preview
+                </span>
+                <div className="flex items-center gap-2">
+                  <span
+                    className="px-3 py-1 rounded-lg text-xs font-extrabold text-white"
+                    style={{ backgroundColor: sPrimaryColor }}
+                  >
+                    Primary
+                  </span>
+                  <span
+                    className="px-3 py-1 rounded-lg text-xs font-extrabold text-white border border-neutral-700"
+                    style={{ backgroundColor: sSecondaryColor }}
+                  >
+                    Secondary
+                  </span>
+                  <span
+                    className="px-3 py-1 rounded-lg text-xs font-extrabold text-slate-950"
+                    style={{ backgroundColor: sAccentColor }}
+                  >
+                    Accent
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full h-11 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-white text-sm font-extrabold shadow-lg shadow-orange-600/20"
+              >
+                Save WhatsApp, GST, Retention &amp; Theme Settings
+              </button>
             </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Store Location
-              </label>
-              <input
-                type="text"
-                value={sLocation}
-                onChange={(e) => setSLocation(e.target.value)}
-                className="w-full h-10 px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 mb-1.5">
-                Storefront Announcement Banner (Optional)
-              </label>
-              <input
-                type="text"
-                value={sAnnouncement}
-                onChange={(e) => setSAnnouncement(e.target.value)}
-                placeholder="e.g. Same-day dispatch in Dadri & Greater Noida on orders before 4 PM"
-                className="w-full h-10 px-3.5 rounded-xl bg-slate-950 border border-slate-700 text-sm text-white placeholder:text-slate-500"
-              />
-            </div>
-
-            <button
-              type="submit"
-              className="h-11 px-6 rounded-xl bg-[#E85D1A] hover:bg-[#F25C05] text-white text-sm font-bold shadow-lg shadow-orange-950/30"
-            >
-              Save Global Settings
-            </button>
           </form>
+        )}
+
+        {/* ==================== TAB: NOTIFICATIONS / MANUAL BROADCAST ==================== */}
+        {activeTab === 'notifications' && (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+            {/* Left Column: Broadcast Composer */}
+            <form
+              onSubmit={handleSendBroadcast}
+              className="lg:col-span-7 bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <Megaphone className="w-5 h-5 text-[#E85D1A]" />
+                    <span>Send Broadcast Notification</span>
+                  </h2>
+                  <p className="text-xs text-neutral-400 mt-0.5">
+                    Send instant announcements, festive deals, or order updates
+                    to all subscribers, customers, vendors, or a specific user.
+                  </p>
+                </div>
+                {pushPerm === 'default' && (
+                  <button
+                    type="button"
+                    onClick={handleEnableAdminAlerts}
+                    className="h-8 px-3 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-[#FF8A3D] text-[11px] font-bold flex items-center gap-1.5 shrink-0"
+                  >
+                    <BellRing className="w-3.5 h-3.5" />
+                    <span>Enable Alerts</span>
+                  </button>
+                )}
+              </div>
+
+              {/* Audience Selector */}
+              <div className="space-y-2">
+                <label className="block text-xs font-semibold text-neutral-300">
+                  Target Audience
+                </label>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'all', label: 'All Users' },
+                      { id: 'customers', label: 'All Customers' },
+                      { id: 'vendors', label: 'All Vendors' },
+                      { id: 'specific_vendor', label: 'Specific Vendor' },
+                      { id: 'specific_customer', label: 'Specific Customer' },
+                    ] as const
+                  ).map((opt) => {
+                    const active = bcAudience === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => {
+                          setBcAudience(opt.id);
+                          setBroadcastFeedback(null);
+                          if (
+                            opt.id === 'specific_vendor' &&
+                            !bcVendorCode &&
+                            vendors.length > 0
+                          ) {
+                            setBcVendorCode(vendors[0].vendorCode);
+                          }
+                        }}
+                        className={`px-3 py-2.5 rounded-xl text-xs font-bold border text-left transition ${
+                          active
+                            ? 'bg-[#E85D1A]/15 border-[#E85D1A] text-white'
+                            : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:text-white hover:border-neutral-700'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Conditional Specific Vendor Picker */}
+              {bcAudience === 'specific_vendor' && (
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Select Vendor
+                  </label>
+                  {vendors.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-neutral-400">
+                      No vendors added yet. Create a vendor account first to
+                      target them directly.
+                    </div>
+                  ) : (
+                    <select
+                      value={bcVendorCode || vendors[0]?.vendorCode || ''}
+                      onChange={(e) => setBcVendorCode(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-bold text-white"
+                    >
+                      {vendors.map((v) => (
+                        <option key={v.id} value={v.vendorCode}>
+                          [{v.vendorCode}] {v.shopName} ({v.ownerName})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              )}
+
+              {/* Conditional Specific Customer Phone Input */}
+              {bcAudience === 'specific_customer' && (
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Customer Mobile Number (10 Digits)
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="numeric"
+                    value={bcCustomerPhone}
+                    onChange={(e) => setBcCustomerPhone(e.target.value)}
+                    placeholder="e.g. 9811223344"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
+              )}
+
+              {/* Title Input */}
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Notification Title *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={120}
+                  value={bcTitle}
+                  onChange={(e) => setBcTitle(e.target.value)}
+                  placeholder="e.g. Weekend Wholesale Offer — Flat 10% Off Fasteners"
+                  className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white focus:outline-none focus:border-[#E85D1A]"
+                />
+              </div>
+
+              {/* Message Body */}
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Message Body *
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  maxLength={500}
+                  value={bcMessage}
+                  onChange={(e) => setBcMessage(e.target.value)}
+                  placeholder="Write your alert message here..."
+                  className="w-full p-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white focus:outline-none focus:border-[#E85D1A] resize-none"
+                />
+              </div>
+
+              {/* Optional Destination Page */}
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Destination Page (When Tapped)
+                </label>
+                <select
+                  value={bcUrl}
+                  onChange={(e) =>
+                    setBcUrl(e.target.value as '/' | '/vendor' | '/admin')
+                  }
+                  className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white"
+                >
+                  <option value="/">Storefront Home (/)</option>
+                  <option value="/vendor">Vendor Portal (/vendor)</option>
+                  <option value="/admin">Super Admin Panel (/admin)</option>
+                </select>
+              </div>
+
+              {broadcastFeedback && (
+                <div
+                  className={`p-3 rounded-xl text-xs font-semibold flex items-start gap-2 border ${
+                    broadcastFeedback.type === 'success'
+                      ? 'bg-emerald-950/60 border-emerald-800 text-emerald-300'
+                      : 'bg-rose-950/60 border-rose-800 text-rose-300'
+                  }`}
+                >
+                  {broadcastFeedback.type === 'success' ? (
+                    <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  )}
+                  <span>{broadcastFeedback.text}</span>
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={
+                  isSendingBroadcast ||
+                  (bcAudience === 'specific_vendor' && vendors.length === 0)
+                }
+                className="w-full h-11 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-60 text-white text-sm font-extrabold flex items-center justify-center gap-2 shadow-lg shadow-orange-600/20 transition"
+              >
+                {isSendingBroadcast ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>Sending Broadcast...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-4 h-4" />
+                    <span>Send Broadcast</span>
+                  </>
+                )}
+              </button>
+            </form>
+
+            {/* Right Column: Recently Sent Broadcasts (Session Log) & Automated Alerts Overview */}
+            <div className="lg:col-span-5 space-y-4">
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-[#E85D1A]" />
+                    <span>Recently Sent Broadcasts</span>
+                  </h3>
+                  <span className="text-[11px] font-bold text-neutral-400">
+                    {recentBroadcasts.length} sent
+                  </span>
+                </div>
+
+                {recentBroadcasts.length === 0 ? (
+                  <div className="py-8 text-center bg-neutral-950 border border-neutral-800/80 rounded-xl px-4">
+                    <Megaphone className="w-7 h-7 text-neutral-600 mx-auto mb-2" />
+                    <p className="text-xs font-semibold text-neutral-300">
+                      No broadcasts sent in this session yet
+                    </p>
+                    <p className="text-[11px] text-neutral-500 mt-1">
+                      Notifications you send from the form will appear here with
+                      delivery counts.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+                    {recentBroadcasts.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-3 rounded-xl bg-neutral-950 border border-neutral-800 space-y-1.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[10.5px] font-bold px-2 py-0.5 rounded bg-orange-500/15 text-[#FF8A3D]">
+                            {item.audienceLabel}
+                          </span>
+                          <span className="text-[10.5px] text-neutral-500">
+                            {item.sentAt}
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-white">
+                          {item.title}
+                        </p>
+                        <p className="text-[11.5px] text-neutral-400 leading-relaxed">
+                          {item.message}
+                        </p>
+                        <div className="flex items-center justify-between pt-1 text-[10.5px] text-neutral-500">
+                          <span>Opens: {item.url}</span>
+                          {typeof item.recipients === 'number' && (
+                            <span className="text-emerald-400 font-semibold">
+                              {item.recipients} reached
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-2">
+                <h4 className="text-xs font-extrabold text-white">
+                  Active Automated Order Alerts
+                </h4>
+                <ul className="space-y-1.5 text-[11.5px] text-neutral-400">
+                  <li className="flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>New B2B Order → Alerts Super Admin &amp; Split Vendors</span>
+                  </li>
+                  <li className="flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Packing Video Uploaded → Alerts Super Admin Queue</span>
+                  </li>
+                  <li className="flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Video Approved / Rejected → Alerts Vendor Instantly</span>
+                  </li>
+                  <li className="flex items-center gap-2">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span>Dispatched / In Transit / Delivered → Alerts Customer</span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </div>
         )}
       </main>
 
       {/* ==================== CREATE / EDIT VENDOR MODAL ==================== */}
       {vendorModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-          <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-2xl max-h-[92dvh] flex flex-col shadow-2xl animate-scale-in">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between shrink-0">
+          <div className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <Shield className="w-4 h-4 text-[#FF7A00]" />
+                <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-xs font-black">
+                  {vCode}
+                </span>
                 <h2 className="text-base font-bold text-white">
                   {editingVendor ? 'Edit Vendor Account' : 'Create New Vendor'}
                 </h2>
@@ -1696,32 +3608,44 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <button
                 type="button"
                 onClick={() => setVendorModalOpen(false)}
-                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center"
+                className="w-8 h-8 rounded-lg bg-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form
-              onSubmit={handleSaveVendorSubmit}
-              className="flex-1 overflow-y-auto p-5 space-y-3.5"
-            >
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <form onSubmit={handleSaveVendorForm} className="space-y-3">
+              <div className="grid grid-cols-3 gap-2.5">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Shop Name *
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Vendor Code *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={vCode}
+                    onChange={(e) => setVCode(e.target.value.toUpperCase())}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono font-bold text-amber-400"
+                  />
+                </div>
+                <div className="col-span-2">
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Shop / Business Name *
                   </label>
                   <input
                     type="text"
                     required
                     value={vShopName}
                     onChange={(e) => setVShopName(e.target.value)}
-                    placeholder="e.g. Sharma Hardware & Fittings"
-                    className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    placeholder="e.g. Sharma Hardware & Tools"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
                   />
                 </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Owner Name *
                   </label>
                   <input
@@ -1729,124 +3653,101 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     required
                     value={vOwnerName}
                     onChange={(e) => setVOwnerName(e.target.value)}
-                    placeholder="e.g. Amit Sharma"
-                    className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
                   />
                 </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Phone *
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Phone / WhatsApp *
                   </label>
                   <input
                     type="tel"
                     required
-                    value={vPhone}
-                    onChange={(e) => setVPhone(e.target.value)}
-                    placeholder="98XXXXXXXX"
-                    className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white tabular-nums"
+                    value={vWhatsapp}
+                    onChange={(e) => {
+                      setVWhatsapp(e.target.value);
+                      setVPhone(e.target.value);
+                    }}
+                    placeholder="919811223344"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
                   />
                 </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    City *
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                <div className="col-span-2">
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Pickup Address / City
                   </label>
                   <input
                     type="text"
-                    required
                     value={vCity}
                     onChange={(e) => setVCity(e.target.value)}
-                    placeholder="Dadri, Greater Noida"
-                    className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Commission %
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Pickup PIN
                   </label>
                   <input
-                    type="number"
-                    min={0}
-                    max={100}
-                    value={vCommission}
-                    onChange={(e) => setVCommission(e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white tabular-nums"
+                    type="text"
+                    value={vPincode}
+                    onChange={(e) => setVPincode(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
                   />
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Login ID (Username / Email) *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={vLoginId}
-                  onChange={(e) => setVLoginId(e.target.value)}
-                  placeholder="e.g. sharmahardware or amit@shop.com"
-                  className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Password *
-                </label>
-                <div className="flex items-center gap-2">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Vendor GSTIN (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={vGstin}
+                    onChange={(e) => setVGstin(e.target.value.toUpperCase())}
+                    placeholder="09AABCU9603R1ZM"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-xs font-semibold text-neutral-300">
+                      Vendor Password *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setVPassword(generateStrongPassword())}
+                      className="text-[11px] font-bold text-[#E85D1A] hover:underline"
+                    >
+                      Auto-Generate
+                    </button>
+                  </div>
                   <input
                     type="text"
                     required
                     value={vPassword}
                     onChange={(e) => setVPassword(e.target.value)}
-                    className="flex-1 h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
                   />
-                  <button
-                    type="button"
-                    onClick={() => setVPassword(generateStrongPassword(10))}
-                    className="h-10 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold flex items-center gap-1.5 shrink-0"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Auto-Generate</span>
-                  </button>
                 </div>
               </div>
 
-              {vShopName && vLoginId && vPassword && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    copyText(
-                      buildCredentialsMessage({
-                        shopName: vShopName.trim(),
-                        loginId: vLoginId.trim().toLowerCase(),
-                        password: vPassword.trim(),
-                      }),
-                      'Formatted credentials copied to clipboard!'
-                    )
-                  }
-                  className="w-full h-9 rounded-xl bg-slate-800 hover:bg-slate-700 text-orange-300 text-xs font-semibold flex items-center justify-center gap-1.5"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                  <span>Copy Credentials (WhatsApp Ready)</span>
-                </button>
-              )}
-
-              <div className="pt-2 flex items-center justify-end gap-2">
+              <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setVendorModalOpen(false)}
-                  className="h-10 px-4 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold"
+                  className="h-10 px-4 rounded-xl bg-neutral-800 text-xs font-semibold text-neutral-300"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="h-10 px-5 rounded-xl bg-[#E85D1A] hover:bg-[#F25C05] text-white text-xs font-bold"
+                  className="h-10 px-5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-xs font-bold text-white"
                 >
-                  {editingVendor ? 'Save Vendor Changes' : 'Create Vendor Account'}
+                  {editingVendor ? 'Update Vendor' : 'Save Vendor'}
                 </button>
               </div>
             </form>
@@ -1856,148 +3757,152 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
       {/* ==================== RESET VENDOR PASSWORD MODAL ==================== */}
       {resetPwVendor && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-          <form
-            onSubmit={handleResetPasswordSubmit}
-            className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 shadow-2xl animate-scale-in"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold text-white">
-                Reset Password — {resetPwVendor.shopName}
-              </h3>
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
+            <h3 className="text-sm font-bold text-white">
+              Reset Password · [{resetPwVendor.vendorCode}]{' '}
+              {resetPwVendor.shopName}
+            </h3>
+            <input
+              type="text"
+              value={newResetPw}
+              onChange={(e) => setNewResetPw(e.target.value)}
+              className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+            />
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setResetPwVendor(null)}
-                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center"
+                className="h-9 px-3.5 rounded-lg bg-neutral-800 text-xs font-semibold text-neutral-300"
               >
-                <X className="w-4 h-4" />
+                Cancel
               </button>
-            </div>
-            <p className="text-xs text-slate-400">
-              Login ID: <span className="font-mono text-slate-200">{resetPwVendor.loginId}</span>
-            </p>
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                required
-                value={newResetPw}
-                onChange={(e) => setNewResetPw(e.target.value)}
-                className="flex-1 h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white font-mono"
-              />
               <button
                 type="button"
-                onClick={() => setNewResetPw(generateStrongPassword(10))}
-                className="h-10 px-3 rounded-xl bg-slate-800 text-slate-200 text-xs font-semibold"
+                onClick={async () => {
+                  if (!newResetPw.trim()) return;
+                  await onUpdateVendor(resetPwVendor.id, {
+                    password: newResetPw.trim(),
+                  });
+                  onShowToast(
+                    `Password updated for [${resetPwVendor.vendorCode}]`,
+                    'success'
+                  );
+                  setResetPwVendor(null);
+                }}
+                className="h-9 px-4 rounded-lg bg-[#E85D1A] text-white text-xs font-bold"
               >
-                Generate
+                Save Password
               </button>
             </div>
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() =>
-                  copyText(
-                    buildCredentialsMessage({
-                      shopName: resetPwVendor.shopName,
-                      loginId: resetPwVendor.loginId,
-                      password: newResetPw.trim(),
-                    }),
-                    'Updated credentials copied!'
-                  )
-                }
-                className="h-9 px-3 rounded-lg bg-slate-800 text-orange-300 text-xs font-semibold flex items-center gap-1.5"
-              >
-                <Copy className="w-3.5 h-3.5" />
-                <span>Copy</span>
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setResetPwVendor(null)}
-                  className="h-9 px-3.5 rounded-lg bg-slate-800 text-slate-300 text-xs font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="h-9 px-4 rounded-lg bg-[#E85D1A] text-white text-xs font-bold"
-                >
-                  Update Password
-                </button>
-              </div>
-            </div>
-          </form>
+          </div>
         </div>
       )}
 
-      {/* ==================== ADD / EDIT PRODUCT MODAL ==================== */}
+      {/* ==================== CONFIRM DELETE VENDOR MODAL ==================== */}
+      {confirmDeleteVendor && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
+            <h3 className="text-sm font-bold text-white">
+              Delete Vendor Account?
+            </h3>
+            <p className="text-xs text-neutral-400">
+              Remove{' '}
+              <strong className="text-white">
+                [{confirmDeleteVendor.vendorCode}] {confirmDeleteVendor.shopName}
+              </strong>
+              ?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteVendor(null)}
+                className="h-9 px-3.5 rounded-lg bg-neutral-800 text-xs font-semibold text-neutral-300"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await onDeleteVendor(confirmDeleteVendor.id);
+                  onShowToast(
+                    `Deleted ${confirmDeleteVendor.shopName}`,
+                    'info'
+                  );
+                  setConfirmDeleteVendor(null);
+                }}
+                className="h-9 px-4 rounded-lg bg-rose-600 text-white text-xs font-bold"
+              >
+                Delete Vendor
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== ADD / EDIT PRODUCT MODAL (SUPER ADMIN) ==================== */}
       {productModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-          <div className="w-full max-w-xl bg-slate-900 border border-slate-800 rounded-2xl max-h-[92dvh] flex flex-col shadow-2xl animate-scale-in">
-            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between shrink-0">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-2xl bg-neutral-900 border border-neutral-800 rounded-2xl max-h-[92dvh] flex flex-col shadow-2xl">
+            <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between">
               <h2 className="text-base font-bold text-white">
-                {editingProduct ? 'Edit Marketplace Product' : 'Add Product'}
+                {editingProduct
+                  ? 'Edit Product & Dynamic Variants'
+                  : 'Add New B2B Product'}
               </h2>
               <button
                 type="button"
                 onClick={() => setProductModalOpen(false)}
-                className="w-8 h-8 rounded-lg bg-slate-800 text-slate-400 hover:text-white flex items-center justify-center"
+                className="w-8 h-8 rounded-lg bg-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <form
-              onSubmit={handleSaveProductSubmit}
-              className="flex-1 overflow-y-auto p-5 space-y-3.5"
+              onSubmit={handleSaveProductForm}
+              className="flex-1 overflow-y-auto p-5 space-y-4"
             >
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Assign to Vendor / Store
-                </label>
-                <select
-                  value={pVendorId}
-                  onChange={(e) => setPVendorId(e.target.value)}
-                  className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                >
-                  <option value={IN_HOUSE_VENDOR_ID}>
-                    {IN_HOUSE_VENDOR_NAME} (In-House)
-                  </option>
-                  {vendors.map((v) => (
-                    <option key={v.vendorId} value={v.vendorId}>
-                      {v.shopName} ({v.isActive ? 'Active' : 'Suspended'})
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Product Title *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={pTitle}
-                  onChange={(e) => setPTitle(e.target.value)}
-                  placeholder="e.g. Heavy Duty Brass Mortise Lock 8 Inch"
-                  className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Assign Vendor
+                  </label>
+                  <select
+                    value={pVendorId}
+                    onChange={(e) => setPVendorId(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  >
+                    {vendors.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        [{v.vendorCode}] {v.shopName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Product Title *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={pTitle}
+                    onChange={(e) => setPTitle(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  />
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Category
                   </label>
                   <select
                     value={pCategory}
-                    onChange={(e) => {
-                      setPCategory(e.target.value);
-                      const c = categories.find((x) => x.id === e.target.value);
-                      if (c?.subCategories[0]) setPSubCategory(c.subCategories[0]);
-                    }}
-                    className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
+                    onChange={(e) => setPCategory(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
                   >
                     {categories.map((c) => (
                       <option key={c.id} value={c.id}>
@@ -2007,228 +3912,167 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Sub-Category
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Product Photo
                   </label>
-                  <input
-                    type="text"
-                    value={pSubCategory}
-                    onChange={(e) => setPSubCategory(e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-4 gap-2.5">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Price (₹) *
-                  </label>
-                  <input
-                    type="number"
-                    required
-                    min={1}
-                    value={pPrice}
-                    onChange={(e) => setPPrice(e.target.value)}
-                    className="w-full h-10 px-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    MRP (₹)
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={pMrp}
-                    onChange={(e) => setPMrp(e.target.value)}
-                    className="w-full h-10 px-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Stock
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    value={pStock}
-                    onChange={(e) => setPStock(e.target.value)}
-                    className="w-full h-10 px-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white tabular-nums"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    MOQ
-                  </label>
-                  <input
-                    type="number"
-                    min={1}
-                    value={pMoq}
-                    onChange={(e) => setPMoq(e.target.value)}
-                    className="w-full h-10 px-2.5 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white tabular-nums"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Unit / Pack
-                  </label>
-                  <input
-                    type="text"
-                    value={pUnit}
-                    onChange={(e) => setPUnit(e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold text-slate-300 mb-1">
-                    Approval Status
-                  </label>
-                  <select
-                    value={pApproval}
-                    onChange={(e) => setPApproval(e.target.value as ApprovalStatus)}
-                    className="w-full h-10 px-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white"
-                  >
-                    <option value="approved">Approved (Live)</option>
-                    <option value="pending">Pending Approval</option>
-                    <option value="rejected">Rejected</option>
-                  </select>
-                </div>
-              </div>
-
-              {/* Image URL / Upload */}
-              <div className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center gap-3">
-                <div className="w-14 h-14 rounded-lg bg-white p-1 shrink-0">
-                  <ProductImage
-                    imageUrl={pImageUrl}
-                    artworkKey={pArtworkKey}
-                    alt="Preview"
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-                <div className="flex-1 space-y-2">
-                  <input
-                    type="url"
-                    value={pImageUrl.startsWith('data:') ? '' : pImageUrl}
-                    onChange={(e) => setPImageUrl(e.target.value)}
-                    placeholder="Image URL (optional)"
-                    className="w-full h-8 px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-white"
-                  />
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-800 text-slate-200 text-[11px] font-semibold cursor-pointer">
-                      <ImagePlus className="w-3.5 h-3.5 text-[#FF7A00]" />
-                      <span>Upload Image</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="url"
+                      value={pImageUrl}
+                      onChange={(e) => setPImageUrl(e.target.value)}
+                      placeholder="Photo URL or Upload"
+                      className="flex-1 h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                    />
+                    <label
+                      className={`h-10 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
+                        isUploadingProductPhoto
+                          ? 'opacity-60 pointer-events-none'
+                          : ''
+                      }`}
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 text-[#E85D1A]" />
+                      <span>
+                        {isUploadingProductPhoto ? 'Uploading...' : 'Upload'}
+                      </span>
                       <input
                         type="file"
                         accept="image/*"
-                        onChange={handleLocalImageUpload}
+                        disabled={isUploadingProductPhoto}
+                        onChange={handleProductPhotoUpload}
                         className="hidden"
                       />
                     </label>
-                    <select
-                      value={pArtworkKey}
-                      onChange={(e) => setPArtworkKey(e.target.value as ArtworkKey)}
-                      className="h-7 px-2 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-300"
-                    >
-                      {ARTWORK_OPTIONS.map((o) => (
-                        <option key={o.key} value={o.key}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
                   </div>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-300 mb-1">
-                  Description
-                </label>
-                <textarea
-                  rows={2}
-                  value={pDescription}
-                  onChange={(e) => setPDescription(e.target.value)}
-                  className="w-full p-3 rounded-xl bg-slate-950 border border-slate-700 text-xs text-white resize-none"
-                />
-              </div>
-
-              {/* Specifications */}
-              <div className="space-y-2">
+              {/* Variants Editor */}
+              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-300">
-                    Specifications
+                  <span className="text-xs font-bold text-white">
+                    Dynamic Variants ({pVariants.length})
                   </span>
                   <button
                     type="button"
-                    onClick={() => setPSpecs((prev) => [...prev, { key: '', value: '' }])}
-                    className="text-[11px] font-bold text-[#FF7A00]"
+                    onClick={() =>
+                      setPVariants((prev) => [
+                        ...prev,
+                        {
+                          id: `var-${Date.now()}-${prev.length + 1}`,
+                          label: `Size ${prev.length + 1}`,
+                          unit: '1 Box',
+                          brand: IN_HOUSE_VENDOR_NAME,
+                          price: 250,
+                          mrp: 300,
+                          stock: 40,
+                          sku: `HH-SKU-0${prev.length + 1}`,
+                        },
+                      ])
+                    }
+                    className="h-7 px-2.5 rounded-lg bg-[#E85D1A] text-white text-[11px] font-bold flex items-center gap-1"
                   >
-                    + Add Row
+                    <Plus className="w-3 h-3" />
+                    <span>Add Variant</span>
                   </button>
                 </div>
-                {pSpecs.map((spec, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
+                {pVariants.map((v, idx) => (
+                  <div
+                    key={v.id}
+                    className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-neutral-900 p-2 rounded-lg border border-neutral-800"
+                  >
                     <input
                       type="text"
-                      value={spec.key}
+                      value={v.label}
                       onChange={(e) =>
-                        setPSpecs((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r))
-                        )
-                      }
-                      placeholder="Key"
-                      className="w-2/5 h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
-                    />
-                    <input
-                      type="text"
-                      value={spec.value}
-                      onChange={(e) =>
-                        setPSpecs((prev) =>
-                          prev.map((r, i) =>
-                            i === idx ? { ...r, value: e.target.value } : r
+                        setPVariants((prev) =>
+                          prev.map((x, i) =>
+                            i === idx
+                              ? {
+                                  ...x,
+                                  label: e.target.value,
+                                  unit: e.target.value,
+                                }
+                              : x
                           )
                         )
                       }
-                      placeholder="Value"
-                      className="flex-1 h-8 px-2.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-white"
+                      placeholder="Size / Label"
+                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
                     />
-                    <button
-                      type="button"
-                      onClick={() => setPSpecs((prev) => prev.filter((_, i) => i !== idx))}
-                      className="w-8 h-8 rounded-lg bg-slate-800 text-slate-400 flex items-center justify-center"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    <input
+                      type="text"
+                      value={v.brand}
+                      onChange={(e) =>
+                        setPVariants((prev) =>
+                          prev.map((x, i) =>
+                            i === idx ? { ...x, brand: e.target.value } : x
+                          )
+                        )
+                      }
+                      placeholder="Brand"
+                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
+                    />
+                    <input
+                      type="number"
+                      value={v.price}
+                      onChange={(e) =>
+                        setPVariants((prev) =>
+                          prev.map((x, i) =>
+                            i === idx
+                              ? { ...x, price: Number(e.target.value) }
+                              : x
+                          )
+                        )
+                      }
+                      placeholder="Price"
+                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
+                    />
+                    <input
+                      type="number"
+                      value={v.stock}
+                      onChange={(e) =>
+                        setPVariants((prev) =>
+                          prev.map((x, i) =>
+                            i === idx
+                              ? { ...x, stock: Number(e.target.value) }
+                              : x
+                          )
+                        )
+                      }
+                      placeholder="Stock"
+                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
+                    />
+                    <input
+                      type="text"
+                      value={v.sku}
+                      onChange={(e) =>
+                        setPVariants((prev) =>
+                          prev.map((x, i) =>
+                            i === idx ? { ...x, sku: e.target.value } : x
+                          )
+                        )
+                      }
+                      placeholder="SKU"
+                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                    />
                   </div>
                 ))}
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-slate-300">
-                <input
-                  type="checkbox"
-                  checked={pIsActive}
-                  onChange={(e) => setPIsActive(e.target.checked)}
-                  className="w-4 h-4 accent-[#E85D1A]"
-                />
-                <span>Product Active on Storefront</span>
-              </label>
-
-              <div className="pt-2 flex items-center justify-end gap-2">
+              <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
                   onClick={() => setProductModalOpen(false)}
-                  className="h-10 px-4 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold"
+                  className="h-10 px-4 rounded-xl bg-neutral-800 text-xs font-semibold text-neutral-300"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="h-10 px-5 rounded-xl bg-[#E85D1A] hover:bg-[#F25C05] text-white text-xs font-bold"
+                  disabled={isUploadingProductPhoto}
+                  className="h-10 px-5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-60 text-xs font-bold text-white"
                 >
-                  {editingProduct ? 'Save Changes' : 'Publish Product'}
+                  Save Product
                 </button>
               </div>
             </form>
@@ -2236,55 +4080,23 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         </div>
       )}
 
-      {/* ==================== CONFIRM DELETE VENDOR ==================== */}
-      {confirmDeleteVendor && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 animate-fade-in">
-          <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-5 text-center space-y-4">
-            <h3 className="text-base font-bold text-white">Delete Vendor?</h3>
-            <p className="text-xs text-slate-400">
-              Remove <strong className="text-white">{confirmDeleteVendor.shopName}</strong>?
-              They will lose portal access immediately and their products will no longer
-              appear on the storefront.
-            </p>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteVendor(null)}
-                className="h-10 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await onDeleteVendor(confirmDeleteVendor.vendorId);
-                  onShowToast(`Deleted vendor ${confirmDeleteVendor.shopName}`, 'info');
-                  setConfirmDeleteVendor(null);
-                }}
-                className="h-10 rounded-xl bg-rose-600 text-white text-xs font-bold"
-              >
-                Delete Vendor
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ==================== CONFIRM DELETE PRODUCT ==================== */}
+      {/* ==================== CONFIRM DELETE PRODUCT MODAL ==================== */}
       {confirmDeleteProduct && (
-        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4 animate-fade-in">
-          <div className="w-full max-w-sm bg-slate-900 border border-slate-800 rounded-2xl p-5 text-center space-y-4">
-            <h3 className="text-base font-bold text-white">Delete Product?</h3>
-            <p className="text-xs text-slate-400">
-              Permanently remove{' '}
-              <strong className="text-white">{confirmDeleteProduct.name}</strong> from
-              Firebase `/products`?
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
+            <h3 className="text-sm font-bold text-white">Delete Product?</h3>
+            <p className="text-xs text-neutral-400">
+              Delete{' '}
+              <strong className="text-white">
+                {confirmDeleteProduct.name}
+              </strong>
+              ?
             </p>
-            <div className="grid grid-cols-2 gap-2.5">
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setConfirmDeleteProduct(null)}
-                className="h-10 rounded-xl bg-slate-800 text-slate-300 text-xs font-semibold"
+                className="h-9 px-3.5 rounded-lg bg-neutral-800 text-xs font-semibold text-neutral-300"
               >
                 Cancel
               </button>
@@ -2295,13 +4107,37 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   onShowToast('Product deleted', 'info');
                   setConfirmDeleteProduct(null);
                 }}
-                className="h-10 rounded-xl bg-rose-600 text-white text-xs font-bold"
+                className="h-9 px-4 rounded-lg bg-rose-600 text-white text-xs font-bold"
               >
                 Delete
               </button>
             </div>
           </div>
         </div>
+      )}
+
+      {/* ==================== COMBINED MASTER & VENDOR INVOICE MODAL ==================== */}
+      {selectedInvoiceOrder && (
+        <InvoiceReceiptModal
+          order={selectedInvoiceOrder}
+          settings={settings}
+          initialSubOrderId={selectedInvoiceSubOrderId}
+          onClose={() => {
+            setSelectedInvoiceOrder(null);
+            setSelectedInvoiceSubOrderId(undefined);
+          }}
+          onShowToast={onShowToast}
+        />
+      )}
+
+      {/* ==================== SHIPPING LABEL MODAL ==================== */}
+      {selectedShippingLabel && (
+        <ShippingLabelModal
+          subOrder={selectedShippingLabel.subOrder}
+          masterOrder={selectedShippingLabel.masterOrder}
+          settings={settings}
+          onClose={() => setSelectedShippingLabel(null)}
+        />
       )}
     </div>
   );

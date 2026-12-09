@@ -2,15 +2,19 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BadgePercent,
   Bell,
+  BellRing,
   ChevronRight,
   Search,
+  ShoppingCart,
   X,
   MapPin,
   ArrowRight,
 } from 'lucide-react';
 import {
   Category,
+  CustomerAuthSession,
   NotificationItem,
+  PortalView,
   Product,
   PromoBanner,
   StoreSettings,
@@ -31,6 +35,7 @@ interface HomeScreenProps {
   notifications: NotificationItem[];
   vendorOptions: VendorFilterOption[];
   selectedVendorId: string;
+  cartCount: number;
   onSelectVendor: (vendorId: string) => void;
   getCartQty: (productId: string) => number;
   onOpenProduct: (productId: string) => void;
@@ -39,6 +44,12 @@ interface HomeScreenProps {
   onUpdateCartQty: (product: Product, qty: number) => void;
   onOpenNotifications: () => void;
   onOpenOffers: () => void;
+  onOpenCartDrawer: () => void;
+  onOpenPortal?: (portal: PortalView) => void;
+  showEnableAlertsBanner?: boolean;
+  onEnableOrderAlerts?: () => void;
+  customerSession?: CustomerAuthSession | null;
+  onOpenCustomerLogin?: () => void;
 }
 
 export const HomeScreen: React.FC<HomeScreenProps> = ({
@@ -49,6 +60,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   notifications,
   vendorOptions,
   selectedVendorId,
+  cartCount,
   onSelectVendor,
   getCartQty,
   onOpenProduct,
@@ -57,9 +69,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onUpdateCartQty,
   onOpenNotifications,
   onOpenOffers,
+  onOpenCartDrawer,
+  onOpenPortal,
+  showEnableAlertsBanner = false,
+  onEnableOrderAlerts,
+  customerSession = null,
+  onOpenCustomerLogin,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+  const [quickCategoryFilter, setQuickCategoryFilter] = useState<string>('all');
   const [activeSlide, setActiveSlide] = useState(0);
+  const [alertsBannerDismissed, setAlertsBannerDismissed] = useState(false);
   const touchStartX = useRef<number | null>(null);
 
   const unreadCount = useMemo(
@@ -99,9 +119,16 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return products.filter(
       (p) =>
         p.name.toLowerCase().includes(trimmedQuery) ||
+        p.categoryId.toLowerCase().includes(trimmedQuery) ||
         p.subCategory.toLowerCase().includes(trimmedQuery) ||
         p.vendorName.toLowerCase().includes(trimmedQuery) ||
         p.description.toLowerCase().includes(trimmedQuery) ||
+        p.variants?.some(
+          (v) =>
+            v.label.toLowerCase().includes(trimmedQuery) ||
+            v.brand.toLowerCase().includes(trimmedQuery) ||
+            v.sku.toLowerCase().includes(trimmedQuery)
+        ) ||
         p.specifications.some(
           (s) =>
             s.key.toLowerCase().includes(trimmedQuery) ||
@@ -110,15 +137,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     );
   }, [products, trimmedQuery]);
 
-  const popularProducts = useMemo(() => {
+  const filteredCatalogProducts = useMemo(() => {
     const vendorScoped =
       selectedVendorId === 'all'
         ? products
         : products.filter((p) => p.vendorId === selectedVendorId);
-    if (selectedVendorId !== 'all') return vendorScoped;
-    const featured = vendorScoped.filter((p) => p.popular);
-    return featured.length >= 4 ? featured : vendorScoped.slice(0, 8);
-  }, [products, selectedVendorId]);
+    const catScoped =
+      quickCategoryFilter === 'all'
+        ? vendorScoped
+        : vendorScoped.filter((p) => p.categoryId === quickCategoryFilter);
+
+    if (selectedVendorId !== 'all' || quickCategoryFilter !== 'all') {
+      return catScoped;
+    }
+    const featured = catScoped.filter((p) => p.popular);
+    return featured.length >= 4 ? featured : catScoped.slice(0, 12);
+  }, [products, selectedVendorId, quickCategoryFilter]);
 
   const homeCategoryTiles = useMemo(
     () => [
@@ -134,10 +168,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   return (
     <div className="flex flex-col h-full bg-white">
-      {/* Sticky Orange Gradient Header (Exact Video Match) */}
+      {/* Sticky Orange Gradient Header (Exact Video Match + Live Cart Badge Trigger) */}
       <header className="sticky top-0 z-20 brand-gradient safe-top shadow-sm">
         <div className="px-4 pt-3 pb-3.5">
-          {/* Top Row: Logo + Store Name + Offer (%) + Notification Bell */}
+          {/* Top Row: Logo + Store Name + Offer (%) + Notification Bell + Live Cart Drawer Button */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <BrandLogo className="w-9 h-9 shrink-0" />
@@ -153,13 +187,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {!customerSession && onOpenCustomerLogin && (
+                <button
+                  type="button"
+                  onClick={onOpenCustomerLogin}
+                  className="h-8 px-2.5 rounded-full bg-white/20 hover:bg-white/30 text-white text-[11.5px] font-bold whitespace-nowrap active:scale-95 transition mr-0.5"
+                >
+                  Login
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenOffers}
                 aria-label="Store Offers"
-                className="w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-white/15 active:scale-95 transition"
+                className="w-9 h-9 rounded-full flex items-center justify-center text-white hover:bg-white/15 active:scale-95 transition"
               >
-                <BadgePercent className="w-[22px] h-[22px] stroke-[2]" />
+                <BadgePercent className="w-[21px] h-[21px] stroke-[2]" />
               </button>
               <button
                 type="button"
@@ -167,10 +210,23 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 aria-label="Notifications"
                 className="relative w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-white/15 active:scale-95 transition"
               >
-                <Bell className="w-[22px] h-[22px] stroke-[2]" />
+                <Bell className="w-[21px] h-[21px] stroke-[2]" />
                 {unreadCount > 0 && (
                   <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#FACC15] text-neutral-950 text-[9px] font-extrabold flex items-center justify-center tabular-nums">
                     {unreadCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenCartDrawer}
+                aria-label="Open Cart Drawer"
+                className="relative w-10 h-10 rounded-full flex items-center justify-center text-white hover:bg-white/15 active:scale-95 transition"
+              >
+                <ShoppingCart className="w-[21px] h-[21px] stroke-[2]" />
+                {cartCount > 0 && (
+                  <span className="absolute top-1.5 right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-[#FACC15] text-neutral-950 text-[9.5px] font-extrabold flex items-center justify-center tabular-nums shadow-2xs">
+                    {cartCount > 99 ? '99+' : cartCount}
                   </span>
                 )}
               </button>
@@ -184,7 +240,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search products here..."
+              placeholder="Search products, brands, sizes or vendor..."
               className="w-full h-[42px] pl-10 pr-9 bg-white rounded-xl text-[13.5px] text-neutral-900 placeholder:text-neutral-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-white/70"
             />
             {searchQuery && (
@@ -224,7 +280,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   No hardware found for &ldquo;{searchQuery}&rdquo;
                 </p>
                 <p className="mt-1 text-xs text-neutral-500">
-                  Try searching for drywall screw, hinges, mortise lock, or tower bolt.
+                  Try searching for pipe, cement, plywood, paint, screw, hinge, or lock.
                 </p>
               </div>
             ) : (
@@ -244,12 +300,46 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </section>
         ) : (
           <>
+            {/* Unobtrusive Enable Order Alerts Banner (shown only if not yet enabled) */}
+            {showEnableAlertsBanner &&
+              !alertsBannerDismissed &&
+              onEnableOrderAlerts && (
+                <div className="mx-4 mt-3 px-3 py-2.5 rounded-xl bg-slate-900 text-white flex items-center justify-between gap-2.5 shadow-xs">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="w-7 h-7 rounded-lg bg-[#E85D1A]/20 text-[#FF8A3D] flex items-center justify-center shrink-0">
+                      <BellRing className="w-3.5 h-3.5" />
+                    </span>
+                    <p className="text-[11.5px] font-medium text-slate-100 leading-snug truncate">
+                      Get live order &amp; delivery updates
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={onEnableOrderAlerts}
+                      className="px-2.5 py-1.5 rounded-lg bg-[#E85D1A] hover:bg-[#D45012] text-white text-[11px] font-bold whitespace-nowrap active:scale-95 transition"
+                    >
+                      Enable Alerts
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Dismiss alerts banner"
+                      onClick={() => setAlertsBannerDismissed(true)}
+                      className="w-6 h-6 rounded-md text-slate-400 hover:text-white flex items-center justify-center"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
             {/* Optional Global Announcement Banner from Super Admin */}
-            {settings.announcementBanner && settings.announcementBanner.trim() !== '' && (
-              <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-orange-50 border border-orange-200/70 text-[11.5px] font-semibold text-[#C2410C] text-center">
-                {settings.announcementBanner}
-              </div>
-            )}
+            {settings.announcementBanner &&
+              settings.announcementBanner.trim() !== '' && (
+                <div className="mx-4 mt-3 px-3.5 py-2 rounded-xl bg-orange-50 border border-orange-200/70 text-[11.5px] font-semibold text-[#C2410C] text-center">
+                  {settings.announcementBanner}
+                </div>
+              )}
 
             {/* Auto-Sliding Promotional Banner Carousel */}
             {banners.length > 0 && (
@@ -270,7 +360,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                         role="button"
                         tabIndex={0}
                         onKeyDown={(e) => {
-                          if (e.key === 'Enter') onOpenCategory(banner.targetCategoryId);
+                          if (e.key === 'Enter')
+                            onOpenCategory(banner.targetCategoryId);
                         }}
                         style={{
                           background: `linear-gradient(135deg, ${banner.accentFrom} 0%, ${banner.accentTo} 100%)`,
@@ -358,9 +449,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </section>
 
+            {/* Quick Category Filter Bar */}
+            <section className="px-4 pt-4">
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1">
+                {homeCategoryTiles.map((cat) => {
+                  const active = quickCategoryFilter === cat.id;
+                  return (
+                    <button
+                      key={`filter-${cat.id}`}
+                      type="button"
+                      onClick={() => setQuickCategoryFilter(cat.id)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
+                        active
+                          ? 'bg-neutral-900 text-white'
+                          : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200/70'
+                      }`}
+                    >
+                      {cat.name}
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+
             {/* Shop by Vendor / Store Filter Row */}
             {vendorOptions.length > 1 && (
-              <section className="px-4 pt-5">
+              <section className="px-4 pt-4">
                 <div className="flex items-center justify-between mb-2">
                   <h2 className="text-[14px] font-bold text-neutral-900">
                     Shop by Vendor / Store
@@ -408,16 +522,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </section>
             )}
 
-            {/* Popular Hardware Products — 2-Column Grid */}
+            {/* Hardware Products — 2-Column Grid */}
             <section className="px-4 pt-5">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="text-[16px] font-bold text-neutral-900">
-                  {selectedVendorId === 'all'
+                  {selectedVendorId === 'all' && quickCategoryFilter === 'all'
                     ? 'Popular Hardware Products'
                     : `${
-                        vendorOptions.find((v) => v.id === selectedVendorId)?.name ||
-                        'Store'
-                      } Products`}
+                        selectedVendorId !== 'all'
+                          ? vendorOptions.find((v) => v.id === selectedVendorId)
+                              ?.name || 'Store'
+                          : homeCategoryTiles.find(
+                              (c) => c.id === quickCategoryFilter
+                            )?.name || 'Hardware'
+                      } (${filteredCatalogProducts.length})`}
                 </h2>
                 <button
                   type="button"
@@ -429,22 +547,29 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </button>
               </div>
 
-              {popularProducts.length === 0 ? (
+              {filteredCatalogProducts.length === 0 ? (
                 <div className="py-10 text-center bg-neutral-50 rounded-2xl border border-neutral-100 px-4">
                   <p className="text-sm font-semibold text-neutral-700">
-                    No active products in this store yet
+                    {products.length === 0
+                      ? 'No products available yet'
+                      : 'No active products match this filter'}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => onSelectVendor('all')}
-                    className="mt-2 text-xs font-bold text-[#E85D1A]"
-                  >
-                    Browse All Stores
-                  </button>
+                  {products.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectVendor('all');
+                        setQuickCategoryFilter('all');
+                      }}
+                      className="mt-2 text-xs font-bold text-[#E85D1A]"
+                    >
+                      Reset Filters
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="grid grid-cols-2 gap-x-3 gap-y-4">
-                  {popularProducts.map((product) => (
+                  {filteredCatalogProducts.map((product) => (
                     <ProductCard
                       key={product.id}
                       product={product}
@@ -457,6 +582,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 </div>
               )}
             </section>
+
+            {/* Subtle Footer Links for Role Navigation Shell (/vendor & /admin) */}
+            {onOpenPortal && (
+              <footer className="mt-7 pt-4 border-t border-neutral-100 px-4 text-center">
+                <p className="text-[11px] text-neutral-400">
+                  {settings.storeName} · {settings.location} · Wholesale &amp; Retail Supply
+                </p>
+                <div className="mt-1.5 flex items-center justify-center gap-3 text-[11px] text-neutral-400">
+                  <button
+                    type="button"
+                    onClick={() => onOpenPortal('vendor-admin')}
+                    className="hover:text-[#E85D1A] transition font-medium"
+                  >
+                    Vendor Panel
+                  </button>
+                  <span aria-hidden="true">·</span>
+                  <button
+                    type="button"
+                    onClick={() => onOpenPortal('super-admin')}
+                    className="hover:text-[#E85D1A] transition font-medium"
+                  >
+                    Super Admin
+                  </button>
+                </div>
+              </footer>
+            )}
           </>
         )}
       </div>

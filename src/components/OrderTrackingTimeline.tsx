@@ -1,0 +1,171 @@
+import React from 'react';
+import {
+  CheckCircle2,
+  ClipboardList,
+  Video,
+  ShieldCheck,
+  PackageCheck,
+  Truck,
+  AlertTriangle,
+} from 'lucide-react';
+import { SubOrderStatus } from '../types/store';
+
+interface OrderTrackingTimelineProps {
+  status: SubOrderStatus;
+  awbCode?: string;
+  logisticsPartner?: string;
+  rejectionNote?: string;
+  compact?: boolean;
+}
+
+const TIMELINE_STEPS = [
+  {
+    key: 'placed',
+    label: 'Order Placed',
+    shortLabel: 'Placed',
+    icon: ClipboardList,
+  },
+  {
+    key: 'video_uploaded',
+    label: 'Packing Video Uploaded',
+    shortLabel: 'Video Sent',
+    icon: Video,
+  },
+  {
+    key: 'admin_approved',
+    label: 'Admin Approved',
+    shortLabel: 'Approved',
+    icon: ShieldCheck,
+  },
+  {
+    key: 'ready_dispatch',
+    label: 'Ready to Dispatch',
+    shortLabel: 'Label Ready',
+    icon: PackageCheck,
+  },
+  {
+    key: 'in_transit',
+    label: 'In Transit / Live Tracking',
+    shortLabel: 'In Transit',
+    icon: Truck,
+  },
+  {
+    key: 'delivered',
+    label: 'Delivered',
+    shortLabel: 'Delivered',
+    icon: CheckCircle2,
+  },
+] as const;
+
+function getCompletedStepIndex(status: SubOrderStatus): number {
+  switch (status) {
+    case 'New Order':
+      return 0;
+    case 'Pending Video Approval':
+    case 'Video Rejected':
+      return 1;
+    case 'Ready for Dispatch':
+      return 3; // Admin Approved (2) + Ready to Dispatch (3)
+    case 'In Transit':
+      return 4;
+    case 'Delivered':
+      return 5;
+    default:
+      return 0;
+  }
+}
+
+export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
+  status,
+  awbCode,
+  logisticsPartner,
+  rejectionNote,
+  compact = false,
+}) => {
+  const activeIdx = getCompletedStepIndex(status);
+  const isRejected = status === 'Video Rejected';
+
+  return (
+    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
+      <div className="flex items-center justify-between gap-2 mb-2.5">
+        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
+          Live Dispatch & Tracking Progress
+        </span>
+        {awbCode && (
+          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+            {logisticsPartner ? `${logisticsPartner} · ` : ''}
+            {awbCode}
+          </span>
+        )}
+      </div>
+
+      {isRejected && (
+        <div className="mb-2.5 px-2.5 py-2 rounded-lg bg-red-50 border border-red-200 flex items-start gap-2 text-xs text-red-700">
+          <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-extrabold">Packing Video Rejected — Re-Upload Required</p>
+            {rejectionNote && <p className="text-[11px] mt-0.5">{rejectionNote}</p>}
+          </div>
+        </div>
+      )}
+
+      <div className="grid grid-cols-6 gap-1">
+        {TIMELINE_STEPS.map((step, idx) => {
+          const Icon = step.icon;
+          const isDone = idx <= activeIdx && !(isRejected && idx === 1);
+          const isCurrent = idx === activeIdx;
+          const isRejectedStep = isRejected && idx === 1;
+
+          return (
+            <div key={step.key} className="flex flex-col items-center text-center">
+              <div className="w-full flex items-center">
+                <div
+                  className={`h-0.5 flex-1 ${
+                    idx === 0
+                      ? 'bg-transparent'
+                      : idx <= activeIdx
+                      ? 'bg-emerald-500'
+                      : 'bg-slate-200'
+                  }`}
+                />
+                <div
+                  className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                    isRejectedStep
+                      ? 'bg-red-600 text-white ring-2 ring-red-200'
+                      : isDone
+                      ? isCurrent
+                        ? 'bg-[#E65100] text-white ring-2 ring-orange-200'
+                        : 'bg-emerald-600 text-white'
+                      : 'bg-white border border-slate-300 text-slate-400'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                </div>
+                <div
+                  className={`h-0.5 flex-1 ${
+                    idx === TIMELINE_STEPS.length - 1
+                      ? 'bg-transparent'
+                      : idx < activeIdx
+                      ? 'bg-emerald-500'
+                      : 'bg-slate-200'
+                  }`}
+                />
+              </div>
+              <span
+                className={`mt-1 text-[9px] leading-tight font-bold ${
+                  isRejectedStep
+                    ? 'text-red-700'
+                    : isDone
+                    ? 'text-slate-900'
+                    : 'text-slate-400'
+                }`}
+              >
+                {compact ? step.shortLabel : step.label}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};

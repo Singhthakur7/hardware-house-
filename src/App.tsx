@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Category,
+  CustomerAuthSession,
   Order,
   OrderStatus,
+  PaymentMethodChoice,
   PaymentMode,
   PortalView,
   Product,
+  ProductVariant,
+  ProfileSubScreen,
   PromoBanner,
   StoreSettings,
   StoreState,
@@ -14,12 +18,29 @@ import {
   VendorItemStatus,
 } from './types/store';
 import { IN_HOUSE_VENDOR_ID, IN_HOUSE_VENDOR_NAME } from './config';
-import { storeService } from './services/storeService';
+import {
+  getCartItemKey,
+  storeService,
+  triggerWhatsAppAutomationAlert,
+} from './services/storeService';
 import {
   getStorefrontVisibleProducts,
   marketplaceService,
   MarketplaceSnapshot,
 } from './services/marketplaceService';
+import {
+  getPushPermissionStatus,
+  identifyCustomerPushUser,
+  initPushNotifications,
+  logoutPushUser,
+  PushPermissionStatus,
+  requestPushAlertPermission,
+  triggerNewOrderPushAlerts,
+  triggerOrderStatusPushAlert,
+  triggerPackingVideoApprovedAlert,
+  triggerPackingVideoRejectedAlert,
+  triggerPackingVideoUploadedAlert,
+} from './lib/notifications';
 import { useAppNavigation } from './hooks/useAppNavigation';
 import { SplashScreen } from './components/SplashScreen';
 import { Toast, ToastMessage } from './components/Toast';
@@ -31,6 +52,8 @@ import {
   NotificationsModal,
   OffersModal,
 } from './components/AppModals';
+import { CartDrawerModal } from './components/CartDrawerModal';
+import { InvoiceReceiptModal } from './components/InvoiceReceiptModal';
 import { HomeScreen } from './screens/HomeScreen';
 import { CategoriesScreen } from './screens/CategoriesScreen';
 import { ProductDetailsScreen } from './screens/ProductDetailsScreen';
@@ -41,6 +64,13 @@ import { ProfileSubScreens } from './screens/ProfileSubScreens';
 import { AdminPanel } from './screens/AdminPanel';
 import { SuperAdminPortal } from './portals/SuperAdminPortal';
 import { VendorAdminPortal } from './portals/VendorAdminPortal';
+import { CustomerLoginScreen } from './screens/CustomerLoginScreen';
+import {
+  clearCustomerSession,
+  loadCustomerSession,
+  normalizeIndianPhone,
+  updateCustomerSessionFields,
+} from './lib/customerAuth';
 
 const SPLASH_SESSION_KEY = 'hardware_house_splash_shown_v1';
 
@@ -48,11 +78,33 @@ function detectPortalFromUrl(): PortalView {
   if (typeof window === 'undefined') return 'storefront';
   const path = window.location.pathname.toLowerCase();
   const hash = window.location.hash.toLowerCase();
-  if (path.startsWith('/super-admin') || hash.startsWith('#/super-admin')) {
+  if (
+    path.startsWith('/super-admin') ||
+    path === '/admin' ||
+    path.startsWith('/admin/') ||
+    hash.startsWith('#/super-admin') ||
+    hash === '#/admin' ||
+    hash.startsWith('#/admin/')
+  ) {
     return 'super-admin';
   }
-  if (path.startsWith('/vendor-admin') || hash.startsWith('#/vendor-admin')) {
+  if (
+    path.startsWith('/vendor-admin') ||
+    path === '/vendor' ||
+    path.startsWith('/vendor/') ||
+    hash.startsWith('#/vendor-admin') ||
+    hash === '#/vendor' ||
+    hash.startsWith('#/vendor/')
+  ) {
     return 'vendor-admin';
+  }
+  if (
+    path === '/login' ||
+    path.startsWith('/login/') ||
+    hash === '#/login' ||
+    hash.startsWith('#/login/')
+  ) {
+    return 'customer-login';
   }
   return 'storefront';
 }
@@ -61,12 +113,37 @@ export default function App() {
   const [portalView, setPortalView] = useState<PortalView>(() =>
     detectPortalFromUrl()
   );
-  const [store, setStore] = useState<StoreState>(() => storeService.loadState());
+  const [store, setStore] = useState<StoreState>(() => {
+    const base = storeService.loadState();
+    const savedSession = loadCustomerSession();
+    if (!savedSession) return base;
+    return {
+      ...base,
+      profile: {
+        ...base.profile,
+        id: savedSession.id || base.profile.id,
+        name: savedSession.name || base.profile.name,
+        email: savedSession.email || base.profile.email,
+        phone: savedSession.phone || base.profile.phone,
+        shopName: savedSession.shop_name || base.profile.shopName,
+        address: savedSession.address || base.profile.address,
+        city: savedSession.city || base.profile.city,
+        pincode: savedSession.pincode || base.profile.pincode,
+      },
+    };
+  });
+  const [customerSession, setCustomerSession] =
+    useState<CustomerAuthSession | null>(() => loadCustomerSession());
+  const [loginRedirect, setLoginRedirect] = useState<{
+    target: 'home' | 'checkout' | 'cart-drawer' | 'orders' | 'profile';
+    reason?: string;
+  } | null>(null);
   const [mvSnapshot, setMvSnapshot] = useState<MarketplaceSnapshot>({
     vendors: store.vendors || [],
     products: store.products,
     orders: store.orders,
     settings: store.settings,
+    themeSettings: store.themeSettings,
     isLiveFirebase: marketplaceService.isLiveFirebase(),
     firebaseHasProducts: true,
   });
@@ -82,6 +159,9 @@ export default function App() {
   });
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [confirmedOrder, setConfirmedOrder] = useState<Order | null>(null);
+  const [pushPermission, setPushPermission] = useState<PushPermissionStatus>(
+    () => getPushPermissionStatus()
+  );
   const toastTimerRef = useRef<number | null>(null);
 
   const {
@@ -111,7 +191,7 @@ export default function App() {
     };
   }, []);
 
-  // Subscribe to live Firebase Realtime Database (or seamless local sync fallback)
+  // Subscribe to live store data sync
   useEffect(() => {
     const unsubscribe = marketplaceService.subscribe((snapshot) => {
       setMvSnapshot(snapshot);
@@ -123,6 +203,15 @@ export default function App() {
   useEffect(() => {
     storeService.saveState(store);
   }, [store]);
+
+  // Initialize push notifications safely once on load & tag verified customer on storefront
+  useEffect(() => {
+    initPushNotifications();
+    const activePhone = customerSession?.phone || store.profile.phone;
+    if (portalView === 'storefront' && activePhone) {
+      identifyCustomerPushUser(activePhone);
+    }
+  }, [portalView, customerSession?.phone, store.profile.phone]);
 
   const showToast = useCallback(
     (text: string, type: 'success' | 'info' | 'error' = 'success') => {
@@ -137,21 +226,106 @@ export default function App() {
     []
   );
 
-  // Portal Navigation Helpers (clean pathname URLs for Vercel SPA rewrite)
+  const handleEnableOrderAlerts = useCallback(async () => {
+    const result = await requestPushAlertPermission();
+    setPushPermission(result.status);
+    if (result.granted) {
+      if (store.profile.phone) {
+        identifyCustomerPushUser(store.profile.phone);
+      }
+      showToast('Order alerts enabled! You will receive live updates.', 'success');
+    } else if (result.status === 'denied') {
+      showToast(
+        'Alerts are blocked in your browser settings. Enable notifications to receive live order updates.',
+        'info'
+      );
+    } else {
+      showToast('Order alerts are not supported in this preview window.', 'info');
+    }
+  }, [showToast, store.profile.phone]);
+
+  // Portal Navigation Helpers (/admin, /vendor, /login, /)
   const navigateToPortal = useCallback((target: PortalView) => {
     setPortalView(target);
     try {
       const nextUrl =
         target === 'super-admin'
-          ? '/super-admin'
+          ? '/admin'
           : target === 'vendor-admin'
-          ? '/vendor-admin'
+          ? '/vendor'
+          : target === 'customer-login'
+          ? '/login'
           : '/#/home';
       window.history.pushState({ portal: target }, '', nextUrl);
     } catch {
       // ignore in restricted WebView
     }
   }, []);
+
+  const openCustomerLogin = useCallback(
+    (
+      target: 'home' | 'checkout' | 'cart-drawer' | 'orders' | 'profile' = 'home',
+      reason?: string
+    ) => {
+      setLoginRedirect({ target, reason });
+      navigateToPortal('customer-login');
+    },
+    [navigateToPortal]
+  );
+
+  const handleCustomerLoginSuccess = useCallback(
+    (session: CustomerAuthSession) => {
+      setCustomerSession(session);
+      setStore((prev) => ({
+        ...prev,
+        profile: {
+          ...prev.profile,
+          id: session.id || prev.profile.id,
+          name: session.name,
+          email: session.email,
+          phone: session.phone,
+          shopName: session.shop_name || prev.profile.shopName || '',
+          address: session.address || prev.profile.address || '',
+          city: session.city || prev.profile.city || '',
+          pincode: session.pincode || prev.profile.pincode || '',
+        },
+      }));
+      identifyCustomerPushUser(session.phone);
+
+      const redirect = loginRedirect;
+      setLoginRedirect(null);
+      navigateToPortal('storefront');
+
+      setTimeout(() => {
+        if (redirect?.target === 'checkout') {
+          navigateTab('cart');
+          setTimeout(() => openModal('checkout'), 40);
+        } else if (redirect?.target === 'cart-drawer') {
+          openModal('cart-drawer');
+        } else if (redirect?.target === 'orders') {
+          navigateTab('profile');
+          setTimeout(() => openProfileSubScreen('orders'), 40);
+        } else if (redirect?.target === 'profile') {
+          navigateTab('profile');
+        }
+      }, 30);
+    },
+    [loginRedirect, navigateToPortal, navigateTab, openModal, openProfileSubScreen]
+  );
+
+  const handleOpenProfileSubScreenGuarded = useCallback(
+    (sub: ProfileSubScreen) => {
+      if (sub === 'orders' && !customerSession) {
+        openCustomerLogin(
+          'orders',
+          'Sign in with your mobile number to view your live order history.'
+        );
+        return;
+      }
+      openProfileSubScreen(sub);
+    },
+    [customerSession, openCustomerLogin, openProfileSubScreen]
+  );
 
   const handleFinishSplash = useCallback(() => {
     setShowSplash(false);
@@ -169,19 +343,8 @@ export default function App() {
   const liveOrders = mvSnapshot.orders;
 
   const visibleStorefrontProducts = useMemo(
-    () =>
-      getStorefrontVisibleProducts(
-        liveAllProducts,
-        liveVendors,
-        mvSnapshot.isLiveFirebase,
-        mvSnapshot.firebaseHasProducts
-      ),
-    [
-      liveAllProducts,
-      liveVendors,
-      mvSnapshot.isLiveFirebase,
-      mvSnapshot.firebaseHasProducts,
-    ]
+    () => getStorefrontVisibleProducts(liveAllProducts, liveVendors),
+    [liveAllProducts, liveVendors]
   );
 
   // Active Store / Vendor Filter Options for Customer Storefront
@@ -192,7 +355,6 @@ export default function App() {
         map.set(p.vendorId, p.vendorName || IN_HOUSE_VENDOR_NAME);
       }
     });
-    // Also list active vendors so shoppers can browse shops cleanly
     liveVendors.forEach((v) => {
       if (v.isActive && !map.has(v.vendorId)) {
         map.set(v.vendorId, v.shopName);
@@ -211,10 +373,28 @@ export default function App() {
     }
   }, [selectedVendorId, vendorOptions]);
 
-  // Cart Helpers (MOQ-enforced + preserves vendorId & vendorName)
+  // Cart Helpers (variant-aware + MOQ-enforced + preserves vendorId & vendorName)
   const getCartQty = useCallback(
     (productId: string) =>
-      store.cart.find((item) => item.productId === productId)?.quantity || 0,
+      store.cart
+        .filter((item) => item.productId === productId)
+        .reduce((sum, item) => sum + item.quantity, 0),
+    [store.cart]
+  );
+
+  const getVariantCartQty = useCallback(
+    (productId: string, variantId?: string) => {
+      const key = getCartItemKey(productId, variantId);
+      const exactMatch = store.cart.find(
+        (c) => (c.cartItemKey || getCartItemKey(c.productId, c.variantId)) === key
+      );
+      if (exactMatch) return exactMatch.quantity;
+      // Fallback for legacy single-variant cart entries
+      if (!variantId) {
+        return store.cart.find((c) => c.productId === productId)?.quantity || 0;
+      }
+      return 0;
+    },
     [store.cart]
   );
 
@@ -225,13 +405,28 @@ export default function App() {
 
   const handleAddToCart = useCallback(
     (product: Product) => {
+      const primaryVariant = product.variants?.[0];
+      const variantId = primaryVariant?.id;
+      const key = getCartItemKey(product.id, variantId);
+
       setStore((prev) => {
-        const existing = prev.cart.find((c) => c.productId === product.id);
+        const existing = prev.cart.find(
+          (c) =>
+            (c.cartItemKey || getCartItemKey(c.productId, c.variantId)) === key
+        );
         const nextCart = existing
           ? prev.cart.map((c) =>
-              c.productId === product.id
+              (c.cartItemKey || getCartItemKey(c.productId, c.variantId)) === key
                 ? {
                     ...c,
+                    cartItemKey: key,
+                    variantId,
+                    variantLabel: primaryVariant?.label || product.unit,
+                    unit: primaryVariant?.unit || product.unit,
+                    brand: primaryVariant?.brand || product.vendorName,
+                    sku: primaryVariant?.sku,
+                    unitPrice: primaryVariant?.price || product.price,
+                    mrp: primaryVariant?.mrp || product.mrp,
                     vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
                     vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
                     quantity: c.quantity + 1,
@@ -241,7 +436,15 @@ export default function App() {
           : [
               ...prev.cart,
               {
+                cartItemKey: key,
                 productId: product.id,
+                variantId,
+                variantLabel: primaryVariant?.label || product.unit,
+                unit: primaryVariant?.unit || product.unit,
+                brand: primaryVariant?.brand || product.vendorName,
+                sku: primaryVariant?.sku,
+                unitPrice: primaryVariant?.price || product.price,
+                mrp: primaryVariant?.mrp || product.mrp,
                 vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
                 vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
                 quantity: product.moq,
@@ -258,15 +461,28 @@ export default function App() {
   );
 
   const handleAddToCartWithQty = useCallback(
-    (product: Product, qty: number) => {
+    (product: Product, qty: number, variant: ProductVariant) => {
       const safeQty = Math.max(product.moq, qty);
+      const key = getCartItemKey(product.id, variant.id);
+
       setStore((prev) => {
-        const exists = prev.cart.some((c) => c.productId === product.id);
+        const exists = prev.cart.some(
+          (c) =>
+            (c.cartItemKey || getCartItemKey(c.productId, c.variantId)) === key
+        );
         const nextCart = exists
           ? prev.cart.map((c) =>
-              c.productId === product.id
+              (c.cartItemKey || getCartItemKey(c.productId, c.variantId)) === key
                 ? {
                     ...c,
+                    cartItemKey: key,
+                    variantId: variant.id,
+                    variantLabel: variant.label,
+                    unit: variant.unit,
+                    brand: variant.brand,
+                    sku: variant.sku,
+                    unitPrice: variant.price,
+                    mrp: variant.mrp,
                     vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
                     vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
                     quantity: safeQty,
@@ -276,7 +492,15 @@ export default function App() {
           : [
               ...prev.cart,
               {
+                cartItemKey: key,
                 productId: product.id,
+                variantId: variant.id,
+                variantLabel: variant.label,
+                unit: variant.unit,
+                brand: variant.brand,
+                sku: variant.sku,
+                unitPrice: variant.price,
+                mrp: variant.mrp,
                 vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
                 vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
                 quantity: safeQty,
@@ -285,7 +509,7 @@ export default function App() {
         return { ...prev, cart: nextCart };
       });
       showToast(
-        `Cart updated: ${safeQty} units of ${product.name}`,
+        `Added ${safeQty} × ${variant.label} (${product.name})`,
         'success'
       );
     },
@@ -293,6 +517,9 @@ export default function App() {
   );
 
   const handleUpdateCartQty = useCallback((product: Product, nextQty: number) => {
+    const primaryVariant = product.variants?.[0];
+    const key = getCartItemKey(product.id, primaryVariant?.id);
+
     setStore((prev) => {
       if (nextQty <= 0) {
         return {
@@ -303,10 +530,12 @@ export default function App() {
       const safeQty = Math.max(product.moq, nextQty);
       const exists = prev.cart.some((c) => c.productId === product.id);
       const nextCart = exists
-        ? prev.cart.map((c) =>
-            c.productId === product.id
+        ? prev.cart.map((c, idx) =>
+            c.productId === product.id &&
+            idx === prev.cart.findIndex((x) => x.productId === product.id)
               ? {
                   ...c,
+                  cartItemKey: c.cartItemKey || key,
                   vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
                   vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
                   quantity: safeQty,
@@ -316,7 +545,15 @@ export default function App() {
         : [
             ...prev.cart,
             {
+              cartItemKey: key,
               productId: product.id,
+              variantId: primaryVariant?.id,
+              variantLabel: primaryVariant?.label || product.unit,
+              unit: primaryVariant?.unit || product.unit,
+              brand: primaryVariant?.brand || product.vendorName,
+              sku: primaryVariant?.sku,
+              unitPrice: primaryVariant?.price || product.price,
+              mrp: primaryVariant?.mrp || product.mrp,
               vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
               vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
               quantity: safeQty,
@@ -326,11 +563,43 @@ export default function App() {
     });
   }, []);
 
+  const handleUpdateCartItemQty = useCallback(
+    (cartItemKey: string, product: Product, nextQty: number) => {
+      setStore((prev) => {
+        if (nextQty <= 0) {
+          return {
+            ...prev,
+            cart: prev.cart.filter(
+              (c) =>
+                (c.cartItemKey || getCartItemKey(c.productId, c.variantId)) !==
+                cartItemKey
+            ),
+          };
+        }
+        const safeQty = Math.max(product.moq, nextQty);
+        return {
+          ...prev,
+          cart: prev.cart.map((c) =>
+            (c.cartItemKey || getCartItemKey(c.productId, c.variantId)) ===
+            cartItemKey
+              ? { ...c, quantity: safeQty }
+              : c
+          ),
+        };
+      });
+    },
+    []
+  );
+
   const handleRemoveCartItem = useCallback(
-    (productId: string) => {
+    (cartItemKey: string) => {
       setStore((prev) => ({
         ...prev,
-        cart: prev.cart.filter((c) => c.productId !== productId),
+        cart: prev.cart.filter(
+          (c) =>
+            (c.cartItemKey || getCartItemKey(c.productId, c.variantId)) !==
+              cartItemKey && c.productId !== cartItemKey
+        ),
       }));
       showToast('Item removed from cart', 'info');
     },
@@ -356,13 +625,18 @@ export default function App() {
     [store.wishlist, showToast]
   );
 
-  // Checkout & Place Order -> Writes structured multi-vendor order directly to Firebase /orders
+  // Checkout & Place Order -> Live saves to `customers`, `master_orders`, and `sub_orders`
   const handlePlaceOrder = useCallback(
-    (details: {
+    async (details: {
       customerName: string;
+      email?: string;
+      shopName?: string;
       mobile: string;
       address: string;
       paymentMode: PaymentMode;
+      paymentMethodChoice?: PaymentMethodChoice;
+      gstEnabled?: boolean;
+      advanceUpiRef?: string;
     }) => {
       const snapshots = store.cart
         .map((entry) => {
@@ -370,17 +644,47 @@ export default function App() {
             (item) => item.id === entry.productId
           );
           if (!p) return null;
+          const matchedVariant =
+            p.variants?.find((v) => v.id === entry.variantId) ||
+            p.variants?.[0];
+          const unitPrice =
+            typeof entry.unitPrice === 'number'
+              ? entry.unitPrice
+              : matchedVariant
+              ? matchedVariant.price
+              : p.price;
+          const variantLabel =
+            entry.variantLabel ||
+            matchedVariant?.label ||
+            entry.unit ||
+            p.unit;
+          const lineTotal = unitPrice * entry.quantity;
+          const vId = p.vendorId || entry.vendorId || IN_HOUSE_VENDOR_ID;
+          const vObj = liveVendors.find(
+            (v) => v.id === vId || v.vendorId === vId
+          );
+          const vCode =
+            p.vendorCode || entry.vendorCode || vObj?.vendorCode || 'V001';
+
           return {
             productId: p.id,
-            vendorId: p.vendorId || entry.vendorId || IN_HOUSE_VENDOR_ID,
-            vendorName: p.vendorName || entry.vendorName || IN_HOUSE_VENDOR_NAME,
+            productName: p.name,
             name: p.name,
             title: p.name,
-            unit: p.unit,
-            price: p.price,
-            quantity: entry.quantity,
+            variantId: entry.variantId || matchedVariant?.id,
+            variantLabel,
+            unit: entry.unit || matchedVariant?.unit || p.unit,
+            brand: entry.brand || matchedVariant?.brand,
+            sku: entry.sku || matchedVariant?.sku,
+            vendorId: vId,
+            vendorCode: vCode,
+            vendorName: p.vendorName || entry.vendorName || IN_HOUSE_VENDOR_NAME,
             qty: entry.quantity,
-            subtotal: p.price * entry.quantity,
+            quantity: entry.quantity,
+            unitPrice,
+            price: unitPrice,
+            total: lineTotal,
+            subtotal: lineTotal,
             vendorItemStatus: 'pending' as VendorItemStatus,
           };
         })
@@ -388,73 +692,124 @@ export default function App() {
 
       if (snapshots.length === 0) return;
 
-      const subtotal = snapshots.reduce((sum, i) => sum + i.subtotal, 0);
-      const deliveryCharge =
-        subtotal >= liveSettings.freeDeliveryThreshold
-          ? 0
-          : liveSettings.deliveryCharge;
-      const total = subtotal + deliveryCharge;
-
-      const orderId = `HH-${Math.floor(100000 + Math.random() * 900000)}`;
-      const nowLabel = new Date().toLocaleString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-
-      const newOrder: Order = {
-        id: orderId,
-        orderId,
-        createdAt: nowLabel,
-        customerName: details.customerName,
-        mobile: details.mobile,
-        phone: details.mobile,
-        address: details.address,
-        paymentMode: details.paymentMode,
-        paymentMethod: details.paymentMode,
-        items: snapshots,
-        subtotal,
-        deliveryCharge,
-        total,
-        totalAmount: total,
-        status: 'Pending',
-        orderStatus: 'Pending',
+      const upiRef = details.advanceUpiRef || 'UPI-ADV-VERIFIED';
+      const effectiveSettings: StoreSettings = {
+        ...liveSettings,
+        enableGST: Boolean(
+          details.gstEnabled ??
+            liveSettings.gstSettings?.enableGst ??
+            liveSettings.enableGST
+        ),
+        gstSettings: {
+          ...liveSettings.gstSettings,
+          enableGst: Boolean(
+            details.gstEnabled ??
+              liveSettings.gstSettings?.enableGst ??
+              liveSettings.enableGST
+          ),
+        },
       };
 
-      // Write live order to Firebase RTDB /orders (so Super Admin & Vendors receive it immediately)
-      void marketplaceService.createOrder(newOrder);
+      const resolvedEmail =
+        details.email || customerSession?.email || store.profile.email || '';
+      const resolvedShopName =
+        details.shopName ||
+        store.profile.shopName ||
+        customerSession?.shop_name ||
+        details.customerName;
+      const pinMatch = details.address.match(/\b(\d{6})\b/);
+      const resolvedPincode =
+        (pinMatch ? pinMatch[1] : undefined) ||
+        store.profile.pincode ||
+        customerSession?.pincode ||
+        '';
 
-      setStore((prev) => ({
-        ...prev,
-        cart: [],
-        orders: [newOrder, ...prev.orders],
-        profile: {
-          ...prev.profile,
-          name: details.customerName,
-          phone: details.mobile,
-          address: details.address,
-        },
-        notifications: [
-          {
-            id: `notif-order-${Date.now()}`,
-            title: `Order ${orderId} Placed`,
-            message: `Your order of ₹${total.toLocaleString('en-IN')} (${details.paymentMode}) is received.`,
-            time: 'Just now',
-            read: false,
+      try {
+        const createdOrder = await marketplaceService.placeLiveOrderInSupabase({
+          profile: {
+            ...store.profile,
+            name: details.customerName,
+            email: resolvedEmail,
+            shopName: resolvedShopName,
+            phone: details.mobile,
+            address: details.address,
+            pincode: resolvedPincode || undefined,
           },
-          ...prev.notifications,
-        ],
-      }));
+          items: snapshots,
+          vendors: liveVendors,
+          settings: effectiveSettings,
+          paymentMethodLabel: details.paymentMode,
+          paymentMethodChoice: details.paymentMethodChoice,
+          advanceUpiRef: upiRef,
+        });
 
-      setConfirmedOrder(newOrder);
-      closeModal();
-      setTimeout(() => {
-        openModal('order-confirmed');
-      }, 20);
+        void triggerWhatsAppAutomationAlert(createdOrder, liveSettings);
+        identifyCustomerPushUser(details.mobile);
+        triggerNewOrderPushAlerts(createdOrder);
+
+        // Persist updated delivery address & shop details into the active customer session for future checkouts
+        const updatedSess = updateCustomerSessionFields({
+          name: details.customerName,
+          email: resolvedEmail,
+          shop_name: resolvedShopName,
+          address: details.address,
+          pincode: resolvedPincode,
+        });
+        if (updatedSess) {
+          setCustomerSession(updatedSess);
+        }
+
+        const isPrepaidOrder = createdOrder.remainingCodBalance <= 0;
+
+        setStore((prev) => ({
+          ...prev,
+          cart: [],
+          profile: {
+            ...prev.profile,
+            name: details.customerName,
+            email: resolvedEmail,
+            shopName: resolvedShopName,
+            phone: details.mobile,
+            address: details.address,
+            pincode: resolvedPincode || prev.profile.pincode,
+          },
+          notifications: [
+            {
+              id: `notif-order-${Date.now()}`,
+              title: `Master Order ${createdOrder.id} Placed`,
+              message: isPrepaidOrder
+                ? `Split into ${(createdOrder.subOrders || []).length} vendor sub-order(s). Paid Full Prepaid: ₹${createdOrder.advancePayableNow.toLocaleString('en-IN')}.`
+                : `Split into ${(createdOrder.subOrders || []).length} vendor sub-order(s). Advance Paid: ₹${createdOrder.advancePayableNow.toLocaleString('en-IN')} · COD Balance: ₹${createdOrder.remainingCodBalance.toLocaleString('en-IN')}.`,
+              time: 'Just now',
+              read: false,
+            },
+            ...prev.notifications,
+          ],
+        }));
+
+        setConfirmedOrder(createdOrder);
+        closeModal();
+        setTimeout(() => {
+          openModal('order-confirmed');
+        }, 20);
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Could not place order. Please try again.';
+        showToast(msg, 'error');
+      }
     },
-    [store.cart, visibleStorefrontProducts, liveSettings, closeModal, openModal]
+    [
+      store.cart,
+      store.profile,
+      visibleStorefrontProducts,
+      liveVendors,
+      liveSettings,
+      closeModal,
+      openModal,
+      showToast,
+    ]
   );
 
   // Wallet Add Money
@@ -498,6 +853,30 @@ export default function App() {
   const handleSaveProfile = useCallback(
     (updated: UserProfile) => {
       setStore((prev) => ({ ...prev, profile: updated }));
+      const updatedSess = updateCustomerSessionFields({
+        name: updated.name,
+        email: updated.email,
+        shop_name: updated.shopName,
+        phone: updated.phone,
+        address: updated.address,
+        pincode: updated.pincode,
+        city: updated.city,
+      });
+      if (updatedSess) {
+        setCustomerSession(updatedSess);
+      }
+      void marketplaceService.upsertCustomerProfile({
+        name: updated.name,
+        email: updated.email,
+        shopName: updated.shopName || updated.name,
+        phone: updated.phone,
+        address: updated.address,
+        pincode: updated.pincode,
+        city: updated.city,
+      });
+      if (updated.phone) {
+        identifyCustomerPushUser(updated.phone);
+      }
       closeModal();
       showToast('Profile updated!', 'success');
     },
@@ -528,9 +907,12 @@ export default function App() {
   );
 
   const handleResetSession = useCallback(() => {
+    clearCustomerSession();
+    setCustomerSession(null);
+    logoutPushUser();
     setStore((prev) => storeService.resetCustomerData(prev));
     closeModal();
-    showToast('Session reset successfully', 'info');
+    showToast('Logged out successfully', 'info');
   }, [closeModal, showToast]);
 
   const handleMarkNotificationsRead = useCallback(() => {
@@ -540,7 +922,7 @@ export default function App() {
     }));
   }, []);
 
-  // Legacy quick-PIN Admin handlers (also write straight through marketplaceService!)
+  // Quick-PIN Admin handlers
   const handleQuickAdminSaveProduct = useCallback((product: Product) => {
     void marketplaceService.saveProduct(product);
   }, []);
@@ -586,7 +968,37 @@ export default function App() {
     setStore((prev) => ({ ...prev, banners }));
   }, []);
 
-  // ==================== PORTAL 1: SUPER ADMIN (/super-admin) ====================
+  // Sync 3-Color Theme Settings to CSS Custom Properties dynamically
+  useEffect(() => {
+    const t = liveSettings.themeSettings || mvSnapshot.themeSettings;
+    if (!t || typeof document === 'undefined') return;
+    document.documentElement.style.setProperty(
+      '--brand-primary',
+      t.primaryColor || '#F97316'
+    );
+    document.documentElement.style.setProperty(
+      '--brand-secondary',
+      t.secondaryColor || '#1E293B'
+    );
+    document.documentElement.style.setProperty(
+      '--brand-accent',
+      t.accentColor || '#EA580C'
+    );
+  }, [liveSettings.themeSettings, mvSnapshot.themeSettings]);
+
+  // Customer order history strictly filtered by the logged-in customer's verified phone number
+  const customerOrders = useMemo(() => {
+    if (!customerSession?.phone) return [];
+    const targetPhone = normalizeIndianPhone(customerSession.phone);
+    return liveOrders.filter((order) => {
+      const orderPhone = normalizeIndianPhone(
+        order.customerPhone || order.phone || order.mobile || ''
+      );
+      return orderPhone === targetPhone;
+    });
+  }, [liveOrders, customerSession?.phone]);
+
+  // ==================== PORTAL 1: SUPER ADMIN (/admin & /super-admin) ====================
   if (portalView === 'super-admin') {
     return (
       <>
@@ -599,19 +1011,86 @@ export default function App() {
           isLiveFirebase={mvSnapshot.isLiveFirebase}
           firebaseHasProducts={mvSnapshot.firebaseHasProducts}
           onBackToStore={() => navigateToPortal('storefront')}
-          onSaveVendor={(v: Vendor) => marketplaceService.saveVendor(v)}
-          onUpdateVendor={(id, patch) => marketplaceService.updateVendor(id, patch)}
+          onSaveVendor={async (v: Vendor) => {
+            await marketplaceService.saveVendor(v);
+          }}
+          onUpdateVendor={(id, patch) =>
+            marketplaceService.updateVendor(id, patch)
+          }
           onDeleteVendor={(id) => marketplaceService.deleteVendor(id)}
           onSaveProduct={(p: Product) => marketplaceService.saveProduct(p)}
-          onUpdateProduct={(id, patch) => marketplaceService.updateProduct(id, patch)}
+          onUpdateProduct={(id, patch) =>
+            marketplaceService.updateProduct(id, patch)
+          }
           onDeleteProduct={(id) => marketplaceService.deleteProduct(id)}
           onUpdateOrderStatus={(id, status) =>
             marketplaceService.updateOrderStatus(id, status)
           }
-          onSaveSettings={(s) => marketplaceService.saveStoreSettings(s)}
-          onSeedStarterCatalog={() =>
-            marketplaceService.seedStarterCatalogToFirebase()
+          onApproveSubOrderVideo={async (masterId, subId) => {
+            await marketplaceService.approveSubOrderVideo(masterId, subId);
+            const matchedOrder = liveOrders.find(
+              (o) => o.id === masterId || o.orderId === masterId
+            );
+            const matchedSub = matchedOrder?.subOrders?.find(
+              (s) => s.subOrderId === subId
+            );
+            const fallbackCode =
+              subId.match(/-(V\d+)$/i)?.[1]?.toUpperCase() || '';
+            const vCode = matchedSub?.vendorCode || fallbackCode;
+            if (vCode) {
+              triggerPackingVideoApprovedAlert(vCode, subId);
+            }
+          }}
+          onRejectSubOrderVideo={async (masterId, subId, note) => {
+            await marketplaceService.rejectSubOrderVideo(masterId, subId, note);
+            const matchedOrder = liveOrders.find(
+              (o) => o.id === masterId || o.orderId === masterId
+            );
+            const matchedSub = matchedOrder?.subOrders?.find(
+              (s) => s.subOrderId === subId
+            );
+            const fallbackCode =
+              subId.match(/-(V\d+)$/i)?.[1]?.toUpperCase() || '';
+            const vCode = matchedSub?.vendorCode || fallbackCode;
+            if (vCode) {
+              triggerPackingVideoRejectedAlert(vCode, subId, note);
+            }
+          }}
+          onToggleSubOrderClaimHold={async (masterId, subId, holdForClaim) => {
+            await marketplaceService.toggleSubOrderClaimHold(
+              masterId,
+              subId,
+              holdForClaim
+            );
+          }}
+          onUpdateSubOrderStatus={async (masterId, subId, status) => {
+            await marketplaceService.updateSubOrderStatus(
+              masterId,
+              subId,
+              status
+            );
+            if (
+              status === 'Ready for Dispatch' ||
+              status === 'In Transit' ||
+              status === 'Delivered'
+            ) {
+              const matchedOrder = liveOrders.find(
+                (o) => o.id === masterId || o.orderId === masterId
+              );
+              const customerPhone =
+                matchedOrder?.customerPhone ||
+                matchedOrder?.phone ||
+                matchedOrder?.mobile ||
+                '';
+              if (customerPhone) {
+                triggerOrderStatusPushAlert(customerPhone, subId, status);
+              }
+            }
+          }}
+          onCleanExpiredVideos={() =>
+            marketplaceService.cleanExpiredPackingVideosNow()
           }
+          onSaveSettings={(s) => marketplaceService.saveStoreSettings(s)}
           onShowToast={showToast}
         />
         <Toast toast={toast} />
@@ -619,7 +1098,7 @@ export default function App() {
     );
   }
 
-  // ==================== PORTAL 2: VENDOR / NORMAL ADMIN (/vendor-admin) ====================
+  // ==================== PORTAL 2: VENDOR / NORMAL ADMIN (/vendor & /vendor-admin) ====================
   if (portalView === 'vendor-admin') {
     return (
       <>
@@ -631,11 +1110,90 @@ export default function App() {
           settings={liveSettings}
           onBackToStore={() => navigateToPortal('storefront')}
           onSaveProduct={(p: Product) => marketplaceService.saveProduct(p)}
-          onUpdateProduct={(id, patch) => marketplaceService.updateProduct(id, patch)}
-          onDeleteProduct={(id) => marketplaceService.deleteProduct(id)}
-          onUpdateVendorOrderStatus={(order, vendorId, status) =>
-            marketplaceService.updateVendorOrderItemsStatus(order, vendorId, status)
+          onUpdateProduct={(id, patch) =>
+            marketplaceService.updateProduct(id, patch)
           }
+          onDeleteProduct={(id) => marketplaceService.deleteProduct(id)}
+          onUpdateVendor={(id, patch) =>
+            marketplaceService.updateVendor(id, patch)
+          }
+          onUploadSubOrderVideo={async (
+            masterId,
+            subId,
+            url,
+            name,
+            publicId
+          ) => {
+            await marketplaceService.uploadSubOrderPackingVideo(
+              masterId,
+              subId,
+              url,
+              name,
+              publicId
+            );
+            const matchedOrder = liveOrders.find(
+              (o) => o.id === masterId || o.orderId === masterId
+            );
+            const matchedSub = matchedOrder?.subOrders?.find(
+              (s) => s.subOrderId === subId
+            );
+            const fallbackCode =
+              subId.match(/-(V\d+)$/i)?.[1]?.toUpperCase() || 'VENDOR';
+            triggerPackingVideoUploadedAlert(
+              matchedSub?.vendorCode || fallbackCode,
+              subId
+            );
+          }}
+          onUpdateSubOrderStatus={async (masterId, subId, status) => {
+            await marketplaceService.updateSubOrderStatus(
+              masterId,
+              subId,
+              status
+            );
+            if (
+              status === 'Ready for Dispatch' ||
+              status === 'In Transit' ||
+              status === 'Delivered'
+            ) {
+              const matchedOrder = liveOrders.find(
+                (o) => o.id === masterId || o.orderId === masterId
+              );
+              const customerPhone =
+                matchedOrder?.customerPhone ||
+                matchedOrder?.phone ||
+                matchedOrder?.mobile ||
+                '';
+              if (customerPhone) {
+                triggerOrderStatusPushAlert(customerPhone, subId, status);
+              }
+            }
+          }}
+          onUpdateVendorOrderStatus={(order, vendorId, status) =>
+            marketplaceService.updateVendorOrderItemsStatus(
+              order,
+              vendorId,
+              status
+            )
+          }
+          onShowToast={showToast}
+        />
+        <Toast toast={toast} />
+      </>
+    );
+  }
+
+  // ==================== PORTAL 3: DEDICATED CUSTOMER OTP LOGIN (/login) ====================
+  if (portalView === 'customer-login') {
+    return (
+      <>
+        <CustomerLoginScreen
+          settings={liveSettings}
+          reasonMessage={loginRedirect?.reason}
+          onLoginSuccess={handleCustomerLoginSuccess}
+          onBackToStore={() => {
+            setLoginRedirect(null);
+            navigateToPortal('storefront');
+          }}
           onShowToast={showToast}
         />
         <Toast toast={toast} />
@@ -650,9 +1208,6 @@ export default function App() {
 
   const showBottomNav =
     !route.adminOpen && !activeProduct && !route.profileSubScreen;
-
-  // Customer order history shows live status synced from Firebase /orders
-  const customerOrders = liveOrders.length > 0 ? liveOrders : store.orders;
 
   return (
     <div className="min-h-[100dvh] w-full bg-neutral-200/80 md:py-4 flex items-center justify-center">
@@ -682,7 +1237,7 @@ export default function App() {
               product={activeProduct}
               settings={liveSettings}
               isWishlisted={store.wishlist.includes(activeProduct.id)}
-              existingCartQty={getCartQty(activeProduct.id)}
+              getVariantCartQty={getVariantCartQty}
               onBack={goBack}
               onToggleWishlist={handleToggleWishlist}
               onAddToCartWithQty={handleAddToCartWithQty}
@@ -714,6 +1269,7 @@ export default function App() {
               notifications={store.notifications}
               vendorOptions={vendorOptions}
               selectedVendorId={selectedVendorId}
+              cartCount={totalCartBadgeCount}
               onSelectVendor={setSelectedVendorId}
               getCartQty={getCartQty}
               onOpenProduct={openProduct}
@@ -722,6 +1278,12 @@ export default function App() {
               onUpdateCartQty={handleUpdateCartQty}
               onOpenNotifications={() => openModal('notifications')}
               onOpenOffers={() => openModal('offers')}
+              onOpenCartDrawer={() => openModal('cart-drawer')}
+              onOpenPortal={(portal) => navigateToPortal(portal)}
+              showEnableAlertsBanner={pushPermission === 'default'}
+              onEnableOrderAlerts={handleEnableOrderAlerts}
+              customerSession={customerSession}
+              onOpenCustomerLogin={() => openCustomerLogin('home')}
             />
           ) : route.tab === 'categories' ? (
             <CategoriesScreen
@@ -742,6 +1304,7 @@ export default function App() {
             <CartScreen
               cart={store.cart}
               products={visibleStorefrontProducts}
+              vendors={liveVendors}
               profile={store.profile}
               settings={liveSettings}
               checkoutOpen={route.modal === 'checkout'}
@@ -750,8 +1313,8 @@ export default function App() {
               }
               onStartShopping={() => navigateTab('categories', 'all')}
               onOpenProduct={openProduct}
-              onUpdateQty={handleUpdateCartQty}
-              onRemoveItem={handleRemoveCartItem}
+              onUpdateCartItemQty={handleUpdateCartItemQty}
+              onRemoveCartItem={handleRemoveCartItem}
               onOpenCheckout={() => openModal('checkout')}
               onCloseCheckout={closeModal}
               onPlaceOrder={handlePlaceOrder}
@@ -761,6 +1324,13 @@ export default function App() {
                 navigateTab('home');
               }}
               onShowToast={showToast}
+              isLoggedIn={Boolean(customerSession)}
+              onRequireLogin={() =>
+                openCustomerLogin(
+                  'checkout',
+                  'Please sign in with your mobile number to complete checkout.'
+                )
+              }
             />
           ) : route.tab === 'wallet' ? (
             <WalletScreen
@@ -778,11 +1348,13 @@ export default function App() {
               wishlistCount={store.wishlist.length}
               onEditProfile={() => openModal('edit-profile')}
               onOpenWallet={() => navigateTab('wallet')}
-              onOpenSubScreen={openProfileSubScreen}
+              onOpenSubScreen={handleOpenProfileSubScreenGuarded}
               onOpenLogoutConfirm={() => openModal('logout-confirm')}
               onTriggerAdminPin={() => openModal('admin-pin')}
               onOpenPortal={(portal) => navigateToPortal(portal)}
               onShowToast={showToast}
+              customerSession={customerSession}
+              onOpenCustomerLogin={() => openCustomerLogin('profile')}
             />
           )}
         </div>
@@ -795,6 +1367,53 @@ export default function App() {
             onSelectTab={(tab) => navigateTab(tab)}
           />
         )}
+
+        {/* Slide-Over Cart & Billing Drawer (Accessible from Storefront Header) */}
+        {route.modal === 'cart-drawer' && (
+          <CartDrawerModal
+            cart={store.cart}
+            products={visibleStorefrontProducts}
+            vendors={liveVendors}
+            profile={store.profile}
+            settings={liveSettings}
+            onClose={closeModal}
+            onProceedToCheckout={() => {
+              closeModal();
+              navigateTab('cart');
+              setTimeout(() => {
+                openModal('checkout');
+              }, 20);
+            }}
+            onOpenProduct={openProduct}
+            onUpdateCartItemQty={handleUpdateCartItemQty}
+            onRemoveCartItem={handleRemoveCartItem}
+            onPlaceOrder={handlePlaceOrder}
+            onShowToast={showToast}
+            isLoggedIn={Boolean(customerSession)}
+            onRequireLogin={() => {
+              closeModal();
+              openCustomerLogin(
+                'cart-drawer',
+                'Please sign in with your mobile number to complete checkout.'
+              );
+            }}
+          />
+        )}
+
+        {/* Instant Printable Tax / Estimate Invoice Receipt Modal (when order placed from Drawer or non-Cart tab) */}
+        {route.modal === 'order-confirmed' &&
+          route.tab !== 'cart' &&
+          confirmedOrder && (
+            <InvoiceReceiptModal
+              order={confirmedOrder}
+              settings={liveSettings}
+              onClose={() => {
+                setConfirmedOrder(null);
+                closeModal();
+              }}
+              onShowToast={showToast}
+            />
+          )}
 
         {/* Route-Synced Modals (Android Back Button closes them cleanly) */}
         {route.modal === 'notifications' && (

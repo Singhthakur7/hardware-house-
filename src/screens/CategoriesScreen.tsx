@@ -215,10 +215,14 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
             {filteredProducts.length === 0 ? (
               <div className="py-16 text-center px-4">
                 <p className="text-sm font-semibold text-neutral-700">
-                  No products found here
+                  {products.length === 0
+                    ? 'No products available yet'
+                    : 'No products found here'}
                 </p>
                 <p className="mt-1 text-xs text-neutral-400">
-                  Try another sub-category or clear your search filter.
+                  {products.length === 0
+                    ? 'Products added by approved vendors will appear here automatically.'
+                    : 'Try another sub-category or clear your search filter.'}
                 </p>
               </div>
             ) : (

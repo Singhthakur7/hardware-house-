@@ -1,10 +1,21 @@
 {
-  "installCommand": "npm install --legacy-peer-deps",
-  "buildCommand": "npm run build",
-  "outputDirectory": "dist",
+  "crons": [
+    {
+      "path": "/api/cleanup-videos",
+      "schedule": "0 2 * * *"
+    }
+  ],
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/api/(.*)",
+      "destination": "/api/$1"
+    },
+    {
+      "source": "/OneSignalSDKWorker.js",
+      "destination": "/OneSignalSDKWorker.js"
+    },
+    {
+      "source": "/((?!api/|OneSignalSDKWorker\\.js|OneSignalSDKUpdaterWorker\\.js).*)",
       "destination": "/index.html"
     }
   ]
