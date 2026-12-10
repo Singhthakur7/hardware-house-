@@ -85,7 +85,9 @@ export interface ProductVariant {
   label: string;
   unit: string;
   brand: string;
-  price: number;
+  price: number; // Always equals sellingPrice (customer-facing price)
+  vendorPrice?: number; // Base price entered by vendor
+  sellingPrice?: number; // Customer selling price set by Super Admin
   mrp: number;
   stock: number;
   sku: string;
@@ -102,9 +104,12 @@ export interface Product {
   categoryId: string;
   category: string;
   subCategory: string;
-  price: number;
+  price: number; // Always equals sellingPrice (customer-facing price)
+  vendorPrice: number; // Base price entered by vendor (vendor_price)
+  sellingPrice: number; // Customer-facing price set by Super Admin (selling_price)
   mrp: number;
   stock: number;
+  sku?: string;
   unit: string;
   moq: number;
   inStock: boolean;
@@ -121,6 +126,9 @@ export interface Product {
   images?: string[];
   artworkKey: ArtworkKey;
   popular?: boolean;
+  productViews?: number;
+  addToCartCount?: number;
+  unitsSold?: number;
   createdAt?: string;
 }
 
@@ -141,6 +149,8 @@ export interface CartItem {
   sku?: string;
   hsnCode?: string;
   unitPrice?: number;
+  vendorPrice?: number;
+  sellingPrice?: number;
   mrp?: number;
   vendorId: string;
   vendorCode?: string;
@@ -210,6 +220,8 @@ export type PaymentMethodChoice =
   | 'Debit card'
   | 'Credit card';
 
+export type ItemAvailabilityStatus = 'available' | 'not_available';
+
 export interface OrderItemSnapshot {
   productId: string;
   productName: string;
@@ -229,9 +241,17 @@ export interface OrderItemSnapshot {
   quantity: number;
   unitPrice: number;
   price: number;
+  vendorPrice?: number;
+  vendor_price?: number;
+  sellingPrice?: number;
+  selling_price?: number;
+  vendorTotal?: number;
+  vendor_total?: number;
   total: number;
   subtotal: number;
   vendorItemStatus: VendorItemStatus;
+  availabilityStatus?: ItemAvailabilityStatus;
+  availability_status?: ItemAvailabilityStatus;
 }
 
 export type OrderItem = OrderItemSnapshot;
@@ -266,6 +286,7 @@ export interface InvoiceSnapshot {
   // Store / Platform Branding Snapshot
   platformName: string;
   platformLogoUrl?: string;
+  platformEmail?: string;
   platformLocation: string;
   platformAddress?: string;
   platformSupportPhone: string;
@@ -332,6 +353,7 @@ export interface VendorSubOrder {
   itemCount?: number;
   estimatedWeightKg: number;
   subtotal: number;
+  vendorSubtotal?: number;
   taxAmount: number;
   deliveryCharge: number;
   grandTotal: number;
@@ -352,15 +374,20 @@ export interface VendorSubOrder {
   logisticsPartner?: string;
   courierPartner?: string;
   courierName?: string;
+  courierLogoUrl?: string;
   awbCode?: string;
   awbNumber?: string;
   awbTrackingNumber?: string;
+  numBoxes?: number;
   dispatchedAt?: string;
   deliveredAt?: string;
   commissionRate?: number;
   adminCommissionAmount?: number;
   vendorNetPayout?: number;
   rtoReason?: string;
+  cancellationReason?: string;
+  stockConfirmed?: boolean;
+  stockConfirmedAt?: string;
   isRestocked?: boolean;
   createdAt: string;
 }
@@ -401,7 +428,9 @@ export interface Order {
   status: OrderStatus;
   orderStatus: OrderStatus;
   courierName?: string;
+  courierLogoUrl?: string;
   awbNumber?: string;
+  numBoxes?: number;
   commissionRate?: number;
   adminCommissionAmount?: number;
   vendorNetPayout?: number;
@@ -494,6 +523,15 @@ export interface GstSettings {
   defaultGstPercent: number;
 }
 
+export interface CourierPartner {
+  id: string;
+  name: string;
+  code: string;
+  logoUrl: string;
+  isActive?: boolean;
+  createdAt?: string;
+}
+
 export interface StoreSettings {
   storeName: string;
   location: string;
@@ -501,9 +539,11 @@ export interface StoreSettings {
   displayPhone: string;
   supportPhone: string;
   platformSupportPhone?: string;
+  platformEmail?: string;
   address: string;
   platformAddress?: string;
   defaultDispatchMode?: VendorDispatchMode;
+  courierPartners?: CourierPartner[];
   adminPin: string;
   adminPassword?: string;
   freeDeliveryThreshold: number;

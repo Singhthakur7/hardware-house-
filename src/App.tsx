@@ -24,6 +24,7 @@ import {
   triggerWhatsAppAutomationAlert,
 } from './services/storeService';
 import {
+  DEFAULT_COURIER_PARTNERS,
   getStorefrontVisibleProducts,
   marketplaceService,
   MarketplaceSnapshot,
@@ -146,6 +147,7 @@ export default function App() {
     products: store.products,
     orders: store.orders,
     payouts: [],
+    courierPartners: DEFAULT_COURIER_PARTNERS,
     settings: store.settings,
     themeSettings: store.themeSettings,
     isLiveFirebase: marketplaceService.isLiveFirebase(),
@@ -383,8 +385,14 @@ export default function App() {
     }
   }, []);
 
-  // Live merged settings & storefront-approved active products
-  const liveSettings = mvSnapshot.settings;
+  // Live merged settings (including dynamic courier partners) & storefront-approved active products
+  const liveSettings = useMemo<StoreSettings>(
+    () => ({
+      ...mvSnapshot.settings,
+      courierPartners: mvSnapshot.courierPartners,
+    }),
+    [mvSnapshot.settings, mvSnapshot.courierPartners]
+  );
   const liveVendors = mvSnapshot.vendors;
   const liveAllProducts = mvSnapshot.products;
   const liveOrders = mvSnapshot.orders;
@@ -455,6 +463,16 @@ export default function App() {
       const primaryVariant = product.variants?.[0];
       const variantId = primaryVariant?.id;
       const key = getCartItemKey(product.id, variantId);
+      const sellPrice =
+        primaryVariant?.sellingPrice ??
+        primaryVariant?.price ??
+        product.sellingPrice ??
+        product.price;
+      const vendPrice =
+        primaryVariant?.vendorPrice ??
+        product.vendorPrice ??
+        primaryVariant?.price ??
+        product.price;
 
       setStore((prev) => {
         const existing = prev.cart.find(
@@ -471,9 +489,11 @@ export default function App() {
                     variantLabel: primaryVariant?.label || product.unit,
                     unit: primaryVariant?.unit || product.unit,
                     brand: primaryVariant?.brand || 'Hardware House',
-                    sku: primaryVariant?.sku,
+                    sku: primaryVariant?.sku || product.sku,
                     hsnCode: product.hsnCode || '',
-                    unitPrice: primaryVariant?.price || product.price,
+                    unitPrice: sellPrice,
+                    vendorPrice: vendPrice,
+                    sellingPrice: sellPrice,
                     mrp: primaryVariant?.mrp || product.mrp,
                     vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
                     vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
@@ -490,9 +510,11 @@ export default function App() {
                 variantLabel: primaryVariant?.label || product.unit,
                 unit: primaryVariant?.unit || product.unit,
                 brand: primaryVariant?.brand || 'Hardware House',
-                sku: primaryVariant?.sku,
+                sku: primaryVariant?.sku || product.sku,
                 hsnCode: product.hsnCode || '',
-                unitPrice: primaryVariant?.price || product.price,
+                unitPrice: sellPrice,
+                vendorPrice: vendPrice,
+                sellingPrice: sellPrice,
                 mrp: primaryVariant?.mrp || product.mrp,
                 vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
                 vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
@@ -501,6 +523,7 @@ export default function App() {
             ];
         return { ...prev, cart: nextCart };
       });
+      void marketplaceService.incrementAddToCartCount(product.id);
       showToast(
         `Added ${product.moq} ${product.moq === 1 ? 'unit' : 'units'} of ${product.name}`,
         'success'
@@ -513,6 +536,16 @@ export default function App() {
     (product: Product, qty: number, variant: ProductVariant) => {
       const safeQty = Math.max(product.moq, qty);
       const key = getCartItemKey(product.id, variant.id);
+      const sellPrice =
+        variant.sellingPrice ??
+        variant.price ??
+        product.sellingPrice ??
+        product.price;
+      const vendPrice =
+        variant.vendorPrice ??
+        product.vendorPrice ??
+        variant.price ??
+        product.price;
 
       setStore((prev) => {
         const exists = prev.cart.some(
@@ -529,9 +562,11 @@ export default function App() {
                     variantLabel: variant.label,
                     unit: variant.unit,
                     brand: variant.brand,
-                    sku: variant.sku,
+                    sku: variant.sku || product.sku,
                     hsnCode: product.hsnCode || '',
-                    unitPrice: variant.price,
+                    unitPrice: sellPrice,
+                    vendorPrice: vendPrice,
+                    sellingPrice: sellPrice,
                     mrp: variant.mrp,
                     vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
                     vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
@@ -548,9 +583,11 @@ export default function App() {
                 variantLabel: variant.label,
                 unit: variant.unit,
                 brand: variant.brand,
-                sku: variant.sku,
+                sku: variant.sku || product.sku,
                 hsnCode: product.hsnCode || '',
-                unitPrice: variant.price,
+                unitPrice: sellPrice,
+                vendorPrice: vendPrice,
+                sellingPrice: sellPrice,
                 mrp: variant.mrp,
                 vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
                 vendorName: product.vendorName || IN_HOUSE_VENDOR_NAME,
@@ -559,6 +596,7 @@ export default function App() {
             ];
         return { ...prev, cart: nextCart };
       });
+      void marketplaceService.incrementAddToCartCount(product.id);
       showToast(
         `Added ${safeQty} × ${variant.label} (${product.name})`,
         'success'
@@ -699,18 +737,26 @@ export default function App() {
           const matchedVariant =
             p.variants?.find((v) => v.id === entry.variantId) ||
             p.variants?.[0];
-          const unitPrice =
-            typeof entry.unitPrice === 'number'
-              ? entry.unitPrice
+          const sellingPrice =
+            typeof entry.sellingPrice === 'number' && entry.sellingPrice > 0
+              ? entry.sellingPrice
               : matchedVariant
-              ? matchedVariant.price
-              : p.price;
+              ? matchedVariant.sellingPrice ?? matchedVariant.price
+              : p.sellingPrice ?? p.price;
+          const vendorPrice =
+            typeof entry.vendorPrice === 'number' && entry.vendorPrice > 0
+              ? entry.vendorPrice
+              : matchedVariant
+              ? matchedVariant.vendorPrice ?? matchedVariant.price
+              : p.vendorPrice ?? p.price;
+          const unitPrice = sellingPrice;
           const variantLabel =
             entry.variantLabel ||
             matchedVariant?.label ||
             entry.unit ||
             p.unit;
           const lineTotal = unitPrice * entry.quantity;
+          const vendorLineTotal = vendorPrice * entry.quantity;
           const vId = p.vendorId || entry.vendorId || IN_HOUSE_VENDOR_ID;
           const vObj = liveVendors.find(
             (v) => v.id === vId || v.vendorId === vId
@@ -727,7 +773,7 @@ export default function App() {
             variantLabel,
             unit: entry.unit || matchedVariant?.unit || p.unit,
             brand: entry.brand || matchedVariant?.brand,
-            sku: entry.sku || matchedVariant?.sku,
+            sku: entry.sku || matchedVariant?.sku || p.sku,
             hsnCode: (p.hsnCode || entry.hsnCode || '').trim(),
             hsn_code: (p.hsnCode || entry.hsnCode || '').trim(),
             vendorId: vId,
@@ -735,8 +781,14 @@ export default function App() {
             vendorName: p.vendorName || entry.vendorName || IN_HOUSE_VENDOR_NAME,
             qty: entry.quantity,
             quantity: entry.quantity,
+            vendorPrice,
+            vendor_price: vendorPrice,
+            sellingPrice,
+            selling_price: sellingPrice,
             unitPrice,
             price: unitPrice,
+            vendorTotal: vendorLineTotal,
+            vendor_total: vendorLineTotal,
             total: lineTotal,
             subtotal: lineTotal,
             vendorItemStatus: 'pending' as VendorItemStatus,
@@ -1060,6 +1112,13 @@ export default function App() {
     });
   }, [liveOrders, customerSession?.phone]);
 
+  // Track lightweight product_views whenever a customer opens a product detail page
+  useEffect(() => {
+    if (portalView === 'storefront' && route.productId) {
+      void marketplaceService.incrementProductView(route.productId);
+    }
+  }, [portalView, route.productId]);
+
   // ==================== PORTAL 1: SUPER ADMIN (/admin & /super-admin) ====================
   if (portalView === 'super-admin') {
     return (
@@ -1069,6 +1128,7 @@ export default function App() {
           products={liveAllProducts}
           orders={liveOrders}
           payouts={mvSnapshot.payouts}
+          courierPartners={mvSnapshot.courierPartners}
           categories={store.categories}
           settings={liveSettings}
           isLiveFirebase={mvSnapshot.isLiveFirebase}
@@ -1166,6 +1226,15 @@ export default function App() {
           onUpdateOrderCourier={(params) =>
             marketplaceService.updateOrderCourierDetails(params)
           }
+          onUpdateStockInline={(params) =>
+            marketplaceService.updateProductStockInline(params)
+          }
+          onSaveCourierPartner={(partner) =>
+            marketplaceService.saveCourierPartner(partner)
+          }
+          onDeleteCourierPartner={(partnerId) =>
+            marketplaceService.deleteCourierPartner(partnerId)
+          }
           onSaveSettings={(s) => marketplaceService.saveStoreSettings(s)}
           onShowToast={showToast}
         />
@@ -1221,6 +1290,12 @@ export default function App() {
               subId
             );
           }}
+          onConfirmSubOrderStock={(params) =>
+            marketplaceService.confirmSubOrderStockAvailability(params)
+          }
+          onUpdateSubOrderBoxes={(params) =>
+            marketplaceService.updateSubOrderBoxCount(params)
+          }
           onUpdateSubOrderStatus={async (masterId, subId, status, rtoReason) => {
             await marketplaceService.updateSubOrderStatus(
               masterId,
@@ -1255,6 +1330,9 @@ export default function App() {
               vendorId,
               status
             )
+          }
+          onUpdateStockInline={(params) =>
+            marketplaceService.updateProductStockInline(params)
           }
           onShowToast={showToast}
         />

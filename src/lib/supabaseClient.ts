@@ -45,7 +45,7 @@ export const PRODUCT_IMAGES_BUCKET = 'product-images';
  */
 export async function uploadImageToSupabaseStorage(
   file: File,
-  folder: 'products' | 'branding' = 'products'
+  folder: 'products' | 'branding' | 'couriers' = 'products'
 ): Promise<string> {
   const safeExt =
     file.name.split('.').pop()?.toLowerCase().replace(/[^a-z0-9]/g, '') ||

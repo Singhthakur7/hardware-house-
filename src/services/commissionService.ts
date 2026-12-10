@@ -87,11 +87,68 @@ export function resolveEffectiveCommissionRate(params: {
   };
 }
 
+export function isOrderItemAvailable(item: {
+  availabilityStatus?: string;
+  availability_status?: string;
+}): boolean {
+  const raw = String(
+    item.availabilityStatus ?? item.availability_status ?? 'available'
+  )
+    .trim()
+    .toLowerCase();
+  return raw !== 'not_available' && raw !== 'unavailable';
+}
+
+export function getSubOrderVendorBaseTotal(
+  subOrder: Pick<
+    VendorSubOrder,
+    'items' | 'vendorSubtotal' | 'subtotal' | 'grandTotal'
+  > & { status?: SubOrderStatus | string }
+): number {
+  if (subOrder.status === 'Cancelled') {
+    return 0;
+  }
+  if (Array.isArray(subOrder.items) && subOrder.items.length > 0) {
+    const hasAnyExplicitUnavailable = subOrder.items.some(
+      (item) => !isOrderItemAvailable(item)
+    );
+    const availableItems = subOrder.items.filter((item) =>
+      isOrderItemAvailable(item)
+    );
+    if (availableItems.length === 0) {
+      return 0;
+    }
+    const sum = availableItems.reduce((acc, item) => {
+      const qty = Math.max(1, Number(item.qty ?? item.quantity ?? 1));
+      const vPrice = Number(
+        item.vendorPrice ??
+          item.vendor_price ??
+          item.unitPrice ??
+          item.price ??
+          0
+      );
+      return acc + vPrice * qty;
+    }, 0);
+    if (hasAnyExplicitUnavailable || sum > 0) {
+      return roundCurrency(sum);
+    }
+  }
+  if (
+    typeof subOrder.vendorSubtotal === 'number' &&
+    subOrder.vendorSubtotal >= 0
+  ) {
+    return roundCurrency(subOrder.vendorSubtotal);
+  }
+  return roundCurrency(subOrder.subtotal || subOrder.grandTotal || 0);
+}
+
 export interface ComputedCommissionBreakdown {
   commissionRate: number;
   adminCommissionAmount: number;
   vendorNetPayout: number;
   grossAmount: number;
+  vendorBaseAmount: number;
+  adminMarkupMargin: number;
   isZeroed: boolean;
 }
 
@@ -100,6 +157,7 @@ export function computeSubOrderCommission(params: {
     VendorSubOrder,
     | 'grandTotal'
     | 'subtotal'
+    | 'vendorSubtotal'
     | 'status'
     | 'items'
     | 'commissionRate'
@@ -112,7 +170,14 @@ export function computeSubOrderCommission(params: {
   settings?: StoreSettings;
 }): ComputedCommissionBreakdown {
   const { subOrder, parentOrderStatus, vendor, productsMap, settings } = params;
-  const grossAmount = roundCurrency(subOrder.grandTotal || subOrder.subtotal || 0);
+  const vendorBaseAmount = getSubOrderVendorBaseTotal(subOrder);
+  const customerItemSubtotal = roundCurrency(
+    subOrder.subtotal || vendorBaseAmount
+  );
+  const adminMarkupMargin = roundCurrency(
+    Math.max(0, customerItemSubtotal - vendorBaseAmount)
+  );
+  const grossAmount = vendorBaseAmount;
 
   // Determine first item's category for category-level fallback
   const firstProductId = subOrder.items?.[0]?.productId;
@@ -142,30 +207,15 @@ export function computeSubOrderCommission(params: {
       adminCommissionAmount: 0,
       vendorNetPayout: 0,
       grossAmount,
+      vendorBaseAmount,
+      adminMarkupMargin: 0,
       isZeroed: true,
     };
   }
 
-  const hasStoredSnapshot =
-    typeof subOrder.adminCommissionAmount === 'number' &&
-    typeof subOrder.vendorNetPayout === 'number' &&
-    (subOrder.adminCommissionAmount > 0 ||
-      subOrder.vendorNetPayout > 0 ||
-      grossAmount === 0);
-
-  if (hasStoredSnapshot) {
-    return {
-      commissionRate: rate,
-      adminCommissionAmount: roundCurrency(subOrder.adminCommissionAmount || 0),
-      vendorNetPayout: roundCurrency(subOrder.vendorNetPayout || 0),
-      grossAmount,
-      isZeroed: false,
-    };
-  }
-
-  const adminCommissionAmount = roundCurrency((grossAmount * rate) / 100);
+  const adminCommissionAmount = roundCurrency((vendorBaseAmount * rate) / 100);
   const vendorNetPayout = roundCurrency(
-    Math.max(0, grossAmount - adminCommissionAmount)
+    Math.max(0, vendorBaseAmount - adminCommissionAmount)
   );
 
   return {
@@ -173,6 +223,8 @@ export function computeSubOrderCommission(params: {
     adminCommissionAmount,
     vendorNetPayout,
     grossAmount,
+    vendorBaseAmount,
+    adminMarkupMargin,
     isZeroed: false,
   };
 }

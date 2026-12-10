@@ -13,6 +13,7 @@ import {
 } from '../config';
 import {
   ArtworkKey,
+  CourierPartner,
   InvoiceSnapshot,
   Order,
   OrderItem,
@@ -41,17 +42,63 @@ import {
   formatVendorInvoiceNumber,
 } from './invoiceService';
 import {
+  isOrderItemAvailable,
   isZeroCommissionStatus,
   resolveEffectiveCommissionRate,
   roundCurrency,
 } from './commissionService';
 import { normalizeDispatchMode } from './dispatchPrivacyService';
 
+export const DEFAULT_COURIER_PARTNERS: CourierPartner[] = [
+  { id: 'cp-delhivery', name: 'Delhivery', code: 'DELHIVERY', logoUrl: '', isActive: true },
+  { id: 'cp-shiprocket', name: 'Shiprocket', code: 'SHIPROCKET', logoUrl: '', isActive: true },
+  { id: 'cp-bluedart', name: 'Blue Dart', code: 'BLUEDART', logoUrl: '', isActive: true },
+  { id: 'cp-dtdc', name: 'DTDC', code: 'DTDC', logoUrl: '', isActive: true },
+  { id: 'cp-xpressbees', name: 'Xpressbees', code: 'XPRESSBEES', logoUrl: '', isActive: true },
+];
+
+const LOCAL_COURIER_PARTNERS_KEY = 'hh_courier_partners_cache_v1';
+
+function readLocalCourierPartners(): CourierPartner[] {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_COURIER_PARTNERS_KEY);
+    if (!raw) return DEFAULT_COURIER_PARTNERS;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0
+      ? (parsed as CourierPartner[])
+      : DEFAULT_COURIER_PARTNERS;
+  } catch {
+    return DEFAULT_COURIER_PARTNERS;
+  }
+}
+
+function writeLocalCourierPartners(list: CourierPartner[]): void {
+  try {
+    window.localStorage.setItem(LOCAL_COURIER_PARTNERS_KEY, JSON.stringify(list));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function mapCourierPartnerRow(row: Record<string, unknown>): CourierPartner {
+  const name = String(row.name || 'Courier Partner').trim();
+  const code = String(row.code || name.toUpperCase().replace(/[^A-Z0-9]/g, '')).trim();
+  return {
+    id: String(row.id || `cp-${code.toLowerCase()}`),
+    name,
+    code,
+    logoUrl: String(row.logo_url || row.logoUrl || '').trim(),
+    isActive: row.is_active !== false,
+    createdAt: (row.created_at as string) || undefined,
+  };
+}
+
 export interface MarketplaceSnapshot {
   vendors: Vendor[];
   products: Product[];
   orders: Order[];
   payouts: VendorPayout[];
+  courierPartners: CourierPartner[];
   settings: StoreSettings;
   themeSettings: ThemeSettings;
   isLiveFirebase: boolean;
@@ -228,6 +275,9 @@ interface StoredVariantRecord extends ProductVariant {
   specifications?: ProductSpecification[];
   galleryImages?: string[];
   hsnCode?: string;
+  productViews?: number;
+  addToCartCount?: number;
+  unitsSold?: number;
 }
 
 export function normalizeProduct(
@@ -237,7 +287,14 @@ export function normalizeProduct(
     vendor_id?: string;
     vendor_code?: string;
     vendor_name?: string;
+    vendor_price?: number | string | null;
+    selling_price?: number | string | null;
     hsn_code?: string | null;
+    sku?: string | null;
+    stock?: number | string | null;
+    product_views?: number | string | null;
+    add_to_cart_count?: number | string | null;
+    units_sold?: number | string | null;
     image_url?: string;
     images?: unknown;
     is_active?: boolean;
@@ -257,11 +314,36 @@ export function normalizeProduct(
     : [];
 
   const firstVar = rawVariants[0];
-  const basePrice =
-    Number(raw.price) || Number(firstVar?.price) || 0;
+
+  const parsedVendorPrice = Number(
+    raw.vendorPrice ??
+      raw.vendor_price ??
+      firstVar?.vendorPrice ??
+      firstVar?.price ??
+      raw.price ??
+      0
+  );
+  const parsedSellingPrice = Number(
+    raw.sellingPrice ??
+      raw.selling_price ??
+      firstVar?.sellingPrice ??
+      raw.price ??
+      firstVar?.price ??
+      parsedVendorPrice
+  );
+
+  const baseVendorPrice =
+    parsedVendorPrice > 0
+      ? parsedVendorPrice
+      : parsedSellingPrice > 0
+      ? parsedSellingPrice
+      : 0;
+  const baseSellingPrice =
+    parsedSellingPrice > 0 ? parsedSellingPrice : baseVendorPrice;
+  const basePrice = baseSellingPrice;
   const baseMrp = Math.max(
-    basePrice,
-    Number(raw.mrp) || Number(firstVar?.mrp) || basePrice
+    baseSellingPrice,
+    Number(raw.mrp) || Number(firstVar?.mrp) || baseSellingPrice
   );
   const baseUnit = raw.unit || firstVar?.unit || firstVar?.label || '1 Box';
   const moq = Math.max(
@@ -277,21 +359,39 @@ export function normalizeProduct(
       ? firstVar.specifications
       : [];
 
+  const rawTopStock =
+    raw.stock !== undefined && raw.stock !== null && String(raw.stock).trim() !== ''
+      ? Number(raw.stock)
+      : undefined;
+
   const variants: ProductVariant[] =
     rawVariants.length > 0
       ? rawVariants.map((v, idx) => {
-          const vPrice = Number(v.price) || basePrice;
-          const vMrp = Math.max(vPrice, Number(v.mrp) || baseMrp);
+          const vVendorPrice =
+            Number(v.vendorPrice ?? v.price ?? baseVendorPrice) ||
+            baseVendorPrice;
+          const vSellingPrice =
+            Number(v.sellingPrice ?? v.price ?? baseSellingPrice) ||
+            vVendorPrice;
+          const vMrp = Math.max(vSellingPrice, Number(v.mrp) || baseMrp);
           return {
             id: v.id || `${id || 'prod'}-v${idx + 1}`,
             label: v.label || v.unit || baseUnit,
             unit: v.unit || v.label || baseUnit,
             brand: v.brand || vendorName,
-            price: vPrice,
+            price: vSellingPrice,
+            vendorPrice: vVendorPrice,
+            sellingPrice: vSellingPrice,
             mrp: vMrp,
-            stock: typeof v.stock === 'number' ? v.stock : 50,
+            stock:
+              typeof v.stock === 'number' && !Number.isNaN(v.stock)
+                ? v.stock
+                : rawTopStock !== undefined && !Number.isNaN(rawTopStock)
+                ? rawTopStock
+                : 50,
             sku:
               v.sku ||
+              (idx === 0 && raw.sku ? String(raw.sku) : '') ||
               `HH-${(id || 'ITEM').slice(0, 6).toUpperCase()}-${idx + 1}`,
           };
         })
@@ -301,23 +401,27 @@ export function normalizeProduct(
             label: baseUnit,
             unit: baseUnit,
             brand: vendorName,
-            price: basePrice,
+            price: baseSellingPrice,
+            vendorPrice: baseVendorPrice,
+            sellingPrice: baseSellingPrice,
             mrp: baseMrp,
             stock:
-              typeof raw.stock === 'number'
-                ? raw.stock
+              rawTopStock !== undefined && !Number.isNaN(rawTopStock)
+                ? rawTopStock
                 : raw.inStock === false
                 ? 0
                 : 50,
-            sku: `HH-${(id || 'ITEM').slice(0, 6).toUpperCase()}-1`,
+            sku:
+              (raw.sku ? String(raw.sku) : '') ||
+              `HH-${(id || 'ITEM').slice(0, 6).toUpperCase()}-1`,
           },
         ];
 
   const primaryVariant = variants[0];
   const computedStock =
-    typeof raw.stock === 'number'
-      ? raw.stock
-      : variants.reduce((sum, v) => sum + v.stock, 0);
+    rawTopStock !== undefined && !Number.isNaN(rawTopStock)
+      ? Math.max(0, rawTopStock)
+      : variants.reduce((sum, v) => sum + Math.max(0, v.stock), 0);
 
   const isActive =
     raw.isActive !== undefined
@@ -359,6 +463,34 @@ export function normalizeProduct(
   const cleanHsnCode = String(
     raw.hsnCode ?? raw.hsn_code ?? firstVar?.hsnCode ?? ''
   ).trim();
+  const cleanSku = String(
+    raw.sku || primaryVariant.sku || ''
+  ).trim();
+
+  const productViews = Math.max(
+    0,
+    Number(
+      raw.productViews ?? raw.product_views ?? firstVar?.productViews ?? 0
+    ) || 0
+  );
+  const addToCartCount = Math.max(
+    0,
+    Number(
+      raw.addToCartCount ??
+        raw.add_to_cart_count ??
+        firstVar?.addToCartCount ??
+        0
+    ) || 0
+  );
+  const unitsSold = Math.max(
+    0,
+    Number(raw.unitsSold ?? raw.units_sold ?? firstVar?.unitsSold ?? 0) || 0
+  );
+
+  const finalVendorPrice =
+    primaryVariant.vendorPrice ?? baseVendorPrice ?? basePrice;
+  const finalSellingPrice =
+    primaryVariant.sellingPrice ?? baseSellingPrice ?? basePrice;
 
   return {
     id,
@@ -371,9 +503,12 @@ export function normalizeProduct(
     categoryId,
     category: raw.category || categoryId,
     subCategory,
-    price: basePrice || primaryVariant.price,
+    price: finalSellingPrice,
+    vendorPrice: finalVendorPrice,
+    sellingPrice: finalSellingPrice,
     mrp: baseMrp || primaryVariant.mrp,
     stock: computedStock,
+    sku: cleanSku,
     unit: baseUnit || primaryVariant.unit,
     moq,
     inStock,
@@ -395,6 +530,9 @@ export function normalizeProduct(
       raw.artworkKey || firstVar?.artworkKey
     ),
     popular: raw.popular ?? true,
+    productViews,
+    addToCartCount,
+    unitsSold,
     createdAt: raw.createdAt || raw.created_at || new Date().toISOString(),
   };
 }
@@ -483,6 +621,13 @@ export function buildSubOrdersForMasterOrder(
     );
 
     const subtotal = groupItems.reduce((s, i) => s + i.total, 0);
+    const vendorSubtotal = groupItems.reduce((s, i) => {
+      const qty = Math.max(1, Number(i.qty || i.quantity || 1));
+      const vPrice = Number(
+        i.vendorPrice ?? i.vendor_price ?? i.unitPrice ?? i.price ?? 0
+      );
+      return s + vPrice * qty;
+    }, 0);
     const taxAmount = gstEnabled
       ? Math.round((subtotal * gstPercent) / 100)
       : 0;
@@ -501,6 +646,7 @@ export function buildSubOrdersForMasterOrder(
     );
 
     // Priority Commission Calculation: Vendor-specific % > Category % > Global %
+    // Calculated on vendorSubtotal (vendor_price * qty) so vendors never see Admin selling_price
     const firstProd = groupItems[0]?.productId
       ? productsMap.get(groupItems[0].productId)
       : undefined;
@@ -510,11 +656,12 @@ export function buildSubOrdersForMasterOrder(
       settings,
     });
     const commissionRate = resolvedComm.rate;
+    const vendorBaseForComm = vendorSubtotal > 0 ? vendorSubtotal : grandTotal;
     const adminCommissionAmount = roundCurrency(
-      (grandTotal * commissionRate) / 100
+      (vendorBaseForComm * commissionRate) / 100
     );
     const vendorNetPayout = roundCurrency(
-      Math.max(0, grandTotal - adminCommissionAmount)
+      Math.max(0, vendorBaseForComm - adminCommissionAmount)
     );
 
     const mappedItems = groupItems.map((it) => ({ ...it, vendorCode }));
@@ -568,6 +715,7 @@ export function buildSubOrdersForMasterOrder(
       customerAddress: customerDetails?.address,
       items: mappedItems,
       subtotal,
+      vendorSubtotal,
       taxAmount,
       deliveryCharge,
       grandTotal,
@@ -604,16 +752,33 @@ export function normalizeOrder(
   const items: OrderItem[] = Array.isArray(raw.items)
     ? raw.items.map((item, idx) => {
         const qty = Number(item.qty ?? item.quantity ?? 1);
-        const unitPrice = Number(item.unitPrice ?? item.price ?? 0);
+        const sellingPrice = Number(
+          item.sellingPrice ??
+            item.selling_price ??
+            item.unitPrice ??
+            item.price ??
+            0
+        );
+        const vendorPrice = Number(
+          item.vendorPrice ?? item.vendor_price ?? sellingPrice
+        );
+        const unitPrice = sellingPrice;
         const title =
           item.productName || item.title || item.name || 'Hardware Item';
         const lineTotal = Number(
-          item.total ?? item.subtotal ?? unitPrice * qty
+          item.total ?? item.subtotal ?? sellingPrice * qty
+        );
+        const vendorLineTotal = Number(
+          item.vendorTotal ?? item.vendor_total ?? vendorPrice * qty
         );
         const variantLabel = item.variantLabel || item.unit || 'Standard Pack';
         const vId = item.vendorId || IN_HOUSE_VENDOR_ID;
         const vCode =
           item.vendorCode || `V${String(idx + 1).padStart(3, '0')}`;
+        const hsn = String(item.hsnCode ?? item.hsn_code ?? '').trim();
+        const availStatus = isOrderItemAvailable(item)
+          ? 'available'
+          : 'not_available';
         return {
           productId: item.productId,
           productName: title,
@@ -624,6 +789,8 @@ export function normalizeOrder(
           unit: item.unit || variantLabel,
           brand: item.brand,
           sku: item.sku,
+          hsnCode: hsn,
+          hsn_code: hsn,
           vendorId: vId,
           vendorCode: vCode,
           vendorName: item.vendorName || IN_HOUSE_VENDOR_NAME,
@@ -631,9 +798,17 @@ export function normalizeOrder(
           quantity: qty,
           unitPrice,
           price: unitPrice,
+          vendorPrice,
+          vendor_price: vendorPrice,
+          sellingPrice,
+          selling_price: sellingPrice,
+          vendorTotal: vendorLineTotal,
+          vendor_total: vendorLineTotal,
           total: lineTotal,
           subtotal: lineTotal,
           vendorItemStatus: item.vendorItemStatus || 'pending',
+          availabilityStatus: availStatus,
+          availability_status: availStatus,
         };
       })
     : [];
@@ -843,6 +1018,8 @@ function mapAppSettingsRowToStoreSettings(
     String(row.platform_support_phone || '').trim() ||
     contactPhone ||
     '+91 7830831124';
+  const platformEmail =
+    String(row.platform_email || '').trim() || 'support@hardwarehouse.in';
   const platformAddress =
     String(row.platform_address || '').trim() ||
     'Railway Road, Dadri, Greater Noida, UP - 203207';
@@ -860,6 +1037,7 @@ function mapAppSettingsRowToStoreSettings(
     displayPhone: platformSupportPhone,
     supportPhone: platformSupportPhone,
     platformSupportPhone,
+    platformEmail,
     defaultDispatchMode,
     minOrderValue: minVendorOrder,
     advanceDeliveryMultiplier: advanceMultiplier,
@@ -911,6 +1089,8 @@ function mapStoreSettingsToAppSettingsRow(settings: StoreSettings) {
     settings.platformAddress ||
     settings.address ||
     'Railway Road, Dadri, Greater Noida, UP - 203207';
+  const platformEmail =
+    (settings.platformEmail || '').trim() || 'support@hardwarehouse.in';
   const defaultDispatchMode: VendorDispatchMode =
     normalizeDispatchMode(settings.defaultDispatchMode) || 'hub_pickup';
 
@@ -920,6 +1100,7 @@ function mapStoreSettingsToAppSettingsRow(settings: StoreSettings) {
     logo_url: theme.logoUrl || '',
     contact_phone: supportPhone,
     platform_support_phone: supportPhone,
+    platform_email: platformEmail,
     platform_address: platformAddress,
     default_dispatch_mode: defaultDispatchMode,
     primary_color: theme.primaryColor || '#F97316',
@@ -960,14 +1141,44 @@ function mapSubOrderRowToVendorSubOrder(
 ): VendorSubOrder {
   const vendorId = String(row.vendor_id || '');
   const vendorObj = vendorsMap.get(vendorId);
-  const items = Array.isArray(row.items)
+  const rawItems = Array.isArray(row.items)
     ? (row.items as OrderItem[])
     : [];
+  const items: OrderItem[] = rawItems.map((it) => {
+    const availStatus = isOrderItemAvailable(it)
+      ? 'available'
+      : 'not_available';
+    return {
+      ...it,
+      availabilityStatus: availStatus,
+      availability_status: availStatus,
+    };
+  });
   const subtotal = Number(row.subtotal || 0);
-  const deliveryCharge = Number(row.delivery_charge || 150);
+  const subStatus = ((row.status as SubOrderStatus) || 'New Order') as SubOrderStatus;
+  const availableItems = items.filter((it) => isOrderItemAvailable(it));
+  const computedAvailableVendorSubtotal =
+    subStatus === 'Cancelled' || availableItems.length === 0
+      ? 0
+      : availableItems.reduce((s, it) => {
+          const qty = Math.max(1, Number(it.qty ?? it.quantity ?? 1));
+          const vPrice = Number(
+            it.vendorPrice ?? it.vendor_price ?? it.unitPrice ?? it.price ?? 0
+          );
+          return s + vPrice * qty;
+        }, 0);
+  const vendorSubtotal =
+    row.vendor_subtotal !== undefined &&
+    row.vendor_subtotal !== null &&
+    !Number.isNaN(Number(row.vendor_subtotal))
+      ? Number(row.vendor_subtotal)
+      : computedAvailableVendorSubtotal;
+  const deliveryCharge = Number(row.delivery_charge ?? 150);
   const taxAmount = Number(row.tax_amount || 0);
   const grandTotal = Number(
-    row.grand_total || subtotal + deliveryCharge + taxAmount
+    row.grand_total !== undefined && row.grand_total !== null
+      ? row.grand_total
+      : subtotal + deliveryCharge + taxAmount
   );
   const advanceAllocated = Number(
     row.advance_share ?? 2 * deliveryCharge
@@ -978,13 +1189,21 @@ function mapSubOrderRowToVendorSubOrder(
   const subOrderId = String(row.sub_order_id || '');
   const splitMatch = subOrderId.match(/-(HH\d+)-/i);
   const splitSequence = splitMatch ? splitMatch[1].toUpperCase() : 'HH0001';
-  const totalQty = items.reduce((s, i) => s + Number(i.qty || i.quantity || 1), 0);
+  const totalQty = availableItems.reduce(
+    (s, i) => s + Number(i.qty || i.quantity || 1),
+    0
+  );
   const snapshot =
     row.invoice_snapshot &&
     typeof row.invoice_snapshot === 'object' &&
     (row.invoice_snapshot as InvoiceSnapshot).invoiceNumber
       ? (row.invoice_snapshot as InvoiceSnapshot)
       : undefined;
+
+  const stockConfirmed = Boolean(
+    row.stock_confirmed ??
+      (Boolean(row.shipping_label_unlocked) || subStatus !== 'New Order')
+  );
 
   return {
     id: String(row.id || ''),
@@ -1019,13 +1238,17 @@ function mapSubOrderRowToVendorSubOrder(
     customerAddress: snapshot?.customerDetails?.address,
     items,
     subtotal,
+    vendorSubtotal,
     taxAmount,
     deliveryCharge,
     grandTotal,
     advanceAllocated,
     codBalanceToCollect,
-    estimatedWeightKg: Math.max(1.5, Number((totalQty * 0.45).toFixed(1))),
-    status: (row.status as SubOrderStatus) || 'New Order',
+    estimatedWeightKg: Math.max(
+      0.5,
+      Number((Math.max(1, totalQty) * 0.45).toFixed(1))
+    ),
+    status: subStatus,
     packingVideoUrl: (row.packing_video_url as string) || undefined,
     packingVideoPublicId: (row.packing_video_public_id as string) || undefined,
     packingVideoName: row.packing_video_url ? 'Packing Video (MP4)' : undefined,
@@ -1038,6 +1261,7 @@ function mapSubOrderRowToVendorSubOrder(
     shippingLabelUnlocked: Boolean(row.shipping_label_unlocked ?? false),
     logisticsPartner: (row.courier_name as string) || 'Delhivery B2B Surface',
     courierName: (row.courier_name as string) || '',
+    courierLogoUrl: (row.courier_logo_url as string) || '',
     awbCode:
       (row.awb_number as string) ||
       (row.tracking_number as string) ||
@@ -1046,6 +1270,7 @@ function mapSubOrderRowToVendorSubOrder(
       (row.awb_number as string) ||
       (row.tracking_number as string) ||
       '',
+    numBoxes: Math.max(1, Number(row.num_boxes ?? 1) || 1),
     deliveredAt: (row.delivered_at as string) || undefined,
     commissionRate:
       row.commission_rate !== undefined && row.commission_rate !== null
@@ -1061,6 +1286,9 @@ function mapSubOrderRowToVendorSubOrder(
         ? Number(row.vendor_net_payout)
         : undefined,
     rtoReason: (row.rto_reason as string) || '',
+    cancellationReason: (row.cancellation_reason as string) || undefined,
+    stockConfirmed,
+    stockConfirmedAt: (row.stock_confirmed_at as string) || undefined,
     isRestocked: Boolean(row.is_restocked ?? false),
     createdAt: (row.created_at as string) || new Date().toISOString(),
   };
@@ -1171,11 +1399,19 @@ function mapMasterAndSubOrdersToOrder(
         subOrders[0]?.courierName ||
         subOrders[0]?.logisticsPartner ||
         '',
+      courierLogoUrl:
+        (masterRow.courier_logo_url as string) ||
+        subOrders[0]?.courierLogoUrl ||
+        '',
       awbNumber:
         (masterRow.awb_number as string) ||
         subOrders[0]?.awbNumber ||
         subOrders[0]?.awbCode ||
         '',
+      numBoxes: Math.max(
+        1,
+        Number(masterRow.num_boxes ?? subOrders[0]?.numBoxes ?? 1) || 1
+      ),
       commissionRate:
         masterRow.commission_rate !== undefined &&
         masterRow.commission_rate !== null
@@ -1241,6 +1477,7 @@ export const marketplaceService = {
           masterOrdersRes,
           subOrdersRes,
           payoutsRes,
+          couriersRes,
         ] = await Promise.all([
           supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
           supabase
@@ -1263,6 +1500,10 @@ export const marketplaceService = {
             .from('vendor_payouts')
             .select('*')
             .order('payout_date', { ascending: false }),
+          supabase
+            .from('courier_partners')
+            .select('*')
+            .order('created_at', { ascending: true }),
         ]);
 
         if (!isMounted) return;
@@ -1270,6 +1511,17 @@ export const marketplaceService = {
         const { settings, themeSettings } = mapAppSettingsRowToStoreSettings(
           (settingsRes.data as Record<string, unknown> | null) || null
         );
+
+        const courierPartners: CourierPartner[] =
+          !couriersRes.error && Array.isArray(couriersRes.data) && couriersRes.data.length > 0
+            ? (couriersRes.data as Array<Record<string, unknown>>).map(
+                mapCourierPartnerRow
+              )
+            : readLocalCourierPartners();
+
+        if (!couriersRes.error && Array.isArray(couriersRes.data) && couriersRes.data.length > 0) {
+          writeLocalCourierPartners(courierPartners);
+        }
 
         const vendors: Vendor[] = Array.isArray(vendorsRes.data)
           ? vendorsRes.data.map((row, idx) =>
@@ -1310,6 +1562,12 @@ export const marketplaceService = {
           ? (masterOrdersRes.data as Array<Record<string, unknown>>)
           : [];
 
+        const settingsWithCouriers: StoreSettings = {
+          ...settings,
+          themeSettings,
+          courierPartners,
+        };
+
         const orders: Order[] = masterRows.map((mr) => {
           const byUuid = subOrdersByMaster.get(String(mr.id || '')) || [];
           const byCode =
@@ -1320,7 +1578,7 @@ export const marketplaceService = {
             mr,
             byCode,
             vendorsMap,
-            settings
+            settingsWithCouriers
           );
         });
 
@@ -1336,7 +1594,8 @@ export const marketplaceService = {
           products,
           orders,
           payouts,
-          settings: { ...settings, themeSettings },
+          courierPartners,
+          settings: settingsWithCouriers,
           themeSettings,
           isLiveFirebase: true,
           firebaseHasProducts: products.length > 0,
@@ -1551,12 +1810,18 @@ export const marketplaceService = {
     const enrichedVariants: StoredVariantRecord[] = norm.variants.map(
       (v, idx) => ({
         ...v,
+        price: v.sellingPrice ?? v.price ?? norm.sellingPrice,
+        vendorPrice: v.vendorPrice ?? norm.vendorPrice,
+        sellingPrice: v.sellingPrice ?? v.price ?? norm.sellingPrice,
         moq: norm.moq,
         subCategory: norm.subCategory,
         artworkKey: norm.artworkKey,
         specifications: idx === 0 ? norm.specifications : undefined,
         galleryImages: idx === 0 ? gallery : undefined,
         hsnCode: idx === 0 ? norm.hsnCode || '' : undefined,
+        productViews: idx === 0 ? norm.productViews ?? 0 : undefined,
+        addToCartCount: idx === 0 ? norm.addToCartCount ?? 0 : undefined,
+        unitsSold: idx === 0 ? norm.unitsSold ?? 0 : undefined,
       })
     );
 
@@ -1567,6 +1832,10 @@ export const marketplaceService = {
       name: norm.name,
       category: norm.categoryId || norm.category,
       description: norm.description || '',
+      vendor_price: norm.vendorPrice,
+      selling_price: norm.sellingPrice,
+      sku: norm.sku || norm.variants[0]?.sku || '',
+      stock: norm.stock,
       hsn_code: norm.hsnCode || '',
       image_url: primaryImg,
       images: gallery,
@@ -1583,6 +1852,10 @@ export const marketplaceService = {
       const {
         images: _ignored,
         hsn_code: _hsn,
+        vendor_price: _vp,
+        selling_price: _sp,
+        sku: _sku,
+        stock: _st,
         ...fallbackPayload
       } = dbPayload;
       const retry = await supabase.from('products').upsert(fallbackPayload);
@@ -1614,12 +1887,18 @@ export const marketplaceService = {
     const enrichedVariants: StoredVariantRecord[] = merged.variants.map(
       (v, idx) => ({
         ...v,
+        price: v.sellingPrice ?? v.price ?? merged.sellingPrice,
+        vendorPrice: v.vendorPrice ?? merged.vendorPrice,
+        sellingPrice: v.sellingPrice ?? v.price ?? merged.sellingPrice,
         moq: merged.moq,
         subCategory: merged.subCategory,
         artworkKey: merged.artworkKey,
         specifications: idx === 0 ? merged.specifications : undefined,
         galleryImages: idx === 0 ? gallery : undefined,
         hsnCode: idx === 0 ? merged.hsnCode || '' : undefined,
+        productViews: idx === 0 ? merged.productViews ?? 0 : undefined,
+        addToCartCount: idx === 0 ? merged.addToCartCount ?? 0 : undefined,
+        unitsSold: idx === 0 ? merged.unitsSold ?? 0 : undefined,
       })
     );
 
@@ -1627,6 +1906,10 @@ export const marketplaceService = {
       name: merged.name,
       category: merged.categoryId || merged.category,
       description: merged.description || '',
+      vendor_price: merged.vendorPrice,
+      selling_price: merged.sellingPrice,
+      sku: merged.sku || merged.variants[0]?.sku || '',
+      stock: merged.stock,
       hsn_code: merged.hsnCode || '',
       image_url: primaryImg,
       images: gallery,
@@ -1643,6 +1926,10 @@ export const marketplaceService = {
       const {
         images: _ignored,
         hsn_code: _hsn,
+        vendor_price: _vp,
+        selling_price: _sp,
+        sku: _sku,
+        stock: _st,
         ...fallbackPatch
       } = dbPatch;
       const retry = await supabase
@@ -1656,6 +1943,164 @@ export const marketplaceService = {
       throw new Error('Could not update product details.');
     }
     triggerLiveRefresh();
+  },
+
+  async updateProductStockInline(params: {
+    productId: string;
+    newStock: number;
+    variantId?: string;
+    sku?: string;
+  }): Promise<void> {
+    const safeStock = Math.max(0, Math.round(Number(params.newStock) || 0));
+    const { data: existingRow } = await supabase
+      .from('products')
+      .select('*')
+      .eq('id', params.productId)
+      .maybeSingle();
+
+    if (!existingRow) {
+      throw new Error('Product not found.');
+    }
+
+    const current = normalizeProduct(existingRow as Record<string, unknown>);
+    const rawVariants: StoredVariantRecord[] = Array.isArray(
+      (existingRow as { variants?: unknown }).variants
+    )
+      ? ((existingRow as { variants: StoredVariantRecord[] }).variants)
+      : current.variants.map((v) => ({ ...v }));
+
+    const nextVariants = rawVariants.map((v, idx) => {
+      if (params.variantId && v.id === params.variantId) {
+        return {
+          ...v,
+          stock: safeStock,
+          ...(params.sku !== undefined ? { sku: params.sku.trim() || v.sku } : {}),
+        };
+      }
+      if (!params.variantId && idx === 0) {
+        return {
+          ...v,
+          stock: safeStock,
+          ...(params.sku !== undefined ? { sku: params.sku.trim() || v.sku } : {}),
+        };
+      }
+      return v;
+    });
+
+    const totalStock = params.variantId
+      ? nextVariants.reduce(
+          (sum, v) => sum + Math.max(0, Number(v.stock || 0)),
+          0
+        )
+      : safeStock;
+
+    const dbPatch: Record<string, unknown> = {
+      stock: totalStock,
+      variants: nextVariants,
+      ...(params.sku !== undefined ? { sku: params.sku.trim() } : {}),
+    };
+
+    let { error } = await supabase
+      .from('products')
+      .update(dbPatch)
+      .eq('id', params.productId);
+
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const retry = await supabase
+        .from('products')
+        .update({ variants: nextVariants })
+        .eq('id', params.productId);
+      error = retry.error;
+    }
+
+    if (error) {
+      throw new Error('Could not update stock.');
+    }
+    triggerLiveRefresh();
+  },
+
+  async incrementProductView(productId: string): Promise<void> {
+    if (!isUuid(productId)) return;
+    try {
+      const { error } = await supabase.rpc('increment_product_view', {
+        p_product_id: productId,
+      });
+      if (error) {
+        // Fallback if RPC not yet created in Supabase
+        const { data: row } = await supabase
+          .from('products')
+          .select('product_views, variants')
+          .eq('id', productId)
+          .maybeSingle();
+        if (!row) return;
+        const rObj = row as Record<string, unknown>;
+        const rawVars = Array.isArray(rObj.variants)
+          ? (rObj.variants as StoredVariantRecord[])
+          : [];
+        const currentViews =
+          Number(rObj.product_views ?? rawVars[0]?.productViews ?? 0) || 0;
+        const nextViews = currentViews + 1;
+        const nextVars = rawVars.map((v, i) =>
+          i === 0 ? { ...v, productViews: nextViews } : v
+        );
+        const { error: uErr } = await supabase
+          .from('products')
+          .update({ product_views: nextViews, variants: nextVars })
+          .eq('id', productId);
+        if (uErr && isMissingColumnOrSchemaError(uErr)) {
+          await supabase
+            .from('products')
+            .update({ variants: nextVars })
+            .eq('id', productId);
+        }
+      }
+      triggerLiveRefresh();
+    } catch {
+      // Non-blocking analytics increment
+    }
+  },
+
+  async incrementAddToCartCount(productId: string): Promise<void> {
+    if (!isUuid(productId)) return;
+    try {
+      const { error } = await supabase.rpc('increment_add_to_cart', {
+        p_product_id: productId,
+      });
+      if (error) {
+        // Fallback if RPC not yet created in Supabase
+        const { data: row } = await supabase
+          .from('products')
+          .select('add_to_cart_count, variants')
+          .eq('id', productId)
+          .maybeSingle();
+        if (!row) return;
+        const rObj = row as Record<string, unknown>;
+        const rawVars = Array.isArray(rObj.variants)
+          ? (rObj.variants as StoredVariantRecord[])
+          : [];
+        const currentCount =
+          Number(
+            rObj.add_to_cart_count ?? rawVars[0]?.addToCartCount ?? 0
+          ) || 0;
+        const nextCount = currentCount + 1;
+        const nextVars = rawVars.map((v, i) =>
+          i === 0 ? { ...v, addToCartCount: nextCount } : v
+        );
+        const { error: uErr } = await supabase
+          .from('products')
+          .update({ add_to_cart_count: nextCount, variants: nextVars })
+          .eq('id', productId);
+        if (uErr && isMissingColumnOrSchemaError(uErr)) {
+          await supabase
+            .from('products')
+            .update({ variants: nextVars })
+            .eq('id', productId);
+        }
+      }
+      triggerLiveRefresh();
+    } catch {
+      // Non-blocking analytics increment
+    }
   },
 
   async deleteProduct(productId: string): Promise<void> {
@@ -1835,29 +2280,65 @@ export const marketplaceService = {
       ? `${paymentMethodChoice}${advanceUpiRef ? ` · ${advanceUpiRef}` : ''}`
       : advanceUpiRef || '';
 
-    // Fetch products catalog for category-wise commission & HSN lookup
+    // Fetch products catalog for category-wise commission, HSN, and dual-pricing snapshot lookup
     const { data: productRows } = await supabase.from('products').select('*');
     const catalogLite: Product[] = Array.isArray(productRows)
       ? productRows.map((pr) =>
           normalizeProduct(pr as Record<string, unknown>)
         )
       : [];
-    const hsnByProductId = new Map<string, string>();
+    const productById = new Map<string, Product>();
     catalogLite.forEach((p) => {
-      if (p.hsnCode) {
-        hsnByProductId.set(p.id, p.hsnCode);
-      }
+      productById.set(p.id, p);
     });
 
     const enrichedItems: OrderItem[] = items.map((it) => {
+      const prod = productById.get(it.productId);
+      const matchedVariant =
+        prod?.variants?.find((v) => v.id === it.variantId) ||
+        prod?.variants?.[0];
       const resolvedHsn = (
         it.hsnCode ||
         it.hsn_code ||
-        hsnByProductId.get(it.productId) ||
+        prod?.hsnCode ||
         ''
       ).trim();
+      const qty = Math.max(1, Number(it.qty ?? it.quantity ?? 1));
+      const sellingPrice = Number(
+        it.sellingPrice ??
+          it.selling_price ??
+          it.unitPrice ??
+          it.price ??
+          matchedVariant?.sellingPrice ??
+          matchedVariant?.price ??
+          prod?.sellingPrice ??
+          prod?.price ??
+          0
+      );
+      const vendorPrice = Number(
+        it.vendorPrice ??
+          it.vendor_price ??
+          matchedVariant?.vendorPrice ??
+          prod?.vendorPrice ??
+          sellingPrice
+      );
+      const lineTotal = roundCurrency(sellingPrice * qty);
+      const vendorLineTotal = roundCurrency(vendorPrice * qty);
+
       return {
         ...it,
+        qty,
+        quantity: qty,
+        unitPrice: sellingPrice,
+        price: sellingPrice,
+        vendorPrice,
+        vendor_price: vendorPrice,
+        sellingPrice,
+        selling_price: sellingPrice,
+        vendorTotal: vendorLineTotal,
+        vendor_total: vendorLineTotal,
+        total: lineTotal,
+        subtotal: lineTotal,
         hsnCode: resolvedHsn,
         hsn_code: resolvedHsn,
       };
@@ -2071,6 +2552,51 @@ export const marketplaceService = {
       throw new Error('Could not create vendor sub-orders.');
     }
 
+    // 6. Increment units_sold (and update stock) on ordered products (non-blocking)
+    try {
+      const qtyByProduct = new Map<string, number>();
+      enrichedItems.forEach((item) => {
+        if (!item.productId) return;
+        const q = Math.max(1, Number(item.qty || item.quantity || 1));
+        qtyByProduct.set(
+          item.productId,
+          (qtyByProduct.get(item.productId) || 0) + q
+        );
+      });
+
+      await Promise.all(
+        Array.from(qtyByProduct.entries()).map(async ([pId, orderedQty]) => {
+          if (!isUuid(pId)) return;
+          const prod = productById.get(pId);
+          const nextUnitsSold = (prod?.unitsSold || 0) + orderedQty;
+          const nextStock = Math.max(0, (prod?.stock ?? 0) - orderedQty);
+          const nextVariants: StoredVariantRecord[] = (prod?.variants || []).map(
+            (v, idx) => ({
+              ...v,
+              stock: idx === 0 ? nextStock : v.stock,
+              unitsSold: idx === 0 ? nextUnitsSold : undefined,
+            })
+          );
+          const { error: uErr } = await supabase
+            .from('products')
+            .update({
+              units_sold: nextUnitsSold,
+              stock: nextStock,
+              variants: nextVariants,
+            })
+            .eq('id', pId);
+          if (uErr && isMissingColumnOrSchemaError(uErr)) {
+            await supabase
+              .from('products')
+              .update({ variants: nextVariants })
+              .eq('id', pId);
+          }
+        })
+      );
+    } catch {
+      // Do not fail order placement if analytics/stock sync has an issue
+    }
+
     triggerLiveRefresh();
     return {
       ...draftOrder,
@@ -2178,6 +2704,360 @@ export const marketplaceService = {
       .eq('master_order_id', masterOrderId);
   },
 
+  async confirmSubOrderStockAvailability(params: {
+    masterOrderId: string;
+    subOrderId: string;
+    itemAvailabilities: Record<number, 'available' | 'not_available'>;
+  }): Promise<{
+    allUnavailable: boolean;
+    availableCount: number;
+    unavailableCount: number;
+    recalculatedVendorSubtotal: number;
+    recalculatedGrandTotal: number;
+    recalculatedCodBalance: number;
+  }> {
+    const { masterOrderId, subOrderId, itemAvailabilities } = params;
+    const nowIso = new Date().toISOString();
+
+    const [{ data: subRow }, { data: masterRow }, { data: allSubRows }, { data: settingsRow }] =
+      await Promise.all([
+        supabase
+          .from('sub_orders')
+          .select('*')
+          .eq('sub_order_id', subOrderId)
+          .maybeSingle(),
+        supabase
+          .from('master_orders')
+          .select('*')
+          .eq('master_order_id', masterOrderId)
+          .maybeSingle(),
+        supabase
+          .from('sub_orders')
+          .select('*')
+          .eq('master_order_id', masterOrderId),
+        supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
+      ]);
+
+    if (!subRow) {
+      throw new Error('Sub-order record not found.');
+    }
+
+    const mappedSettings = settingsRow
+      ? mapAppSettingsRowToStoreSettings(settingsRow as Record<string, unknown>)
+          .settings
+      : INITIAL_SETTINGS;
+
+    const currentItems: OrderItem[] = Array.isArray(subRow.items)
+      ? (subRow.items as OrderItem[])
+      : [];
+
+    const updatedItems: OrderItem[] = currentItems.map((it, idx) => {
+      const nextStatus: 'available' | 'not_available' =
+        itemAvailabilities[idx] === 'not_available'
+          ? 'not_available'
+          : 'available';
+      return {
+        ...it,
+        availabilityStatus: nextStatus,
+        availability_status: nextStatus,
+        vendorItemStatus: nextStatus === 'available' ? 'packed' : 'cancelled',
+      };
+    });
+
+    const availableItems = updatedItems.filter((it) => isOrderItemAvailable(it));
+    const unavailableCount = updatedItems.length - availableItems.length;
+    const allUnavailable = availableItems.length === 0;
+
+    const existingSnap =
+      subRow.invoice_snapshot &&
+      typeof subRow.invoice_snapshot === 'object' &&
+      (subRow.invoice_snapshot as InvoiceSnapshot).invoiceNumber
+        ? (subRow.invoice_snapshot as InvoiceSnapshot)
+        : undefined;
+
+    const gstEnabled = Boolean(
+      existingSnap?.gstState?.gstEnabled ??
+        (Number(subRow.tax_amount || 0) > 0 || mappedSettings.gstSettings?.enableGst)
+    );
+    const gstPercent = Number(
+      existingSnap?.gstState?.gstPercent ??
+        mappedSettings.gstSettings?.defaultGstPercent ??
+        18
+    );
+    const paymentMode = String(masterRow?.payment_mode || 'Partial COD');
+    const fullPrepaid = isFullPrepaidPaymentMode(paymentMode);
+    const commRate = Number(
+      subRow.commission_rate ?? mappedSettings.defaultCommissionPercent ?? 10
+    );
+
+    const existingDelivery = Math.max(0, Number(subRow.delivery_charge ?? 150));
+    const existingAdvanceShare = Math.max(0, Number(subRow.advance_share ?? 0));
+
+    let newSubtotal = 0;
+    let newVendorSubtotal = 0;
+    let newTaxAmount = 0;
+    let newDeliveryCharge = 0;
+    let newGrandTotal = 0;
+    let newAdvanceShare = existingAdvanceShare;
+    let newCodBalance = 0;
+    let newAdminCommission = 0;
+    let newVendorNetPayout = 0;
+    let nextStatus: SubOrderStatus = 'Packed';
+    let cancellationReason = '';
+    let shippingLabelUnlocked = true;
+    const awb =
+      String(subRow.awb_number || subRow.tracking_number || '').trim() ||
+      `AWB-HH-${subOrderId
+        .replace(/[^A-Z0-9]/gi, '')
+        .slice(-8)
+        .toUpperCase()}`;
+
+    if (allUnavailable) {
+      nextStatus = 'Cancelled';
+      cancellationReason = 'Cancelled (Out of Stock)';
+      shippingLabelUnlocked = false;
+      newSubtotal = 0;
+      newVendorSubtotal = 0;
+      newTaxAmount = 0;
+      newDeliveryCharge = 0;
+      newGrandTotal = 0;
+      newAdvanceShare = 0;
+      newCodBalance = 0;
+      newAdminCommission = 0;
+      newVendorNetPayout = 0;
+    } else {
+      newSubtotal = roundCurrency(
+        availableItems.reduce((sum, it) => {
+          const qty = Math.max(1, Number(it.qty ?? it.quantity ?? 1));
+          const sPrice = Number(
+            it.sellingPrice ?? it.selling_price ?? it.unitPrice ?? it.price ?? 0
+          );
+          return sum + sPrice * qty;
+        }, 0)
+      );
+      newVendorSubtotal = roundCurrency(
+        availableItems.reduce((sum, it) => {
+          const qty = Math.max(1, Number(it.qty ?? it.quantity ?? 1));
+          const vPrice = Number(
+            it.vendorPrice ?? it.vendor_price ?? it.unitPrice ?? it.price ?? 0
+          );
+          return sum + vPrice * qty;
+        }, 0)
+      );
+      newTaxAmount = gstEnabled
+        ? Math.round((newSubtotal * gstPercent) / 100)
+        : 0;
+      newDeliveryCharge = existingDelivery;
+      newGrandTotal = roundCurrency(
+        newSubtotal + newTaxAmount + newDeliveryCharge
+      );
+      newAdvanceShare = fullPrepaid
+        ? newGrandTotal
+        : Math.min(newGrandTotal, existingAdvanceShare);
+      newCodBalance = fullPrepaid
+        ? 0
+        : roundCurrency(Math.max(0, newGrandTotal - newAdvanceShare));
+      newAdminCommission = roundCurrency((newVendorSubtotal * commRate) / 100);
+      newVendorNetPayout = roundCurrency(
+        Math.max(0, newVendorSubtotal - newAdminCommission)
+      );
+    }
+
+    const updatedSnapshot = buildSubOrderInvoiceSnapshot({
+      invoiceNumber:
+        String(subRow.invoice_number || existingSnap?.invoiceNumber || '') ||
+        'INV-HH-2026-0001',
+      masterOrderId,
+      subOrderId,
+      createdAt: String(subRow.created_at || nowIso),
+      vendorId: String(subRow.vendor_id || ''),
+      vendorCode: String(subRow.vendor_code || 'V001'),
+      vendorName: String(subRow.vendor_name || IN_HOUSE_VENDOR_NAME),
+      vendorAddress:
+        existingSnap?.vendorDetails?.address || 'Dadri, Greater Noida, UP',
+      vendorPickupPincode:
+        existingSnap?.vendorDetails?.pickupPincode || '203207',
+      vendorPhone: existingSnap?.vendorDetails?.phone || '917830831124',
+      customerName:
+        String(masterRow?.customer_name || existingSnap?.customerDetails?.name || 'Hardware Retailer'),
+      customerPhone:
+        String(masterRow?.customer_phone || existingSnap?.customerDetails?.phone || ''),
+      customerAddress:
+        String(masterRow?.customer_address || existingSnap?.customerDetails?.address || 'Dadri, Greater Noida'),
+      items: updatedItems,
+      subtotal: newSubtotal,
+      deliveryCharge: newDeliveryCharge,
+      taxAmount: newTaxAmount,
+      grandTotal: newGrandTotal,
+      advancePaidOnline: newAdvanceShare,
+      codBalancePayable: newCodBalance,
+      advanceUpiRef: String(masterRow?.advance_payment_ref || ''),
+      paymentMethodLabel: existingSnap?.paymentMethodLabel,
+      gstEnabled,
+      gstPercent,
+      gstinNumber:
+        existingSnap?.gstState?.gstinNumber ||
+        mappedSettings.gstSettings?.gstinNumber,
+      settings: mappedSettings,
+    });
+
+    const subUpdatePayload: Record<string, unknown> = {
+      items: updatedItems,
+      subtotal: newSubtotal,
+      vendor_subtotal: newVendorSubtotal,
+      tax_amount: newTaxAmount,
+      delivery_charge: newDeliveryCharge,
+      grand_total: newGrandTotal,
+      advance_share: newAdvanceShare,
+      cod_balance_payable: newCodBalance,
+      admin_commission_amount: newAdminCommission,
+      vendor_net_payout: newVendorNetPayout,
+      status: nextStatus,
+      shipping_label_unlocked: shippingLabelUnlocked,
+      tracking_number: allUnavailable ? '' : awb,
+      awb_number: allUnavailable ? '' : awb,
+      invoice_snapshot: updatedSnapshot,
+      stock_confirmed: true,
+      stock_confirmed_at: nowIso,
+      cancellation_reason: cancellationReason,
+    };
+
+    let { error: subUpdateErr } = await supabase
+      .from('sub_orders')
+      .update(subUpdatePayload)
+      .eq('sub_order_id', subOrderId);
+
+    if (subUpdateErr && isMissingColumnOrSchemaError(subUpdateErr)) {
+      const {
+        vendor_subtotal: _vs,
+        stock_confirmed: _sc,
+        stock_confirmed_at: _sca,
+        cancellation_reason: _cr,
+        awb_number: _awb,
+        admin_commission_amount: _ac,
+        vendor_net_payout: _vnp,
+        ...fallbackSubPatch
+      } = subUpdatePayload;
+      const retry = await supabase
+        .from('sub_orders')
+        .update(fallbackSubPatch)
+        .eq('sub_order_id', subOrderId);
+      subUpdateErr = retry.error;
+    }
+
+    if (subUpdateErr) {
+      throw new Error('Could not save stock confirmation.');
+    }
+
+    // Recalculate parent master_orders totals across all sibling sub-orders
+    const siblingRows = (Array.isArray(allSubRows) ? allSubRows : []).map(
+      (r) => {
+        const rec = r as Record<string, unknown>;
+        if (String(rec.sub_order_id || '') === subOrderId) {
+          return {
+            ...rec,
+            items: updatedItems,
+            subtotal: newSubtotal,
+            tax_amount: newTaxAmount,
+            delivery_charge: newDeliveryCharge,
+            grand_total: newGrandTotal,
+            advance_share: newAdvanceShare,
+            cod_balance_payable: newCodBalance,
+            admin_commission_amount: newAdminCommission,
+            vendor_net_payout: newVendorNetPayout,
+            status: nextStatus,
+          };
+        }
+        return rec;
+      }
+    );
+
+    if (siblingRows.length > 0 && masterRow) {
+      const masterSubtotal = roundCurrency(
+        siblingRows.reduce((s, r) => s + Number(r.subtotal || 0), 0)
+      );
+      const masterTax = roundCurrency(
+        siblingRows.reduce((s, r) => s + Number(r.tax_amount || 0), 0)
+      );
+      const masterDelivery = roundCurrency(
+        siblingRows.reduce((s, r) => s + Number(r.delivery_charge || 0), 0)
+      );
+      const masterGrand = roundCurrency(
+        siblingRows.reduce((s, r) => s + Number(r.grand_total || 0), 0)
+      );
+      const masterAdvancePaid = roundCurrency(
+        Math.min(
+          masterGrand,
+          Number(masterRow.advance_paid_online ?? 0)
+        )
+      );
+      const masterCod = fullPrepaid
+        ? 0
+        : roundCurrency(Math.max(0, masterGrand - masterAdvancePaid));
+      const masterAdminComm = roundCurrency(
+        siblingRows.reduce(
+          (s, r) => s + Number(r.admin_commission_amount || 0),
+          0
+        )
+      );
+      const masterVendorPayout = roundCurrency(
+        siblingRows.reduce((s, r) => s + Number(r.vendor_net_payout || 0), 0)
+      );
+      const mergedItems = siblingRows.flatMap((r) =>
+        Array.isArray(r.items) ? (r.items as OrderItem[]) : []
+      );
+      const nextMasterStatus = deriveMasterOrderStatusFromSubOrders(
+        siblingRows.map(
+          (r) =>
+            ({
+              status: String(r.status || 'New Order') as SubOrderStatus,
+            }) as VendorSubOrder
+        ),
+        (masterRow.status as OrderStatus) || 'Pending'
+      );
+
+      const masterPatch: Record<string, unknown> = {
+        subtotal: masterSubtotal,
+        tax_amount: masterTax,
+        total_delivery_charge: masterDelivery,
+        grand_total: masterGrand,
+        cod_balance_payable: masterCod,
+        admin_commission_amount: masterAdminComm,
+        vendor_net_payout: masterVendorPayout,
+        status: nextMasterStatus,
+        items: mergedItems,
+      };
+
+      const { error: mErr } = await supabase
+        .from('master_orders')
+        .update(masterPatch)
+        .eq('master_order_id', masterOrderId);
+
+      if (mErr && isMissingColumnOrSchemaError(mErr)) {
+        const {
+          items: _mi,
+          admin_commission_amount: _mac,
+          vendor_net_payout: _mvp,
+          ...fallbackMasterPatch
+        } = masterPatch;
+        await supabase
+          .from('master_orders')
+          .update(fallbackMasterPatch)
+          .eq('master_order_id', masterOrderId);
+      }
+    }
+
+    triggerLiveRefresh();
+    return {
+      allUnavailable,
+      availableCount: availableItems.length,
+      unavailableCount,
+      recalculatedVendorSubtotal: newVendorSubtotal,
+      recalculatedGrandTotal: newGrandTotal,
+      recalculatedCodBalance: newCodBalance,
+    };
+  },
+
   async uploadSubOrderPackingVideo(
     masterOrderId: string,
     subOrderId: string,
@@ -2193,8 +3073,8 @@ export const marketplaceService = {
         packing_video_uploaded_at: new Date().toISOString(),
         video_rejection_note: '',
         video_auto_cleaned: false,
-        status: 'Pending Video Approval',
-        shipping_label_unlocked: false,
+        status: 'Ready for Dispatch',
+        shipping_label_unlocked: true,
       })
       .eq('sub_order_id', subOrderId);
 
@@ -2297,17 +3177,34 @@ export const marketplaceService = {
       // Restore commission amounts if moving back from RTO/Cancelled to an active status
       const { data: existingSub } = await supabase
         .from('sub_orders')
-        .select('grand_total, commission_rate')
+        .select('items, subtotal, grand_total, commission_rate')
         .eq('sub_order_id', subOrderId)
         .maybeSingle();
       if (existingSub) {
-        const gt = Number((existingSub as { grand_total?: number }).grand_total || 0);
-        const cr = Number(
-          (existingSub as { commission_rate?: number }).commission_rate ?? 10
-        );
-        const commAmt = roundCurrency((gt * cr) / 100);
+        const subObj = existingSub as {
+          items?: OrderItem[];
+          subtotal?: number;
+          grand_total?: number;
+          commission_rate?: number;
+        };
+        const rawItems = Array.isArray(subObj.items) ? subObj.items : [];
+        const vendorSum = rawItems.reduce((acc, it) => {
+          const q = Math.max(1, Number(it.qty ?? it.quantity ?? 1));
+          const vp = Number(
+            it.vendorPrice ?? it.vendor_price ?? it.unitPrice ?? it.price ?? 0
+          );
+          return acc + vp * q;
+        }, 0);
+        const baseForComm =
+          vendorSum > 0
+            ? vendorSum
+            : Number(subObj.subtotal || subObj.grand_total || 0);
+        const cr = Number(subObj.commission_rate ?? 10);
+        const commAmt = roundCurrency((baseForComm * cr) / 100);
         patch.admin_commission_amount = commAmt;
-        patch.vendor_net_payout = roundCurrency(Math.max(0, gt - commAmt));
+        patch.vendor_net_payout = roundCurrency(
+          Math.max(0, baseForComm - commAmt)
+        );
       }
     }
 
@@ -2651,6 +3548,7 @@ export const marketplaceService = {
         platform_support_phone: _psp,
         platform_address: _pa,
         default_dispatch_mode: _ddm,
+        platform_email: _pe,
         ...fallbackRow
       } = rowPayload;
       const retry = await supabase
@@ -2665,29 +3563,136 @@ export const marketplaceService = {
     triggerLiveRefresh();
   },
 
+  async saveCourierPartner(partner: {
+    id?: string;
+    name: string;
+    code: string;
+    logoUrl: string;
+  }): Promise<CourierPartner> {
+    const cleanName = partner.name.trim();
+    const cleanCode = (
+      partner.code.trim() || cleanName.replace(/[^A-Za-z0-9]/g, '')
+    ).toUpperCase();
+    const cleanLogo = partner.logoUrl.trim();
+
+    const dbPayload: Record<string, unknown> = {
+      name: cleanName,
+      code: cleanCode,
+      logo_url: cleanLogo,
+      is_active: true,
+    };
+    if (partner.id && isUuid(partner.id)) {
+      dbPayload.id = partner.id;
+    }
+
+    const { data, error } = await supabase
+      .from('courier_partners')
+      .upsert(dbPayload, { onConflict: 'code' })
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      // Graceful local persistence fallback if courier_partners SQL table hasn't been created yet
+      const current = readLocalCourierPartners();
+      const nextPartner: CourierPartner = {
+        id: partner.id || `cp-${cleanCode.toLowerCase()}-${Date.now()}`,
+        name: cleanName,
+        code: cleanCode,
+        logoUrl: cleanLogo,
+        isActive: true,
+        createdAt: new Date().toISOString(),
+      };
+      const existingIdx = current.findIndex(
+        (c) =>
+          (partner.id && c.id === partner.id) ||
+          c.code.toUpperCase() === cleanCode
+      );
+      const updated =
+        existingIdx >= 0
+          ? current.map((c, idx) => (idx === existingIdx ? nextPartner : c))
+          : [...current, nextPartner];
+      writeLocalCourierPartners(updated);
+      triggerLiveRefresh();
+      return nextPartner;
+    }
+
+    const mapped = mapCourierPartnerRow(data as Record<string, unknown>);
+    triggerLiveRefresh();
+    return mapped;
+  },
+
+  async deleteCourierPartner(partnerId: string): Promise<void> {
+    if (isUuid(partnerId)) {
+      await supabase.from('courier_partners').delete().eq('id', partnerId);
+    }
+    const current = readLocalCourierPartners().filter((c) => c.id !== partnerId);
+    writeLocalCourierPartners(current);
+    triggerLiveRefresh();
+  },
+
+  async updateSubOrderBoxCount(params: {
+    masterOrderId: string;
+    subOrderId: string;
+    numBoxes: number;
+  }): Promise<void> {
+    const safeBoxes = Math.max(1, Math.min(999, Math.round(params.numBoxes) || 1));
+    const { error } = await supabase
+      .from('sub_orders')
+      .update({ num_boxes: safeBoxes })
+      .eq('sub_order_id', params.subOrderId);
+    if (error && !isMissingColumnOrSchemaError(error)) {
+      throw new Error('Could not update number of boxes.');
+    }
+    await supabase
+      .from('master_orders')
+      .update({ num_boxes: safeBoxes })
+      .eq('master_order_id', params.masterOrderId);
+    triggerLiveRefresh();
+  },
+
   async updateOrderCourierDetails(params: {
     masterOrderId: string;
     subOrderId?: string;
     courierName: string;
+    courierLogoUrl?: string;
     awbNumber: string;
+    numBoxes?: number;
   }): Promise<void> {
     const cleanCourier = params.courierName.trim();
+    const cleanLogo = (params.courierLogoUrl || '').trim();
     const cleanAwb = params.awbNumber.trim();
+    const safeBoxes =
+      typeof params.numBoxes === 'number' && !Number.isNaN(params.numBoxes)
+        ? Math.max(1, Math.min(999, Math.round(params.numBoxes)))
+        : undefined;
 
-    // Update target sub_order(s)
-    if (params.subOrderId) {
-      const subPatch: Record<string, unknown> = {
+    const buildSubPatch = (): Record<string, unknown> => {
+      const p: Record<string, unknown> = {
         courier_name: cleanCourier,
+        courier_logo_url: cleanLogo,
         tracking_number: cleanAwb,
         awb_number: cleanAwb,
       };
+      if (safeBoxes !== undefined) p.num_boxes = safeBoxes;
+      return p;
+    };
+
+    const subPatch = buildSubPatch();
+
+    // Update target sub_order(s)
+    if (params.subOrderId) {
       let { error } = await supabase
         .from('sub_orders')
         .update(subPatch)
         .eq('sub_order_id', params.subOrderId);
 
       if (error && isMissingColumnOrSchemaError(error)) {
-        const { awb_number: _awb, ...fallbackSub } = subPatch;
+        const {
+          awb_number: _awb,
+          courier_logo_url: _cl,
+          num_boxes: _nb,
+          ...fallbackSub
+        } = subPatch;
         const retry = await supabase
           .from('sub_orders')
           .update(fallbackSub)
@@ -2698,18 +3703,18 @@ export const marketplaceService = {
         throw new Error('Could not update courier and AWB details.');
       }
     } else {
-      const subPatch: Record<string, unknown> = {
-        courier_name: cleanCourier,
-        tracking_number: cleanAwb,
-        awb_number: cleanAwb,
-      };
       let { error } = await supabase
         .from('sub_orders')
         .update(subPatch)
         .eq('master_order_id', params.masterOrderId);
 
       if (error && isMissingColumnOrSchemaError(error)) {
-        const { awb_number: _awb, ...fallbackSub } = subPatch;
+        const {
+          awb_number: _awb,
+          courier_logo_url: _cl,
+          num_boxes: _nb,
+          ...fallbackSub
+        } = subPatch;
         const retry = await supabase
           .from('sub_orders')
           .update(fallbackSub)
@@ -2724,14 +3729,24 @@ export const marketplaceService = {
     // Best-effort sync to master_orders (safe if columns not yet migrated)
     const masterPatch: Record<string, unknown> = {
       courier_name: cleanCourier,
+      courier_logo_url: cleanLogo,
       awb_number: cleanAwb,
     };
+    if (safeBoxes !== undefined) masterPatch.num_boxes = safeBoxes;
     const { error: mErr } = await supabase
       .from('master_orders')
       .update(masterPatch)
       .eq('master_order_id', params.masterOrderId);
-    if (mErr && !isMissingColumnOrSchemaError(mErr)) {
-      console.warn('Could not sync courier details on master order:', mErr.message);
+    if (mErr && isMissingColumnOrSchemaError(mErr)) {
+      const {
+        courier_logo_url: _mcl,
+        num_boxes: _mnb,
+        ...fallbackMaster
+      } = masterPatch;
+      await supabase
+        .from('master_orders')
+        .update(fallbackMaster)
+        .eq('master_order_id', params.masterOrderId);
     }
 
     triggerLiveRefresh();

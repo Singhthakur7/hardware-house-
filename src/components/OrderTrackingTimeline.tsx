@@ -16,6 +16,9 @@ interface OrderTrackingTimelineProps {
   logisticsPartner?: string;
   rejectionNote?: string;
   rtoReason?: string;
+  cancellationReason?: string;
+  stockConfirmed?: boolean;
+  hasPackingVideo?: boolean;
   compact?: boolean;
 }
 
@@ -27,22 +30,22 @@ const TIMELINE_STEPS = [
     icon: ClipboardList,
   },
   {
+    key: 'stock_label',
+    label: 'Stock & Label',
+    shortLabel: 'Label Ready',
+    icon: PackageCheck,
+  },
+  {
     key: 'video_uploaded',
-    label: 'Packing Video Uploaded',
-    shortLabel: 'Video Sent',
+    label: 'Packing Video',
+    shortLabel: 'Video',
     icon: Video,
   },
   {
-    key: 'admin_approved',
-    label: 'Admin Approved',
-    shortLabel: 'Approved',
+    key: 'ready_pickup',
+    label: 'Ready for Pickup',
+    shortLabel: 'Ready',
     icon: ShieldCheck,
-  },
-  {
-    key: 'ready_dispatch',
-    label: 'Ready to Dispatch',
-    shortLabel: 'Label Ready',
-    icon: PackageCheck,
   },
   {
     key: 'in_transit',
@@ -58,16 +61,21 @@ const TIMELINE_STEPS = [
   },
 ] as const;
 
-function getCompletedStepIndex(status: SubOrderStatus): number {
+function getCompletedStepIndex(
+  status: SubOrderStatus,
+  stockConfirmed?: boolean,
+  hasPackingVideo?: boolean
+): number {
   switch (status) {
     case 'New Order':
-      return 0;
+      return stockConfirmed ? 1 : 0;
+    case 'Packed':
+      return hasPackingVideo ? 2 : 1;
     case 'Pending Video Approval':
     case 'Video Rejected':
-      return 1;
-    case 'Packed':
+      return 2;
     case 'Ready for Dispatch':
-      return 3; // Admin Approved (2) + Ready to Dispatch (3)
+      return 3;
     case 'In Transit':
     case 'RTO Initiated':
     case 'RTO Received':
@@ -85,9 +93,12 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
   logisticsPartner,
   rejectionNote,
   rtoReason,
+  cancellationReason,
+  stockConfirmed,
+  hasPackingVideo,
   compact = false,
 }) => {
-  const activeIdx = getCompletedStepIndex(status);
+  const activeIdx = getCompletedStepIndex(status, stockConfirmed, hasPackingVideo);
   const isRejected = status === 'Video Rejected';
   const isRto = status === 'RTO Initiated' || status === 'RTO Received';
   const isCancelled = status === 'Cancelled';
@@ -96,7 +107,7 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
       <div className="flex items-center justify-between gap-2 mb-2.5">
         <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-600">
-          Live Dispatch & Tracking Progress
+          Live Dispatch &amp; Tracking Progress
         </span>
         {awbCode && (
           <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
@@ -138,7 +149,9 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
         <div className="mb-2.5 px-2.5 py-2 rounded-lg bg-rose-50 border border-rose-200 flex items-start gap-2 text-xs text-rose-800">
           <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
           <div>
-            <p className="font-extrabold">Order Cancelled — Payout Voided</p>
+            <p className="font-extrabold">
+              {cancellationReason || 'Order Cancelled'} — Payout Voided
+            </p>
           </div>
         </div>
       )}
@@ -146,9 +159,9 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
       <div className="grid grid-cols-6 gap-1">
         {TIMELINE_STEPS.map((step, idx) => {
           const Icon = step.icon;
-          const isDone = idx <= activeIdx && !(isRejected && idx === 1);
+          const isDone = idx <= activeIdx && !(isRejected && idx === 2);
           const isCurrent = idx === activeIdx;
-          const isRejectedStep = isRejected && idx === 1;
+          const isRejectedStep = isRejected && idx === 2;
 
           return (
             <div key={step.key} className="flex flex-col items-center text-center">

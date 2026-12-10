@@ -4,8 +4,10 @@ import {
   ArrowLeft,
   BadgeIndianRupee,
   Ban,
+  BarChart3,
   Bell,
   BellRing,
+  Boxes,
   Check,
   CheckCircle2,
   Copy,
@@ -47,6 +49,7 @@ import {
   ApprovalStatus,
   ArtworkKey,
   Category,
+  CourierPartner,
   Order,
   OrderStatus,
   Product,
@@ -88,6 +91,8 @@ import {
 } from '../services/storeService';
 import { getNextVendorCode } from '../services/marketplaceService';
 import {
+  getSubOrderVendorBaseTotal,
+  isOrderItemAvailable,
   isRtoStatus,
   resolveEffectiveCommissionRate,
   RTO_REASON_PRESETS,
@@ -96,13 +101,17 @@ import {
   DISPATCH_MODE_LIST,
   DISPATCH_MODE_META,
   getPlatformAddress,
+  getPlatformEmail,
   getPlatformSupportPhone,
   resolveVendorDispatchMode,
 } from '../services/dispatchPrivacyService';
 import {
   buildMasterOrderCombinedSnapshot,
   ensureSubOrderInvoiceSnapshot,
+  generateAwbShippingLabelPDF,
   generateInvoicePDF,
+  generateInvoiceToVendorPDF,
+  generatePickupChallanPDF,
 } from '../services/invoiceService';
 import {
   BrandLogo,
@@ -114,6 +123,8 @@ import { ShippingLabelModal } from '../components/ShippingLabelModal';
 import { InvoiceReceiptModal } from '../components/InvoiceReceiptModal';
 import { CommissionPayoutsTab } from '../components/CommissionPayoutsTab';
 import { MultiImageUploader } from '../components/MultiImageUploader';
+import { QuickStockManagementTab } from '../components/QuickStockManagementTab';
+import { ProductAnalyticsTab } from '../components/ProductAnalyticsTab';
 
 type SuperTab =
   | 'dashboard'
@@ -122,6 +133,8 @@ type SuperTab =
   | 'commissions'
   | 'vendors'
   | 'products'
+  | 'stock'
+  | 'analytics'
   | 'notifications'
   | 'logistics'
   | 'settings';
@@ -209,7 +222,23 @@ interface SuperAdminPortalProps {
     masterOrderId: string;
     subOrderId?: string;
     courierName: string;
+    courierLogoUrl?: string;
     awbNumber: string;
+    numBoxes?: number;
+  }) => Promise<void>;
+  courierPartners?: CourierPartner[];
+  onSaveCourierPartner?: (partner: {
+    id?: string;
+    name: string;
+    code: string;
+    logoUrl: string;
+  }) => Promise<CourierPartner>;
+  onDeleteCourierPartner?: (partnerId: string) => Promise<void>;
+  onUpdateStockInline?: (params: {
+    productId: string;
+    newStock: number;
+    variantId?: string;
+    sku?: string;
   }) => Promise<void>;
   onSaveSettings: (settings: StoreSettings) => Promise<void>;
   onSeedStarterCatalog?: () => Promise<void>;
@@ -282,6 +311,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   onUpdateVendor,
   onDeleteVendor,
   onSaveProduct,
+  onUpdateProduct,
   onDeleteProduct,
   onUpdateOrderStatus,
   onApproveSubOrderVideo,
@@ -293,6 +323,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   onRecordPayout,
   onCleanExpiredVideos,
   onUpdateOrderCourier,
+  courierPartners = [],
+  onSaveCourierPartner,
+  onDeleteCourierPartner,
+  onUpdateStockInline,
   onSaveSettings,
   onShowToast,
 }) => {
@@ -384,6 +418,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [pApproval, setPApproval] = useState<ApprovalStatus>('approved');
   const [pIsActive, setPIsActive] = useState(true);
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
+  const [pMarkupPercent, setPMarkupPercent] = useState('10');
   const [confirmDeleteProduct, setConfirmDeleteProduct] =
     useState<Product | null>(null);
 
@@ -394,7 +429,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   >('all');
   const [orderSearch, setOrderSearch] = useState('');
   const [courierDrafts, setCourierDrafts] = useState<
-    Record<string, { courierName: string; awbNumber: string }>
+    Record<
+      string,
+      {
+        courierName: string;
+        courierLogoUrl?: string;
+        awbNumber: string;
+        numBoxes?: number;
+      }
+    >
   >({});
   const [savingCourierKey, setSavingCourierKey] = useState<string | null>(null);
   const [rtoPromptTarget, setRtoPromptTarget] = useState<
@@ -473,9 +516,21 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [sSupportPhone, setSSupportPhone] = useState(
     getPlatformSupportPhone(settings)
   );
+  const [sPlatformEmail, setSPlatformEmail] = useState(
+    getPlatformEmail(settings)
+  );
   const [sLocation, setSLocation] = useState(getPlatformAddress(settings));
   const [sDefaultDispatchMode, setSDefaultDispatchMode] =
     useState<VendorDispatchMode>(settings.defaultDispatchMode || 'hub_pickup');
+
+  // Dynamic Courier Partners Manager state
+  const [cpEditId, setCpEditId] = useState<string | undefined>(undefined);
+  const [cpName, setCpName] = useState('');
+  const [cpCode, setCpCode] = useState('');
+  const [cpLogoUrl, setCpLogoUrl] = useState('');
+  const [cpUploading, setCpUploading] = useState(false);
+  const [cpSaving, setCpSaving] = useState(false);
+
   const [sAdminPassword, setSAdminPassword] = useState(
     settings.adminPassword || SUPER_ADMIN_CONFIG.password
   );
@@ -494,6 +549,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setSStoreName(settings.storeName);
     setSLogoUrl(settings.themeSettings?.logoUrl || '');
     setSSupportPhone(getPlatformSupportPhone(settings));
+    setSPlatformEmail(getPlatformEmail(settings));
     setSLocation(getPlatformAddress(settings));
     setSDefaultDispatchMode(settings.defaultDispatchMode || 'hub_pickup');
     setSPrimaryColor(settings.themeSettings?.primaryColor || '#F97316');
@@ -1075,12 +1131,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setPDescription('');
     setPApproval('approved');
     setPIsActive(true);
+    setPMarkupPercent('10');
     setPVariants([
       {
         id: `var-${Date.now()}-1`,
         label: 'Standard Pack',
         unit: '1 Box',
         brand: vendors[0].shopName || IN_HOUSE_VENDOR_NAME,
+        vendorPrice: 220,
+        sellingPrice: 250,
         price: 250,
         mrp: 320,
         stock: 50,
@@ -1109,19 +1168,43 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setPDescription(p.description);
     setPApproval(p.approvalStatus);
     setPIsActive(p.isActive);
+    const baseP = Number(p.vendorPrice ?? p.price) || 100;
+    const sellP = Number(p.sellingPrice ?? p.price) || baseP;
+    const currentPct =
+      baseP > 0 ? Math.max(0, Math.round(((sellP - baseP) / baseP) * 100)) : 10;
+    setPMarkupPercent(String(currentPct));
     setPVariants(
       p.variants && p.variants.length > 0
-        ? p.variants.map((v) => ({ ...v }))
+        ? p.variants.map((v) => {
+            const vBase =
+              typeof v.vendorPrice === 'number' && v.vendorPrice > 0
+                ? v.vendorPrice
+                : typeof p.vendorPrice === 'number' && p.vendorPrice > 0
+                ? p.vendorPrice
+                : v.price;
+            const vSell =
+              typeof v.sellingPrice === 'number' && v.sellingPrice > 0
+                ? v.sellingPrice
+                : v.price || sellP;
+            return {
+              ...v,
+              vendorPrice: vBase,
+              sellingPrice: vSell,
+              price: vSell,
+            };
+          })
         : [
             {
               id: `${p.id}-default`,
               label: p.unit,
               unit: p.unit,
               brand: p.vendorName,
-              price: p.price,
+              vendorPrice: baseP,
+              sellingPrice: sellP,
+              price: sellP,
               mrp: p.mrp,
               stock: p.stock,
-              sku: `HH-${p.id.slice(-4).toUpperCase()}`,
+              sku: p.sku || `HH-${p.id.slice(-4).toUpperCase()}`,
             },
           ]
     );
@@ -1153,6 +1236,56 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     }
   };
 
+  const handleCourierLogoUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      onShowToast('Please choose a courier logo image under 5 MB', 'error');
+      return;
+    }
+    setCpUploading(true);
+    try {
+      const publicUrl = await uploadImageToSupabaseStorage(file, 'couriers');
+      setCpLogoUrl(publicUrl);
+      onShowToast('Courier partner logo uploaded!', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Could not upload courier logo.';
+      onShowToast(msg, 'error');
+    } finally {
+      setCpUploading(false);
+    }
+  };
+
+  const handleSaveCourierPartnerForm = async () => {
+    if (!onSaveCourierPartner) return;
+    if (!cpName.trim()) {
+      onShowToast('Enter a courier partner name (e.g. Delhivery, Blue Dart)', 'error');
+      return;
+    }
+    setCpSaving(true);
+    try {
+      await onSaveCourierPartner({
+        id: cpEditId,
+        name: cpName.trim(),
+        code: (cpCode.trim() || cpName.replace(/[^A-Za-z0-9]/g, '')).toUpperCase(),
+        logoUrl: cpLogoUrl.trim(),
+      });
+      setCpEditId(undefined);
+      setCpName('');
+      setCpCode('');
+      setCpLogoUrl('');
+      onShowToast('Courier partner saved!', 'success');
+    } catch {
+      onShowToast('Could not save courier partner.', 'error');
+    } finally {
+      setCpSaving(false);
+    }
+  };
+
   const handleSaveProductForm = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pTitle.trim() || pVariants.length === 0) {
@@ -1175,15 +1308,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     const vendorCode = vendorObj.vendorCode || 'V001';
 
     const cleanVariants: ProductVariant[] = pVariants.map((v, idx) => {
-      const price = Math.max(1, Number(v.price) || 100);
-      const mrp = Math.max(price, Number(v.mrp) || price);
+      const vendorPrice = Math.max(
+        1,
+        Number(v.vendorPrice ?? v.price) || 100
+      );
+      const sellingPrice = Math.max(
+        1,
+        Number(v.sellingPrice ?? v.price) || vendorPrice
+      );
+      const mrp = Math.max(sellingPrice, Number(v.mrp) || sellingPrice);
       const stock = Math.max(0, Number(v.stock) || 0);
       return {
         id: v.id || `var-${Date.now()}-${idx + 1}`,
         label: v.label.trim() || v.unit.trim() || `Variant ${idx + 1}`,
         unit: v.unit.trim() || v.label.trim() || '1 Unit',
         brand: v.brand.trim() || vendorName,
-        price,
+        vendorPrice,
+        sellingPrice,
+        price: sellingPrice,
         mrp,
         stock,
         sku: v.sku.trim() || `${vendorCode}-SKU-0${idx + 1}`,
@@ -1210,9 +1352,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       categoryId: pCategory,
       category: pCategory,
       subCategory: pSubCategory.trim() || 'General',
-      price: primary.price,
+      vendorPrice: primary.vendorPrice ?? primary.price,
+      sellingPrice: primary.sellingPrice ?? primary.price,
+      price: primary.sellingPrice ?? primary.price,
       mrp: primary.mrp,
       stock: totalStock,
+      sku: primary.sku,
       unit: primary.unit,
       moq: Math.max(1, Number(pMoq) || 1),
       inStock: totalStock > 0 && pIsActive,
@@ -1231,6 +1376,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       images: sanitizedGallery,
       artworkKey: pArtworkKey,
       popular: true,
+      productViews: editingProduct?.productViews ?? 0,
+      addToCartCount: editingProduct?.addToCartCount ?? 0,
+      unitsSold: editingProduct?.unitsSold ?? 0,
       createdAt: editingProduct?.createdAt || new Date().toISOString(),
     };
 
@@ -1284,6 +1432,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     const retDays = Number(videoRetentionDays) || 15;
 
     const cleanPhone = sSupportPhone.trim() || '+91 7830831124';
+    const cleanEmail = sPlatformEmail.trim() || 'support@hardwarehouse.in';
     const cleanAddress =
       sLocation.trim() || 'Railway Road, Dadri, Greater Noida, UP - 203207';
 
@@ -1293,6 +1442,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       supportPhone: cleanPhone,
       displayPhone: cleanPhone,
       platformSupportPhone: cleanPhone,
+      platformEmail: cleanEmail,
       whatsappNumber: waAdminNumber.replace(/\D/g, '') || '917830831124',
       location: cleanAddress,
       address: cleanAddress,
@@ -1577,6 +1727,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 id: 'products',
                 label: `Products (${products.length})`,
                 Icon: Package,
+              },
+              {
+                id: 'stock',
+                label: 'Stock Management',
+                Icon: Boxes,
+              },
+              {
+                id: 'analytics',
+                label: 'Analytics',
+                Icon: BarChart3,
               },
               {
                 id: 'notifications',
@@ -2167,19 +2327,37 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
                         {/* Packed Items Summary */}
                         <div className="bg-neutral-950 rounded-xl p-2.5 text-xs space-y-1">
-                          {subOrder.items.map((it, idx) => (
-                            <div
-                              key={`${subOrder.subOrderId}-${idx}`}
-                              className="flex justify-between text-neutral-300"
-                            >
-                              <span>
-                                {idx + 1}. {it.productName} ({it.variantLabel})
-                              </span>
-                              <span className="font-bold text-white">
-                                Qty: {it.qty}
-                              </span>
-                            </div>
-                          ))}
+                          {subOrder.items.map((it, idx) => {
+                            const isAvail = isOrderItemAvailable(it);
+                            return (
+                              <div
+                                key={`${subOrder.subOrderId}-${idx}`}
+                                className={`flex items-center justify-between gap-2 ${
+                                  isAvail ? 'text-neutral-300' : 'text-neutral-500'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <span className={isAvail ? '' : 'line-through'}>
+                                    {idx + 1}. {it.productName} ({it.variantLabel})
+                                  </span>
+                                  {!isAvail && (
+                                    <span className="px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-700/70 text-rose-300 text-[9.5px] font-bold">
+                                      Unavailable / Removed by Seller
+                                    </span>
+                                  )}
+                                </div>
+                                <span
+                                  className={`font-bold shrink-0 ${
+                                    isAvail
+                                      ? 'text-white'
+                                      : 'line-through text-neutral-500'
+                                  }`}
+                                >
+                                  Qty: {it.qty}
+                                </span>
+                              </div>
+                            );
+                          })}
                         </div>
 
                         {/* Approval / Rejection Controls */}
@@ -2563,10 +2741,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         {sub.status}
                                       </span>
                                     )}
+                                    {sub.status === 'Cancelled' && (
+                                      <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase">
+                                        {sub.cancellationReason || 'Cancelled'}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-xs font-bold text-neutral-300">
-                                      Sub-Total: {formatRupees(sub.grandTotal)} |
+                                      Selling Total: {formatRupees(sub.grandTotal)} ·
+                                      Vendor Base:{' '}
+                                      {formatRupees(getSubOrderVendorBaseTotal(sub))} ·
                                       COD: {formatRupees(sub.codBalanceToCollect)}
                                     </span>
                                     {onUpdateSubOrderStatus && (
@@ -2661,14 +2846,90 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       onClick={() => {
                                         generateInvoicePDF(subSnap);
                                         onShowToast(
-                                          `Downloaded Vendor Invoice PDF (${subSnap.invoiceNumber})!`,
+                                          `Downloaded Buyer Tax Invoice PDF (${subSnap.invoiceNumber})!`,
                                           'success'
                                         );
                                       }}
                                       className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white text-[11px] font-bold inline-flex items-center gap-1"
                                     >
                                       <Download className="w-3 h-3 text-[#E85D1A]" />
-                                      <span>{subSnap.invoiceNumber} PDF</span>
+                                      <span>Buyer Tax Invoice</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        generatePickupChallanPDF({
+                                          subOrder: sub,
+                                          masterOrder: order,
+                                          settings: {
+                                            ...settings,
+                                            courierPartners:
+                                              courierPartners.length > 0
+                                                ? courierPartners
+                                                : settings.courierPartners,
+                                          },
+                                          numBoxes:
+                                            courierDrafts[sub.subOrderId]
+                                              ?.numBoxes ??
+                                            sub.numBoxes ??
+                                            1,
+                                          priceMode: 'selling',
+                                        });
+                                        onShowToast(
+                                          `Downloaded Pickup Challan PDF (${sub.subOrderId})!`,
+                                          'success'
+                                        );
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>Pickup Challan</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        const vObj = vendors.find(
+                                          (v) =>
+                                            v.id === sub.vendorId ||
+                                            v.vendorId === sub.vendorId
+                                        );
+                                        generateInvoiceToVendorPDF({
+                                          subOrder: sub,
+                                          masterOrder: order,
+                                          settings,
+                                          vendorGstin: vObj?.gstin,
+                                        });
+                                        onShowToast(
+                                          `Downloaded Invoice to Vendor PDF (${sub.subOrderId})!`,
+                                          'success'
+                                        );
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-indigo-900/80 hover:bg-indigo-800 text-indigo-200 text-[11px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>Invoice to Vendor</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        generateAwbShippingLabelPDF({
+                                          subOrder: sub,
+                                          masterOrder: order,
+                                          settings,
+                                          courierPartners:
+                                            courierPartners.length > 0
+                                              ? courierPartners
+                                              : settings.courierPartners,
+                                        });
+                                        onShowToast(
+                                          `Downloaded AWB Label PDF (${sub.subOrderId})!`,
+                                          'success'
+                                        );
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <Printer className="w-3 h-3" />
+                                      <span>AWB Label PDF</span>
                                     </button>
                                     {onToggleSubOrderClaimHold && (
                                       <button
@@ -2702,29 +2963,138 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         </span>
                                       </button>
                                     )}
-                                    {sub.shippingLabelUnlocked && (
-                                      <button
-                                        type="button"
-                                        onClick={() =>
-                                          setSelectedShippingLabel({
-                                            subOrder: sub,
-                                            masterOrder: order,
-                                          })
-                                        }
-                                        className="h-7 px-2.5 rounded-lg bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
-                                      >
-                                        <Printer className="w-3 h-3" />
-                                        <span>Shipping Label</span>
-                                      </button>
-                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedShippingLabel({
+                                          subOrder: sub,
+                                          masterOrder: order,
+                                        })
+                                      }
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1"
+                                    >
+                                      <Eye className="w-3 h-3" />
+                                      <span>Preview AWB</span>
+                                    </button>
                                   </div>
                                 </div>
+                                {/* Sub-Order Item Availability Breakdown */}
+                                {Array.isArray(sub.items) && sub.items.length > 0 && (
+                                  <div className="bg-neutral-900/70 border border-neutral-800/80 rounded-lg p-2 space-y-1 text-[11px]">
+                                    {sub.items.map((it, itIdx) => {
+                                      const avail = isOrderItemAvailable(it);
+                                      const qty = Math.max(
+                                        1,
+                                        Number(it.qty || it.quantity || 1)
+                                      );
+                                      const sellingLine = Number(
+                                        it.total ??
+                                          it.subtotal ??
+                                          (it.sellingPrice ??
+                                            it.unitPrice ??
+                                            it.price ??
+                                            0) * qty
+                                      );
+                                      return (
+                                        <div
+                                          key={`${sub.subOrderId}-it-${itIdx}`}
+                                          className={`flex flex-wrap items-center justify-between gap-2 ${
+                                            avail
+                                              ? 'text-neutral-200'
+                                              : 'text-neutral-500'
+                                          }`}
+                                        >
+                                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                            <span
+                                              className={
+                                                avail ? 'font-semibold' : 'line-through'
+                                              }
+                                            >
+                                              {itIdx + 1}. {it.productName} (
+                                              {it.variantLabel || it.unit}) × {qty}
+                                            </span>
+                                            {!avail && (
+                                              <span className="px-1.5 py-0.5 rounded bg-rose-950 border border-rose-700/80 text-rose-300 text-[9.5px] font-extrabold">
+                                                Unavailable / Removed by Seller
+                                              </span>
+                                            )}
+                                          </div>
+                                          <span className="font-mono font-bold shrink-0">
+                                            {avail ? (
+                                              formatRupees(sellingLine)
+                                            ) : (
+                                              <>
+                                                <span className="line-through mr-1.5 text-neutral-600">
+                                                  {formatRupees(sellingLine)}
+                                                </span>
+                                                <span className="text-rose-400">
+                                                  ₹0
+                                                </span>
+                                              </>
+                                            )}
+                                          </span>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                                 {onUpdateOrderCourier && (
                                   <div className="pt-2 border-t border-neutral-800/80 flex flex-wrap items-center gap-2">
                                     <span className="text-[10px] font-bold uppercase text-neutral-400 inline-flex items-center gap-1">
                                       <Truck className="w-3 h-3 text-sky-400" />
                                       Courier / AWB:
                                     </span>
+                                    {courierPartners.length > 0 && (
+                                      <select
+                                        value={
+                                          courierPartners.find(
+                                            (cp) =>
+                                              cp.name.toLowerCase() ===
+                                              (
+                                                courierDrafts[sub.subOrderId]
+                                                  ?.courierName ??
+                                                sub.courierName ??
+                                                sub.logisticsPartner ??
+                                                ''
+                                              ).toLowerCase()
+                                          )?.id || ''
+                                        }
+                                        onChange={(e) => {
+                                          const picked = courierPartners.find(
+                                            (cp) => cp.id === e.target.value
+                                          );
+                                          if (!picked) return;
+                                          setCourierDrafts((prev) => ({
+                                            ...prev,
+                                            [sub.subOrderId]: {
+                                              courierName: picked.name,
+                                              courierLogoUrl: picked.logoUrl,
+                                              awbNumber:
+                                                prev[sub.subOrderId]
+                                                  ?.awbNumber ??
+                                                sub.awbNumber ??
+                                                sub.awbCode ??
+                                                '',
+                                              numBoxes:
+                                                prev[sub.subOrderId]
+                                                  ?.numBoxes ??
+                                                sub.numBoxes ??
+                                                1,
+                                            },
+                                          }));
+                                        }}
+                                        className="h-7 px-2 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-bold text-sky-300"
+                                      >
+                                        <option value="">
+                                          Select Partner...
+                                        </option>
+                                        {courierPartners.map((cp) => (
+                                          <option key={cp.id} value={cp.id}>
+                                            {cp.name} ({cp.code})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
                                     <input
                                       type="text"
                                       value={
@@ -2734,21 +3104,39 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         sub.logisticsPartner ??
                                         ''
                                       }
-                                      onChange={(e) =>
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        const matched = courierPartners.find(
+                                          (cp) =>
+                                            cp.name.toLowerCase() ===
+                                              val.trim().toLowerCase() ||
+                                            cp.code.toLowerCase() ===
+                                              val.trim().toLowerCase()
+                                        );
                                         setCourierDrafts((prev) => ({
                                           ...prev,
                                           [sub.subOrderId]: {
-                                            courierName: e.target.value,
+                                            courierName: val,
+                                            courierLogoUrl:
+                                              matched?.logoUrl ??
+                                              prev[sub.subOrderId]
+                                                ?.courierLogoUrl ??
+                                              sub.courierLogoUrl ??
+                                              '',
                                             awbNumber:
                                               prev[sub.subOrderId]?.awbNumber ??
                                               sub.awbNumber ??
                                               sub.awbCode ??
                                               '',
+                                            numBoxes:
+                                              prev[sub.subOrderId]?.numBoxes ??
+                                              sub.numBoxes ??
+                                              1,
                                           },
-                                        }))
-                                      }
-                                      placeholder="Courier Name (e.g. Delhivery)"
-                                      className="h-7 px-2.5 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] text-white w-44"
+                                        }));
+                                      }}
+                                      placeholder="Courier Name"
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] text-white w-36"
                                     />
                                     <input
                                       type="text"
@@ -2769,13 +3157,65 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                               sub.courierName ??
                                               sub.logisticsPartner ??
                                               '',
+                                            courierLogoUrl:
+                                              prev[sub.subOrderId]
+                                                ?.courierLogoUrl ??
+                                              sub.courierLogoUrl ??
+                                              '',
                                             awbNumber: e.target.value,
+                                            numBoxes:
+                                              prev[sub.subOrderId]?.numBoxes ??
+                                              sub.numBoxes ??
+                                              1,
                                           },
                                         }))
                                       }
                                       placeholder="AWB / Tracking No."
-                                      className="h-7 px-2.5 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-mono text-white w-44"
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-mono text-white w-40"
                                     />
+                                    <label className="inline-flex items-center gap-1 text-[10px] font-bold text-neutral-400">
+                                      <span>Boxes:</span>
+                                      <input
+                                        type="number"
+                                        min={1}
+                                        max={999}
+                                        value={
+                                          courierDrafts[sub.subOrderId]
+                                            ?.numBoxes ??
+                                          sub.numBoxes ??
+                                          1
+                                        }
+                                        onChange={(e) =>
+                                          setCourierDrafts((prev) => ({
+                                            ...prev,
+                                            [sub.subOrderId]: {
+                                              courierName:
+                                                prev[sub.subOrderId]
+                                                  ?.courierName ??
+                                                sub.courierName ??
+                                                sub.logisticsPartner ??
+                                                '',
+                                              courierLogoUrl:
+                                                prev[sub.subOrderId]
+                                                  ?.courierLogoUrl ??
+                                                sub.courierLogoUrl ??
+                                                '',
+                                              awbNumber:
+                                                prev[sub.subOrderId]
+                                                  ?.awbNumber ??
+                                                sub.awbNumber ??
+                                                sub.awbCode ??
+                                                '',
+                                              numBoxes: Math.max(
+                                                1,
+                                                Number(e.target.value) || 1
+                                              ),
+                                            },
+                                          }))
+                                        }
+                                        className="h-7 w-14 px-2 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-mono text-white text-center"
+                                      />
+                                    </label>
                                     <button
                                       type="button"
                                       disabled={
@@ -2789,19 +3229,38 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                             sub.courierName ||
                                             sub.logisticsPartner ||
                                             '',
+                                          courierLogoUrl:
+                                            sub.courierLogoUrl || '',
                                           awbNumber:
                                             sub.awbNumber || sub.awbCode || '',
+                                          numBoxes: sub.numBoxes || 1,
                                         };
+                                        const matchedCp = courierPartners.find(
+                                          (cp) =>
+                                            cp.name.toLowerCase() ===
+                                              draft.courierName
+                                                .trim()
+                                                .toLowerCase() ||
+                                            cp.code.toLowerCase() ===
+                                              draft.courierName
+                                                .trim()
+                                                .toLowerCase()
+                                        );
                                         setSavingCourierKey(sub.subOrderId);
                                         try {
                                           await onUpdateOrderCourier({
                                             masterOrderId: order.orderId,
                                             subOrderId: sub.subOrderId,
                                             courierName: draft.courierName,
+                                            courierLogoUrl:
+                                              draft.courierLogoUrl ||
+                                              matchedCp?.logoUrl ||
+                                              '',
                                             awbNumber: draft.awbNumber,
+                                            numBoxes: draft.numBoxes || 1,
                                           });
                                           onShowToast(
-                                            `Saved Courier & AWB for ${sub.subOrderId}`,
+                                            `Saved Courier, Logo, AWB & Boxes for ${sub.subOrderId}`,
                                             'success'
                                           );
                                         } catch {
@@ -3179,61 +3638,134 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                {filteredProducts.map((p) => (
-                  <div
-                    key={p.id}
-                    className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 flex gap-3.5"
-                  >
-                    <div className="w-16 h-16 rounded-xl bg-neutral-800 p-1.5 shrink-0">
-                      <ProductImage
-                        imageUrl={p.imageUrl}
-                        artworkKey={p.artworkKey}
-                        alt={p.name}
-                        className="w-full h-full object-contain"
-                      />
-                    </div>
+                {filteredProducts.map((p) => {
+                  const vBase =
+                    typeof p.vendorPrice === 'number' && p.vendorPrice > 0
+                      ? p.vendorPrice
+                      : p.price;
+                  const sPrice =
+                    typeof p.sellingPrice === 'number' && p.sellingPrice > 0
+                      ? p.sellingPrice
+                      : p.price;
+                  const marginAmt = sPrice - vBase;
+                  const marginPct =
+                    vBase > 0 ? Math.round((marginAmt / vBase) * 100) : 0;
 
-                    <div className="flex-1 min-w-0 space-y-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <h3 className="text-xs sm:text-sm font-bold text-white line-clamp-1">
-                            {p.name}
-                          </h3>
-                          <p className="text-[11px] text-neutral-400 truncate">
-                            Vendor:{' '}
-                            <strong className="text-amber-400">
-                              [{p.vendorCode || 'V001'}] {p.vendorName}
-                            </strong>{' '}
-                            · {p.variants?.length || 1} Variant(s)
-                          </p>
+                  return (
+                    <div
+                      key={p.id}
+                      className="bg-neutral-900 border border-neutral-800 rounded-2xl p-3.5 flex gap-3.5"
+                    >
+                      <div className="w-16 h-16 rounded-xl bg-neutral-800 p-1.5 shrink-0">
+                        <ProductImage
+                          imageUrl={p.imageUrl}
+                          artworkKey={p.artworkKey}
+                          alt={p.name}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <h3 className="text-xs sm:text-sm font-bold text-white line-clamp-1">
+                              {p.name}
+                            </h3>
+                            <p className="text-[11px] text-neutral-400 truncate">
+                              Vendor:{' '}
+                              <strong className="text-amber-400">
+                                [{p.vendorCode || 'V001'}] {p.vendorName}
+                              </strong>{' '}
+                              · {p.variants?.length || 1} Variant(s) · Stock:{' '}
+                              <strong className="text-white">{p.stock}</strong>
+                            </p>
+                          </div>
+                          <span className="text-xs font-extrabold text-[#E85D1A] shrink-0">
+                            Selling: ₹{sPrice}
+                          </span>
                         </div>
-                        <span className="text-xs font-extrabold text-[#E85D1A] shrink-0">
-                          ₹{p.price}
-                        </span>
-                      </div>
 
-                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => openEditProduct(p)}
-                          className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-[11px] font-semibold flex items-center gap-1"
-                        >
-                          <Edit3 className="w-3 h-3" />
-                          <span>Edit &amp; Variants</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteProduct(p)}
-                          className="h-7 px-2 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-[11px] font-semibold ml-auto"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                        {/* Dual Pricing & Admin Margin Badge Row */}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                          <span className="px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 font-semibold">
+                            Vendor Base: <strong className="text-white">₹{vBase}</strong>
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-orange-950/60 border border-orange-800/60 text-orange-300 font-semibold">
+                            Customer Selling: <strong className="text-[#E85D1A]">₹{sPrice}</strong>
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded font-bold ${
+                              marginAmt > 0
+                                ? 'bg-emerald-950/70 border border-emerald-800/60 text-emerald-300'
+                                : 'bg-neutral-800 text-neutral-400'
+                            }`}
+                          >
+                            Margin: {marginAmt >= 0 ? `+₹${marginAmt}` : `-₹${Math.abs(marginAmt)}`} ({marginPct}%)
+                          </span>
+                          {p.hsnCode && (
+                            <span className="px-2 py-0.5 rounded bg-neutral-800 text-neutral-400 font-mono">
+                              HSN: {p.hsnCode}
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditProduct(p)}
+                            className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-200 text-[11px] font-semibold flex items-center gap-1"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            <span>Set Selling Price &amp; Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteProduct(p)}
+                            className="h-7 px-2 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-[11px] font-semibold ml-auto"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
+          </div>
+        )}
+
+        {/* ==================== TAB 5B: QUICK INLINE STOCK MANAGEMENT ==================== */}
+        {activeTab === 'stock' && (
+          <div className="bg-white text-neutral-900 rounded-2xl p-4 sm:p-5 shadow-xl">
+            <QuickStockManagementTab
+              isSuperAdmin={true}
+              products={products}
+              vendors={vendors}
+              onUpdateStockInline={async (params) => {
+                if (onUpdateStockInline) {
+                  await onUpdateStockInline(params);
+                } else {
+                  await onUpdateProduct(params.productId, {
+                    stock: params.newStock,
+                    inStock: params.newStock > 0,
+                  });
+                }
+              }}
+              onShowToast={onShowToast}
+            />
+          </div>
+        )}
+
+        {/* ==================== TAB 5C: PRODUCT ANALYTICS DASHBOARD ==================== */}
+        {activeTab === 'analytics' && (
+          <div className="bg-white text-neutral-900 rounded-2xl p-4 sm:p-5 shadow-xl">
+            <ProductAnalyticsTab
+              isSuperAdmin={true}
+              products={products}
+              orders={orders}
+              vendors={vendors}
+            />
           </div>
         )}
 
@@ -3733,10 +4265,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
-                    Platform Address (Hub &amp; Customer Bills)
+                    Platform Address (Hub &amp; Invoices)
                   </label>
                   <input
                     type="text"
@@ -3744,6 +4276,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     value={sLocation}
                     onChange={(e) => setSLocation(e.target.value)}
                     placeholder="Railway Road, Dadri, Greater Noida, UP - 203207"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Platform Official Email (PDF Invoices)
+                  </label>
+                  <input
+                    type="email"
+                    value={sPlatformEmail}
+                    onChange={(e) => setSPlatformEmail(e.target.value)}
+                    placeholder="support@hardwarehouse.in"
                     className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
                   />
                 </div>
@@ -3764,7 +4308,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               {/* Brand Logo Upload & URL */}
               <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2">
                 <label className="block text-xs font-semibold text-neutral-300">
-                  Brand Logo (Upload Image or Paste URL)
+                  Brand Logo — Shown on All 4 PDFs (Upload Image or Paste URL)
                 </label>
                 <div className="flex items-center gap-2">
                   <input
@@ -3791,6 +4335,129 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                       className="hidden"
                     />
                   </label>
+                </div>
+              </div>
+
+              {/* Dynamic Courier Partners Manager (`courier_partners`) */}
+              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h4 className="text-xs font-extrabold text-white flex items-center gap-1.5">
+                      <Truck className="w-4 h-4 text-sky-400" />
+                      <span>Dynamic Courier Partners &amp; Logos (AWB &amp; Pickup Challan)</span>
+                    </h4>
+                    <p className="text-[11px] text-neutral-400 mt-0.5">
+                      Add courier partners (Delhivery, Shiprocket, Blue Dart, DTDC, Xpressbees, etc.) with optional logos. Assigned partner logo automatically prints on AWB Labels &amp; Pickup Challans.
+                    </p>
+                  </div>
+                </div>
+
+                {/* Add / Edit Courier Partner Row */}
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+                  <input
+                    type="text"
+                    value={cpName}
+                    onChange={(e) => setCpName(e.target.value)}
+                    placeholder="Courier Name (e.g. Blue Dart)"
+                    className="sm:col-span-3 h-9 px-3 rounded-lg bg-neutral-900 border border-neutral-800 text-xs text-white"
+                  />
+                  <input
+                    type="text"
+                    value={cpCode}
+                    onChange={(e) => setCpCode(e.target.value.toUpperCase())}
+                    placeholder="Code (e.g. BLUEDART)"
+                    className="sm:col-span-2 h-9 px-3 rounded-lg bg-neutral-900 border border-neutral-800 text-xs font-mono text-white"
+                  />
+                  <input
+                    type="url"
+                    value={cpLogoUrl}
+                    onChange={(e) => setCpLogoUrl(e.target.value)}
+                    placeholder="Logo URL (optional)"
+                    className="sm:col-span-4 h-9 px-3 rounded-lg bg-neutral-900 border border-neutral-800 text-xs text-white"
+                  />
+                  <div className="sm:col-span-3 flex items-center gap-1.5">
+                    <label
+                      className={`h-9 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-[11px] font-bold text-white inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+                        cpUploading ? 'opacity-60 pointer-events-none' : ''
+                      }`}
+                    >
+                      <ImagePlus className="w-3.5 h-3.5 text-sky-400" />
+                      <span>{cpUploading ? '...' : 'Logo'}</span>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        disabled={cpUploading}
+                        onChange={handleCourierLogoUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      disabled={cpSaving}
+                      onClick={handleSaveCourierPartnerForm}
+                      className="flex-1 h-9 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                    >
+                      {cpSaving ? 'Saving...' : cpEditId ? 'Update' : 'Add Partner'}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Configured Courier Partners List */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {courierPartners.map((cp) => (
+                    <div
+                      key={cp.id}
+                      className="flex items-center justify-between gap-2 bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-2"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {cp.logoUrl ? (
+                          <img
+                            src={cp.logoUrl}
+                            alt={cp.name}
+                            className="h-7 w-14 object-contain rounded bg-white p-0.5 shrink-0"
+                          />
+                        ) : (
+                          <span className="h-7 px-2 rounded bg-neutral-800 border border-neutral-700 text-[10px] font-mono font-extrabold text-sky-300 inline-flex items-center shrink-0">
+                            {cp.code}
+                          </span>
+                        )}
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-white truncate">
+                            {cp.name}
+                          </p>
+                          <p className="text-[10px] font-mono text-neutral-500 truncate">
+                            {cp.code} · {cp.logoUrl ? 'Logo Set' : 'Text Badge'}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCpEditId(cp.id);
+                            setCpName(cp.name);
+                            setCpCode(cp.code);
+                            setCpLogoUrl(cp.logoUrl);
+                          }}
+                          className="h-6 px-2 rounded bg-neutral-800 hover:bg-neutral-700 text-[10px] font-bold text-neutral-200 cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        {onDeleteCourierPartner && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await onDeleteCourierPartner(cp.id);
+                              onShowToast(`Removed ${cp.name}`, 'info');
+                            }}
+                            className="h-6 px-1.5 rounded bg-rose-950/80 hover:bg-rose-900 text-rose-300 text-[10px] font-bold cursor-pointer"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
 
@@ -4596,117 +5263,280 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 onNotify={onShowToast}
               />
 
-              {/* Variants Editor */}
-              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-white">
-                    Dynamic Variants ({pVariants.length})
-                  </span>
+              {/* Variants Editor with Dual Pricing (Vendor Base Price + Customer Selling Price & Admin Markup) */}
+              <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3.5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-bold text-white">
+                      Dual Pricing &amp; Dynamic Variants ({pVariants.length})
+                    </span>
+                    <p className="text-[11px] text-neutral-400">
+                      Vendors only see <strong className="text-neutral-200">Vendor Base Price</strong>. Customers only see <strong className="text-[#E85D1A]">Customer Selling Price</strong>.
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() =>
-                      setPVariants((prev) => [
-                        ...prev,
-                        {
-                          id: `var-${Date.now()}-${prev.length + 1}`,
-                          label: `Size ${prev.length + 1}`,
-                          unit: '1 Box',
-                          brand: IN_HOUSE_VENDOR_NAME,
-                          price: 250,
-                          mrp: 300,
-                          stock: 40,
-                          sku: `HH-SKU-0${prev.length + 1}`,
-                        },
-                      ])
+                      setPVariants((prev) => {
+                        const baseRef = prev[0]?.vendorPrice ?? prev[0]?.price ?? 220;
+                        const sellRef = prev[0]?.sellingPrice ?? prev[0]?.price ?? 250;
+                        return [
+                          ...prev,
+                          {
+                            id: `var-${Date.now()}-${prev.length + 1}`,
+                            label: `Size ${prev.length + 1}`,
+                            unit: '1 Box',
+                            brand: IN_HOUSE_VENDOR_NAME,
+                            vendorPrice: baseRef,
+                            sellingPrice: sellRef,
+                            price: sellRef,
+                            mrp: Math.max(sellRef + 50, 300),
+                            stock: 40,
+                            sku: `HH-SKU-0${prev.length + 1}`,
+                          },
+                        ];
+                      })
                     }
-                    className="h-7 px-2.5 rounded-lg bg-[#E85D1A] text-white text-[11px] font-bold flex items-center gap-1"
+                    className="h-7 px-2.5 rounded-lg bg-[#E85D1A] text-white text-[11px] font-bold flex items-center gap-1 self-start sm:self-auto"
                   >
                     <Plus className="w-3 h-3" />
                     <span>Add Variant</span>
                   </button>
                 </div>
-                {pVariants.map((v, idx) => (
-                  <div
-                    key={v.id}
-                    className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-neutral-900 p-2 rounded-lg border border-neutral-800"
-                  >
-                    <input
-                      type="text"
-                      value={v.label}
-                      onChange={(e) =>
-                        setPVariants((prev) =>
-                          prev.map((x, i) =>
-                            i === idx
-                              ? {
-                                  ...x,
-                                  label: e.target.value,
-                                  unit: e.target.value,
-                                }
-                              : x
-                          )
-                        )
-                      }
-                      placeholder="Size / Label"
-                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
-                    />
-                    <input
-                      type="text"
-                      value={v.brand}
-                      onChange={(e) =>
-                        setPVariants((prev) =>
-                          prev.map((x, i) =>
-                            i === idx ? { ...x, brand: e.target.value } : x
-                          )
-                        )
-                      }
-                      placeholder="Brand"
-                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
-                    />
-                    <input
-                      type="number"
-                      value={v.price}
-                      onChange={(e) =>
-                        setPVariants((prev) =>
-                          prev.map((x, i) =>
-                            i === idx
-                              ? { ...x, price: Number(e.target.value) }
-                              : x
-                          )
-                        )
-                      }
-                      placeholder="Price"
-                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
-                    />
-                    <input
-                      type="number"
-                      value={v.stock}
-                      onChange={(e) =>
-                        setPVariants((prev) =>
-                          prev.map((x, i) =>
-                            i === idx
-                              ? { ...x, stock: Number(e.target.value) }
-                              : x
-                          )
-                        )
-                      }
-                      placeholder="Stock"
-                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
-                    />
-                    <input
-                      type="text"
-                      value={v.sku}
-                      onChange={(e) =>
-                        setPVariants((prev) =>
-                          prev.map((x, i) =>
-                            i === idx ? { ...x, sku: e.target.value } : x
-                          )
-                        )
-                      }
-                      placeholder="SKU"
-                      className="h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
-                    />
+
+                {/* Quick Admin Markup % Helper */}
+                <div className="bg-neutral-900/90 border border-neutral-800 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-[11px] text-neutral-300 font-semibold flex items-center gap-1.5">
+                    <Percent className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Quick Admin Markup Helper:</span>
                   </div>
-                ))}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      max={500}
+                      step="0.5"
+                      value={pMarkupPercent}
+                      onChange={(e) => setPMarkupPercent(e.target.value)}
+                      className="w-16 h-7 px-2 rounded-lg bg-neutral-950 border border-neutral-700 text-xs font-bold text-white text-center"
+                    />
+                    <span className="text-xs font-bold text-neutral-400">%</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const pct = Math.max(0, Number(pMarkupPercent) || 0);
+                        setPVariants((prev) =>
+                          prev.map((v) => {
+                            const base = Math.max(
+                              1,
+                              Number(v.vendorPrice ?? v.price) || 100
+                            );
+                            const nextSell = Math.max(
+                              base,
+                              Math.round(base * (1 + pct / 100))
+                            );
+                            return {
+                              ...v,
+                              vendorPrice: base,
+                              sellingPrice: nextSell,
+                              price: nextSell,
+                              mrp: Math.max(v.mrp || nextSell, nextSell),
+                            };
+                          })
+                        );
+                        onShowToast(
+                          `Applied +${pct}% markup over Vendor Base Price across all variants!`,
+                          'info'
+                        );
+                      }}
+                      className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold"
+                    >
+                      Apply % Markup to All
+                    </button>
+                  </div>
+                </div>
+
+                {pVariants.map((v, idx) => {
+                  const vBase = Number(v.vendorPrice ?? v.price) || 0;
+                  const vSell = Number(v.sellingPrice ?? v.price) || 0;
+                  const marginRs = vSell - vBase;
+                  const marginPct =
+                    vBase > 0 ? Math.round((marginRs / vBase) * 100) : 0;
+
+                  return (
+                    <div
+                      key={v.id}
+                      className="bg-neutral-900 p-2.5 rounded-xl border border-neutral-800 space-y-2"
+                    >
+                      <div className="grid grid-cols-2 sm:grid-cols-6 gap-2">
+                        <div className="col-span-2 sm:col-span-2">
+                          <label className="block text-[10px] font-semibold text-neutral-400 mb-0.5">
+                            Size / Variant Label
+                          </label>
+                          <input
+                            type="text"
+                            value={v.label}
+                            onChange={(e) =>
+                              setPVariants((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx
+                                    ? {
+                                        ...x,
+                                        label: e.target.value,
+                                        unit: e.target.value,
+                                      }
+                                    : x
+                                )
+                              )
+                            }
+                            placeholder="Size / Label"
+                            className="w-full h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-semibold text-neutral-400 mb-0.5">
+                            Brand
+                          </label>
+                          <input
+                            type="text"
+                            value={v.brand}
+                            onChange={(e) =>
+                              setPVariants((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, brand: e.target.value } : x
+                                )
+                              )
+                            }
+                            placeholder="Brand"
+                            className="w-full h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-amber-400 mb-0.5">
+                            Vendor Base (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={v.vendorPrice ?? v.price}
+                            onChange={(e) => {
+                              const nextBase = Number(e.target.value);
+                              setPVariants((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx
+                                    ? {
+                                        ...x,
+                                        vendorPrice: nextBase,
+                                      }
+                                    : x
+                                )
+                              );
+                            }}
+                            placeholder="Vendor Base"
+                            className="w-full h-8 px-2 rounded bg-neutral-950 border border-amber-700/60 text-xs font-bold text-amber-300"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold text-orange-400 mb-0.5">
+                            Selling Price (₹)
+                          </label>
+                          <input
+                            type="number"
+                            min={1}
+                            value={v.sellingPrice ?? v.price}
+                            onChange={(e) => {
+                              const nextSell = Number(e.target.value);
+                              setPVariants((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx
+                                    ? {
+                                        ...x,
+                                        sellingPrice: nextSell,
+                                        price: nextSell,
+                                      }
+                                    : x
+                                )
+                              );
+                            }}
+                            placeholder="Selling Price"
+                            className="w-full h-8 px-2 rounded bg-neutral-950 border border-orange-600/70 text-xs font-bold text-white"
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5 col-span-2 sm:col-span-1">
+                          <div>
+                            <label className="block text-[10px] font-semibold text-neutral-400 mb-0.5">
+                              Stock
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              value={v.stock}
+                              onChange={(e) =>
+                                setPVariants((prev) =>
+                                  prev.map((x, i) =>
+                                    i === idx
+                                      ? { ...x, stock: Number(e.target.value) }
+                                      : x
+                                  )
+                                )
+                              }
+                              placeholder="Stock"
+                              className="w-full h-8 px-2 rounded bg-neutral-950 border border-neutral-800 text-xs text-white"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-neutral-400 mb-0.5">
+                              SKU
+                            </label>
+                            <input
+                              type="text"
+                              value={v.sku}
+                              onChange={(e) =>
+                                setPVariants((prev) =>
+                                  prev.map((x, i) =>
+                                    i === idx ? { ...x, sku: e.target.value } : x
+                                  )
+                                )
+                              }
+                              placeholder="SKU"
+                              className="w-full h-8 px-1.5 rounded bg-neutral-950 border border-neutral-800 text-[11px] font-mono text-white"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] pt-0.5">
+                        <span className="text-neutral-400">
+                          Admin Margin on Variant:{' '}
+                          <strong
+                            className={
+                              marginRs >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                            }
+                          >
+                            {marginRs >= 0
+                              ? `+₹${marginRs}`
+                              : `-₹${Math.abs(marginRs)}`}{' '}
+                            ({marginPct}%)
+                          </strong>
+                        </span>
+                        {pVariants.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPVariants((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              )
+                            }
+                            className="text-rose-400 hover:text-rose-300 font-semibold flex items-center gap-1"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                            <span>Remove</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
 
               <div className="pt-2 flex justify-end gap-2">

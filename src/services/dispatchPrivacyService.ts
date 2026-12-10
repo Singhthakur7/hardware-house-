@@ -144,6 +144,34 @@ export function extractCityStatePincode(
   return tail;
 }
 
+export function getPlatformEmail(
+  settings?: Partial<StoreSettings> | null
+): string {
+  const raw = (settings?.platformEmail || '').trim();
+  return raw || 'support@hardwarehouse.in';
+}
+
+export function extractPincode(
+  fullAddress?: string,
+  explicitPincode?: string
+): string {
+  const cleanExplicit = String(explicitPincode || '').replace(/\D/g, '');
+  if (cleanExplicit.length === 6) return cleanExplicit;
+  const match = String(fullAddress || '').match(/\b(\d{6})\b/);
+  return match ? match[1] : '';
+}
+
+/**
+ * Masks a buyer mobile number as XXXXXX1234 (strictly showing only last 4 digits)
+ * for Pickup Challan and masked buyer contact displays.
+ */
+export function maskBuyerPhoneLast4(phone?: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (digits.length < 4) return 'XXXXXXXXXX';
+  const last4 = digits.slice(-4);
+  return `XXXXXX${last4}`;
+}
+
 export function formatMaskedBuyerPhone(
   settings?: Partial<StoreSettings> | null
 ): string {

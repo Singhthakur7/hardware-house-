@@ -3,7 +3,9 @@ import {
   AlertTriangle,
   ArrowLeft,
   BadgeIndianRupee,
+  BarChart3,
   BellRing,
+  Boxes,
   CheckCircle2,
   Download,
   Edit3,
@@ -62,6 +64,8 @@ import {
   openExternalSafe,
 } from '../services/storeService';
 import {
+  getSubOrderVendorBaseTotal,
+  isOrderItemAvailable,
   isRtoStatus,
   RTO_REASON_PRESETS,
 } from '../services/commissionService';
@@ -73,6 +77,9 @@ import {
 } from '../services/dispatchPrivacyService';
 import {
   ensureSubOrderInvoiceSnapshot,
+  generateAwbShippingLabelPDF,
+  generateInvoiceToVendorPDF,
+  generatePickupChallanPDF,
   generateVendorDispatchSlipPDF,
 } from '../services/invoiceService';
 import {
@@ -84,8 +91,17 @@ import { OrderTrackingTimeline } from '../components/OrderTrackingTimeline';
 import { ShippingLabelModal } from '../components/ShippingLabelModal';
 import { VendorEarningsTab } from '../components/VendorEarningsTab';
 import { MultiImageUploader } from '../components/MultiImageUploader';
+import { QuickStockManagementTab } from '../components/QuickStockManagementTab';
+import { ProductAnalyticsTab } from '../components/ProductAnalyticsTab';
 
-type VendorTab = 'overview' | 'orders' | 'earnings' | 'products' | 'profile';
+type VendorTab =
+  | 'overview'
+  | 'orders'
+  | 'earnings'
+  | 'products'
+  | 'stock'
+  | 'analytics'
+  | 'profile';
 
 interface VendorAdminPortalProps {
   vendors: Vendor[];
@@ -116,11 +132,34 @@ interface VendorAdminPortalProps {
     masterOrderId: string,
     subOrderId: string
   ) => Promise<{ restockedUnits: number; alreadyRestocked: boolean }>;
+  onConfirmSubOrderStock?: (params: {
+    masterOrderId: string;
+    subOrderId: string;
+    itemAvailabilities: Record<number, 'available' | 'not_available'>;
+  }) => Promise<{
+    allUnavailable: boolean;
+    availableCount: number;
+    unavailableCount: number;
+    recalculatedVendorSubtotal: number;
+    recalculatedGrandTotal: number;
+    recalculatedCodBalance: number;
+  }>;
   onUpdateVendorOrderStatus: (
     order: Order,
     vendorId: string,
     status: VendorItemStatus
   ) => Promise<void>;
+  onUpdateStockInline?: (params: {
+    productId: string;
+    newStock: number;
+    variantId?: string;
+    sku?: string;
+  }) => Promise<void>;
+  onUpdateSubOrderBoxes?: (params: {
+    masterOrderId: string;
+    subOrderId: string;
+    numBoxes: number;
+  }) => Promise<void>;
   onShowToast: (text: string, type?: 'success' | 'info' | 'error') => void;
 }
 
@@ -167,6 +206,9 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   onUploadSubOrderVideo,
   onUpdateSubOrderStatus,
   onRestockSubOrder,
+  onConfirmSubOrderStock,
+  onUpdateStockInline,
+  onUpdateSubOrderBoxes,
   onShowToast,
 }) => {
   const [loggedInVendorId, setLoggedInVendorId] = useState<string | null>(() =>
@@ -179,7 +221,17 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
 
   const [activeTab, setActiveTab] = useState<VendorTab>('overview');
   const [productSearch, setProductSearch] = useState('');
-  const [orderListFilter, setOrderListFilter] = useState<'all' | 'rto'>('all');
+  const [orderListFilter, setOrderListFilter] = useState<
+    | 'all'
+    | 'new'
+    | 'packed'
+    | 'in_transit'
+    | 'paid'
+    | 'delivered'
+    | 'rto'
+    | 'cancelled'
+  >('all');
+  const [ratingsInfoOpen, setRatingsInfoOpen] = useState(false);
   const [rtoTarget, setRtoTarget] = useState<{
     masterOrderId: string;
     subOrderId: string;
@@ -195,6 +247,18 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   const [videoUploadingMap, setVideoUploadingMap] = useState<
     Record<string, number | undefined>
   >({});
+
+  // Per-item stock availability draft selections & confirmation loading map by subOrderId
+  const [stockDraftsMap, setStockDraftsMap] = useState<
+    Record<string, Record<number, 'available' | 'not_available'>>
+  >({});
+  const [confirmingStockMap, setConfirmingStockMap] = useState<
+    Record<string, boolean>
+  >({});
+  // Editable No. of Boxes per sub-order before downloading Pickup Challan / AWB
+  const [boxCountDrafts, setBoxCountDrafts] = useState<Record<string, number>>(
+    {}
+  );
 
   const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [pushPerm, setPushPerm] = useState<PushPermissionStatus>(() =>
@@ -336,29 +400,151 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   }, [orders, activeVendor]);
 
   const vendorStats = useMemo(() => {
-    const lowOrOutOfStock = myProducts.filter(
-      (p) => !p.inStock || p.stock <= 5
+    const outOfStockCount = myProducts.filter(
+      (p) => !p.inStock || p.stock <= 0
     ).length;
-    const totalSales = mySubOrders.reduce((sum, entry) => {
-      if (entry.masterOrder.orderStatus === 'Cancelled') return sum;
-      return sum + entry.subOrder.subtotal;
+    const lowOrOutOfStock = myProducts.filter(
+      (p) => !p.inStock || p.stock <= 10
+    ).length;
+
+    // Count low-stock SKUs across all variants (<= 10 units remaining)
+    const lowStockSkus = myProducts.reduce((acc, p) => {
+      if (p.variants && p.variants.length > 0) {
+        return (
+          acc +
+          p.variants.filter((v) => (Number(v.stock) || 0) <= 10).length
+        );
+      }
+      return acc + ((Number(p.stock) || 0) <= 10 ? 1 : 0);
     }, 0);
+
+    const totalSales = mySubOrders.reduce((sum, entry) => {
+      if (
+        entry.masterOrder.orderStatus === 'Cancelled' ||
+        entry.subOrder.status === 'Cancelled' ||
+        isRtoStatus(entry.subOrder.status)
+      ) {
+        return sum;
+      }
+      return sum + getSubOrderVendorBaseTotal(entry.subOrder);
+    }, 0);
+
+    const deliveredSales = mySubOrders.reduce((sum, entry) => {
+      if (entry.subOrder.status !== 'Delivered') return sum;
+      return sum + getSubOrderVendorBaseTotal(entry.subOrder);
+    }, 0);
+
+    const newCount = mySubOrders.filter(
+      (e) =>
+        e.masterOrder.orderStatus !== 'Cancelled' &&
+        (e.subOrder.status === 'New Order' ||
+          e.subOrder.status === 'Pending Video Approval' ||
+          e.subOrder.status === 'Video Rejected')
+    ).length;
+
+    const packedCount = mySubOrders.filter(
+      (e) =>
+        e.masterOrder.orderStatus !== 'Cancelled' &&
+        (e.subOrder.status === 'Packed' ||
+          e.subOrder.status === 'Ready for Dispatch')
+    ).length;
+
+    const inTransitCount = mySubOrders.filter(
+      (e) =>
+        e.masterOrder.orderStatus !== 'Cancelled' &&
+        e.subOrder.status === 'In Transit'
+    ).length;
+
+    const paidCount = mySubOrders.filter(
+      (e) =>
+        e.masterOrder.orderStatus !== 'Cancelled' &&
+        !isRtoStatus(e.subOrder.status) &&
+        e.subOrder.status !== 'Cancelled' &&
+        ((e.subOrder.codBalanceToCollect ?? 0) <= 0 ||
+          e.subOrder.status === 'Delivered')
+    ).length;
+
+    const deliveredCount = mySubOrders.filter(
+      (e) => e.subOrder.status === 'Delivered'
+    ).length;
+
+    const rtoCount = mySubOrders.filter((e) =>
+      isRtoStatus(e.subOrder.status)
+    ).length;
+
+    const cancelledCount = mySubOrders.filter(
+      (e) =>
+        e.subOrder.status === 'Cancelled' ||
+        e.masterOrder.orderStatus === 'Cancelled'
+    ).length;
+
     const pendingVideoCount = mySubOrders.filter(
       (e) =>
         e.subOrder.status === 'New Order' ||
         e.subOrder.status === 'Video Rejected'
     ).length;
+
     const readyToDispatchCount = mySubOrders.filter(
       (e) => e.subOrder.status === 'Ready for Dispatch'
     ).length;
 
+    // Dynamic Seller Phase & Rating calculation based on delivered orders and low RTO/cancellation rate
+    const totalOutcomeOrders = deliveredCount + rtoCount + cancelledCount;
+    const issueRate =
+      totalOutcomeOrders > 0
+        ? ((rtoCount + cancelledCount) / totalOutcomeOrders) * 100
+        : 0;
+
+    let sellerPhase: 1 | 2 | 3 = 1;
+    let nextPhaseLabel = 'Phase 2';
+    let phaseProgressPct = 35;
+    let ordersNeededForNext = Math.max(0, 5 - deliveredCount);
+
+    if (deliveredCount >= 25 && issueRate <= 15) {
+      sellerPhase = 3;
+      nextPhaseLabel = 'Phase 3 (Top Tier Unlocked)';
+      phaseProgressPct = 100;
+      ordersNeededForNext = 0;
+    } else if (deliveredCount >= 5 || mySubOrders.length >= 3 || myProducts.length >= 4) {
+      sellerPhase = 2;
+      nextPhaseLabel = 'Phase 3';
+      phaseProgressPct = Math.min(
+        95,
+        Math.max(45, Math.round((deliveredCount / 25) * 100))
+      );
+      ordersNeededForNext = Math.max(0, 25 - deliveredCount);
+    } else {
+      sellerPhase = 1;
+      nextPhaseLabel = 'Phase 2';
+      phaseProgressPct = Math.min(
+        90,
+        Math.max(20, Math.round((deliveredCount / 5) * 100))
+      );
+      ordersNeededForNext = Math.max(0, 5 - deliveredCount);
+    }
+
     return {
       totalProducts: myProducts.length,
+      outOfStockCount,
       lowOrOutOfStock,
+      lowStockSkus,
       totalSubOrders: mySubOrders.length,
       totalSales,
+      deliveredSales,
+      newCount,
+      packedCount,
+      inTransitCount,
+      paidCount,
+      deliveredCount,
+      rtoCount,
+      cancelledCount,
       pendingVideoCount,
       readyToDispatchCount,
+      sellerPhase,
+      nextPhaseLabel,
+      phaseProgressPct,
+      ordersNeededForNext,
+      issueRate: Math.round(issueRate * 10) / 10,
     };
   }, [myProducts, mySubOrders]);
 
@@ -511,7 +697,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     }
   };
 
-  // --- Own Product CRUD with Multi-Variants ---
+  // --- Own Product CRUD with Multi-Variants (Strict Vendor Base Price Only) ---
   const openAddProduct = () => {
     if (!activeVendor) return;
     setEditingProduct(null);
@@ -529,6 +715,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         label: 'Standard Pack',
         unit: '1 Box',
         brand: activeVendor.shopName,
+        vendorPrice: 250,
+        sellingPrice: 250,
         price: 250,
         mrp: 320,
         stock: 40,
@@ -555,19 +743,36 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     setPImages(existingGallery);
     setPArtworkKey(product.artworkKey);
     setPDescription(product.description);
+    const fallbackVendorBase =
+      typeof product.vendorPrice === 'number' && product.vendorPrice > 0
+        ? product.vendorPrice
+        : product.price;
     setPVariants(
       product.variants && product.variants.length > 0
-        ? product.variants.map((v) => ({ ...v }))
+        ? product.variants.map((v) => {
+            const vBase =
+              typeof v.vendorPrice === 'number' && v.vendorPrice > 0
+                ? v.vendorPrice
+                : fallbackVendorBase || v.price;
+            return {
+              ...v,
+              vendorPrice: vBase,
+            };
+          })
         : [
             {
               id: `${product.id}-default`,
               label: product.unit,
               unit: product.unit,
               brand: activeVendor.shopName,
-              price: product.price,
+              vendorPrice: fallbackVendorBase,
+              sellingPrice: product.sellingPrice ?? product.price,
+              price: product.sellingPrice ?? product.price,
               mrp: product.mrp,
               stock: product.stock,
-              sku: `${activeVendor.vendorCode}-${product.id.slice(-4).toUpperCase()}`,
+              sku:
+                product.sku ||
+                `${activeVendor.vendorCode}-${product.id.slice(-4).toUpperCase()}`,
             },
           ]
     );
@@ -576,19 +781,24 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
 
   const handleAddVariantRow = () => {
     if (!activeVendor) return;
-    setPVariants((prev) => [
-      ...prev,
-      {
-        id: `var-${Date.now()}-${prev.length + 1}`,
-        label: `Size / Variant ${prev.length + 1}`,
-        unit: '1 Unit',
-        brand: activeVendor.shopName,
-        price: prev[0]?.price || 250,
-        mrp: prev[0]?.mrp || 320,
-        stock: 25,
-        sku: `${activeVendor.vendorCode}-SKU-0${prev.length + 1}`,
-      },
-    ]);
+    setPVariants((prev) => {
+      const baseRef = prev[0]?.vendorPrice ?? prev[0]?.price ?? 250;
+      return [
+        ...prev,
+        {
+          id: `var-${Date.now()}-${prev.length + 1}`,
+          label: `Size / Variant ${prev.length + 1}`,
+          unit: '1 Unit',
+          brand: activeVendor.shopName,
+          vendorPrice: baseRef,
+          sellingPrice: baseRef,
+          price: baseRef,
+          mrp: prev[0]?.mrp || 320,
+          stock: 25,
+          sku: `${activeVendor.vendorCode}-SKU-0${prev.length + 1}`,
+        },
+      ];
+    });
   };
 
   const handleUpdateVariantRow = (
@@ -619,16 +829,61 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
 
     setIsSavingProduct(true);
     try {
+      const existingVariants = editingProduct?.variants || [];
+      const existingBaseProduct =
+        editingProduct &&
+        typeof editingProduct.vendorPrice === 'number' &&
+        editingProduct.vendorPrice > 0
+          ? editingProduct.vendorPrice
+          : editingProduct?.price || 0;
+      const existingSellProduct =
+        editingProduct &&
+        typeof editingProduct.sellingPrice === 'number' &&
+        editingProduct.sellingPrice > 0
+          ? editingProduct.sellingPrice
+          : editingProduct?.price || 0;
+      const existingAdminMarkupRatio =
+        existingBaseProduct > 0 && existingSellProduct > existingBaseProduct
+          ? existingSellProduct / existingBaseProduct
+          : 1;
+
       const cleanVariants: ProductVariant[] = pVariants.map((v, idx) => {
-        const price = Math.max(1, Number(v.price) || 100);
-        const mrp = Math.max(price, Number(v.mrp) || price);
+        const vendorPrice = Math.max(
+          1,
+          Number(v.vendorPrice ?? v.price) || 100
+        );
+        const matchedExisting = existingVariants.find((ev) => ev.id === v.id);
+        const prevExistingSell =
+          matchedExisting?.sellingPrice ?? matchedExisting?.price ?? 0;
+        const prevExistingBase =
+          matchedExisting?.vendorPrice ?? matchedExisting?.price ?? 0;
+
+        // Preserve Super Admin's selling_price or proportional markup when vendor edits their vendor_price
+        let sellingPrice = vendorPrice;
+        if (prevExistingSell > 0) {
+          if (prevExistingBase > 0 && prevExistingBase !== vendorPrice) {
+            const ratio = Math.max(1, prevExistingSell / prevExistingBase);
+            sellingPrice = Math.max(vendorPrice, Math.round(vendorPrice * ratio));
+          } else {
+            sellingPrice = Math.max(vendorPrice, prevExistingSell);
+          }
+        } else if (existingAdminMarkupRatio > 1) {
+          sellingPrice = Math.max(
+            vendorPrice,
+            Math.round(vendorPrice * existingAdminMarkupRatio)
+          );
+        }
+
+        const mrp = Math.max(sellingPrice, Number(v.mrp) || sellingPrice);
         const stock = Math.max(0, Number(v.stock) || 0);
         return {
           id: v.id || `var-${Date.now()}-${idx + 1}`,
           label: v.label.trim() || v.unit.trim() || `Variant ${idx + 1}`,
           unit: v.unit.trim() || v.label.trim() || '1 Unit',
           brand: v.brand.trim() || activeVendor.shopName,
-          price,
+          vendorPrice,
+          sellingPrice,
+          price: sellingPrice,
           mrp,
           stock,
           sku:
@@ -658,9 +913,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         categoryId: pCategory,
         category: pCategory,
         subCategory: pSubCategory.trim() || 'General',
-        price: primary.price,
+        vendorPrice: primary.vendorPrice ?? primary.price,
+        sellingPrice: primary.sellingPrice ?? primary.price,
+        price: primary.sellingPrice ?? primary.price,
         mrp: primary.mrp,
         stock: totalStock,
+        sku: primary.sku,
         unit: primary.unit,
         moq: moqNum,
         inStock: totalStock > 0,
@@ -679,6 +937,9 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         images: sanitizedGallery,
         artworkKey: pArtworkKey,
         popular: true,
+        productViews: editingProduct?.productViews ?? 0,
+        addToCartCount: editingProduct?.addToCartCount ?? 0,
+        unitsSold: editingProduct?.unitsSold ?? 0,
         createdAt: editingProduct?.createdAt || new Date().toISOString(),
       };
 
@@ -879,6 +1140,16 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 Icon: Package,
               },
               {
+                id: 'stock',
+                label: 'Update Stock',
+                Icon: Boxes,
+              },
+              {
+                id: 'analytics',
+                label: 'Analytics',
+                Icon: BarChart3,
+              },
+              {
                 id: 'profile',
                 label: 'Profile & WhatsApp Alert',
                 Icon: UserCheck,
@@ -906,671 +1177,1764 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
       </header>
 
       <main className="flex-1 max-w-6xl w-full mx-auto px-4 py-6 pb-16">
-        {/* ==================== TAB 1: OVERVIEW ==================== */}
-        {activeTab === 'overview' && (
-          <div className="space-y-6">
-            <div className="brand-gradient rounded-2xl p-5 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md shadow-orange-500/15">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded bg-black/30 text-white font-mono text-xs font-black">
-                    {activeVendor.vendorCode}
-                  </span>
-                  <span className="text-xs font-semibold text-orange-100">
-                    Verified B2B Supplier · Strict Data Isolation Active
-                  </span>
+        {/* ==================== TAB 1: OVERVIEW (MINIMALIST WHITE B2B DASHBOARD) ==================== */}
+        {activeTab === 'overview' &&
+          (() => {
+            const now = new Date();
+            const hour = now.getHours();
+            const timeGreeting =
+              hour < 12
+                ? 'Good morning'
+                : hour < 17
+                ? 'Good afternoon'
+                : 'Good evening';
+            const formattedToday = now.toLocaleDateString('en-GB', {
+              weekday: 'long',
+              day: 'numeric',
+              month: 'long',
+              year: 'numeric',
+            });
+
+            const kpiCards: Array<{
+              key:
+                | 'new'
+                | 'packed'
+                | 'in_transit'
+                | 'paid'
+                | 'delivered'
+                | 'rto'
+                | 'cancelled';
+              label: string;
+              count: number;
+              cardClass: string;
+              labelClass: string;
+            }> = [
+              {
+                key: 'new',
+                label: 'New',
+                count: vendorStats.newCount,
+                cardClass:
+                  'bg-[#F0F7FF] border-[#CFE4FF] hover:border-blue-400',
+                labelClass: 'text-blue-600',
+              },
+              {
+                key: 'packed',
+                label: 'Packed',
+                count: vendorStats.packedCount,
+                cardClass:
+                  'bg-[#FAF5FF] border-[#E9D5FF] hover:border-purple-400',
+                labelClass: 'text-purple-600',
+              },
+              {
+                key: 'in_transit',
+                label: 'In Transit',
+                count: vendorStats.inTransitCount,
+                cardClass:
+                  'bg-[#FFF8F1] border-[#FED7AA] hover:border-orange-400',
+                labelClass: 'text-[#D95D1E]',
+              },
+              {
+                key: 'paid',
+                label: 'Paid',
+                count: vendorStats.paidCount,
+                cardClass:
+                  'bg-[#F0F9FF] border-[#BAE6FD] hover:border-sky-400',
+                labelClass: 'text-sky-600',
+              },
+              {
+                key: 'delivered',
+                label: 'Delivered',
+                count: vendorStats.deliveredCount,
+                cardClass:
+                  'bg-[#F0FDF4] border-[#BBF7D0] hover:border-emerald-400',
+                labelClass: 'text-emerald-700',
+              },
+              {
+                key: 'rto',
+                label: 'RTO',
+                count: vendorStats.rtoCount,
+                cardClass:
+                  'bg-[#FEF2F2] border-[#FECACA] hover:border-red-400',
+                labelClass: 'text-red-600',
+              },
+              {
+                key: 'cancelled',
+                label: 'Cancelled',
+                count: vendorStats.cancelledCount,
+                cardClass:
+                  'bg-[#FAFAFA] border-slate-200 hover:border-rose-300',
+                labelClass:
+                  'text-red-600 bg-red-50 px-2 py-0.5 rounded-md inline-block',
+              },
+            ];
+
+            const inStockProducts = Math.max(
+              0,
+              vendorStats.totalProducts - vendorStats.outOfStockCount
+            );
+            const catalogHealthPct =
+              vendorStats.totalProducts > 0
+                ? Math.round(
+                    (inStockProducts / vendorStats.totalProducts) * 100
+                  )
+                : 100;
+
+            return (
+              <div className="space-y-5">
+                {/* 1. TOP HEADER BAR: Dynamic Greeting + Date on Left, Subtle Update Stock Button on Right */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+                  <div>
+                    <h2 className="text-xl sm:text-[22px] font-bold text-slate-900 tracking-tight">
+                      {timeGreeting},{' '}
+                      {(activeVendor.shopName || 'VENDOR').toUpperCase()}
+                    </h2>
+                    <p className="text-xs sm:text-[13px] text-slate-400 font-medium mt-0.5">
+                      {formattedToday}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('stock')}
+                    className="self-start sm:self-auto h-9 px-4 rounded-lg bg-white hover:bg-slate-50 border border-slate-200/90 text-slate-700 text-xs font-semibold shadow-2xs transition cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    Update Stock
+                  </button>
                 </div>
-                <h2 className="text-xl font-extrabold mt-1">
-                  {activeVendor.shopName}
-                </h2>
-                <p className="text-xs text-orange-100 mt-0.5">
-                  Owner: {activeVendor.ownerName} · WhatsApp Alerts:{' '}
-                  {activeVendor.whatsappNumber || activeVendor.phone}
-                </p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('orders')}
-                  className="h-10 px-4 rounded-xl bg-slate-900 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm"
-                >
-                  <Video className="w-4 h-4 text-amber-400" />
-                  <span>Sub-Orders ({mySubOrders.length})</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveTab('products');
-                    openAddProduct();
-                  }}
-                  className="h-10 px-4 rounded-xl bg-white text-[#E85D1A] text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>Add Product</span>
-                </button>
-              </div>
-            </div>
 
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-              <div className="bg-white border border-neutral-200/80 rounded-2xl p-4">
-                <p className="text-xs font-medium text-neutral-500">
-                  My Split Sub-Orders
-                </p>
-                <p className="mt-2 text-2xl font-extrabold text-neutral-950 tabular-nums">
-                  {vendorStats.totalSubOrders}
-                </p>
-              </div>
-              <div className="bg-white border border-neutral-200/80 rounded-2xl p-4">
-                <p className="text-xs font-medium text-neutral-500">
-                  Needs Packing Video
-                </p>
-                <p className="mt-2 text-2xl font-extrabold text-amber-600 tabular-nums">
-                  {vendorStats.pendingVideoCount}
-                </p>
-              </div>
-              <div className="bg-white border border-neutral-200/80 rounded-2xl p-4">
-                <p className="text-xs font-medium text-neutral-500">
-                  Shipping Label Unlocked
-                </p>
-                <p className="mt-2 text-2xl font-extrabold text-emerald-600 tabular-nums">
-                  {vendorStats.readyToDispatchCount}
-                </p>
-              </div>
-              <div className="bg-white border border-neutral-200/80 rounded-2xl p-4">
-                <p className="text-xs font-medium text-neutral-500">
-                  Own B2B Sales
-                </p>
-                <p className="mt-2 text-2xl font-extrabold text-[#16A34A] tabular-nums">
-                  {formatRupees(vendorStats.totalSales)}
-                </p>
-              </div>
-            </div>
-          </div>
-        )}
+                {/* 2. 7-KPI ORDER STATUS STRIP (Single horizontal responsive row of crisp bordered cards) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+                  {kpiCards.map((kpi) => (
+                    <button
+                      key={kpi.key}
+                      type="button"
+                      onClick={() => {
+                        setOrderListFilter(kpi.key);
+                        setActiveTab('orders');
+                      }}
+                      className={`group rounded-xl border px-3 py-4 text-center transition shadow-2xs cursor-pointer hover:shadow-xs active:scale-[0.99] ${kpi.cardClass}`}
+                    >
+                      <p className="text-xl sm:text-2xl font-extrabold text-slate-900 tabular-nums leading-tight">
+                        {kpi.count}
+                      </p>
+                      <p
+                        className={`mt-1.5 text-xs font-semibold whitespace-nowrap ${kpi.labelClass}`}
+                      >
+                        {kpi.label}
+                      </p>
+                    </button>
+                  ))}
+                </div>
 
-        {/* ==================== TAB 2: SUB-ORDERS, PACKING VIDEO & SHIPPING LABEL ==================== */}
+                {/* 3. LOW / OUT-OF-STOCK ALERT BANNER */}
+                <div className="bg-[#FFFBEB] border border-[#FDE68A] rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 text-xs sm:text-[13px]">
+                    <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
+                    <div className="text-[#92400E]">
+                      <strong className="font-bold">
+                        {vendorStats.outOfStockCount > 0
+                          ? `${vendorStats.outOfStockCount}/${vendorStats.totalProducts} catalog out of stock!`
+                          : `${vendorStats.lowStockSkus} SKUs running low on stock`}
+                      </strong>{' '}
+                      <span className="text-[#B45309] font-medium">
+                        {vendorStats.outOfStockCount > 0
+                          ? `(${vendorStats.lowStockSkus} SKUs with ≤ 10 units remaining)`
+                          : '(≤ 10 units remaining)'}
+                      </span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('stock')}
+                    className="self-end sm:self-auto text-xs font-bold text-[#B45309] hover:text-[#78350F] whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Update Stock →
+                  </button>
+                </div>
+
+                {/* 4. TWO-COLUMN MAIN CONTENT AREA (Left ~65% Recent Orders, Right ~35% Ratings/Phase + Catalogs) */}
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                  {/* LEFT COLUMN (~65% width): Recent Orders Table (Strictly vendor_price ONLY) */}
+                  <div className="lg:col-span-8 bg-white border border-slate-200/90 rounded-xl overflow-hidden shadow-2xs">
+                    <div className="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+                      <h3 className="text-sm font-bold text-slate-900">
+                        Recent Orders
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOrderListFilter('all');
+                          setActiveTab('orders');
+                        }}
+                        className="text-xs font-semibold text-[#D95D1E] hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        View all →
+                      </button>
+                    </div>
+
+                    {mySubOrders.length === 0 ? (
+                      <div className="p-10 text-center space-y-2">
+                        <ShoppingBag className="w-8 h-8 text-slate-300 mx-auto" />
+                        <p className="text-xs font-bold text-slate-800">
+                          No orders received yet
+                        </p>
+                        <p className="text-[11px] text-slate-500 max-w-sm mx-auto">
+                          When a B2B customer orders items from{' '}
+                          {activeVendor.shopName}, your split sub-order will
+                          appear here calculated strictly on your base price.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse">
+                          <thead>
+                            <tr className="bg-[#F8FAFC] border-b border-slate-100 text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                              <th className="py-2.5 px-5">Date &amp; Time</th>
+                              <th className="py-2.5 px-4">Order ID</th>
+                              <th className="py-2.5 px-4">Items</th>
+                              <th className="py-2.5 px-4">Amount</th>
+                              <th className="py-2.5 px-5 text-right sm:text-left">
+                                Status
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100 text-xs">
+                            {mySubOrders.slice(0, 8).map(({ masterOrder, subOrder }) => {
+                              // Parse date & time cleanly
+                              const rawDate =
+                                subOrder.createdAt ||
+                                masterOrder.createdAt ||
+                                '';
+                              const parsed = rawDate ? new Date(rawDate) : null;
+                              const isValidDate =
+                                parsed && !Number.isNaN(parsed.getTime());
+                              const dateLine = isValidDate
+                                ? parsed.toLocaleDateString('en-GB', {
+                                    day: 'numeric',
+                                    month: 'numeric',
+                                    year: 'numeric',
+                                  })
+                                : masterOrder.createdAt || 'Today';
+                              const timeLine = isValidDate
+                                ? parsed
+                                    .toLocaleTimeString('en-IN', {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                      hour12: true,
+                                    })
+                                    .toLowerCase()
+                                : 'recent';
+
+                              const totalUnits = subOrder.items.reduce(
+                                (s, it) =>
+                                  s + Math.max(1, Number(it.qty || it.quantity) || 1),
+                                0
+                              );
+                              // Strictly ONLY vendor_price amount!
+                              const vendorAmount =
+                                getSubOrderVendorBaseTotal(subOrder);
+
+                              const isCancelled =
+                                subOrder.status === 'Cancelled' ||
+                                masterOrder.orderStatus === 'Cancelled';
+                              const isRto = isRtoStatus(subOrder.status);
+
+                              let badgeLabel = 'PENDING';
+                              let badgeClass =
+                                'bg-blue-50 text-blue-600 border border-blue-100';
+
+                              if (isCancelled) {
+                                badgeLabel = 'CANCELLED';
+                                badgeClass =
+                                  'bg-rose-50 text-rose-600 border border-rose-100';
+                              } else if (isRto) {
+                                badgeLabel = 'RTO';
+                                badgeClass =
+                                  'bg-red-50 text-red-600 border border-red-100';
+                              } else if (subOrder.status === 'Delivered') {
+                                badgeLabel = 'DELIVERED';
+                                badgeClass =
+                                  'bg-emerald-50 text-emerald-700 border border-emerald-100';
+                              } else if (subOrder.status === 'In Transit') {
+                                badgeLabel = 'SHIPPED';
+                                badgeClass =
+                                  'bg-orange-50 text-[#D95D1E] border border-orange-100';
+                              } else if (
+                                subOrder.status === 'Packed' ||
+                                subOrder.status === 'Ready for Dispatch'
+                              ) {
+                                badgeLabel = 'PACKED';
+                                badgeClass =
+                                  'bg-purple-50 text-purple-700 border border-purple-100';
+                              }
+
+                              return (
+                                <tr
+                                  key={subOrder.subOrderId}
+                                  className="hover:bg-slate-50/70 transition"
+                                >
+                                  <td className="py-3 px-5 whitespace-nowrap">
+                                    <p className="font-medium text-slate-800 tabular-nums">
+                                      {dateLine}
+                                    </p>
+                                    <p className="text-[11px] text-slate-400 tabular-nums">
+                                      {timeLine}
+                                    </p>
+                                  </td>
+                                  <td className="py-3 px-4 whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setOrderListFilter('all');
+                                        setActiveTab('orders');
+                                      }}
+                                      className="font-semibold text-[#D95D1E] hover:underline font-mono text-xs cursor-pointer"
+                                    >
+                                      #{subOrder.subOrderId}
+                                    </button>
+                                  </td>
+                                  <td className="py-3 px-4 font-medium text-slate-800 tabular-nums">
+                                    {totalUnits}
+                                  </td>
+                                  <td className="py-3 px-4 font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                                    {formatRupees(vendorAmount)}
+                                  </td>
+                                  <td className="py-3 px-5 text-right sm:text-left whitespace-nowrap">
+                                    <span
+                                      className={`inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold tracking-wide uppercase ${badgeClass}`}
+                                    >
+                                      {badgeLabel}
+                                    </span>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* RIGHT COLUMN (~35% width): Stacked My Ratings / Seller Phase + Your Catalogs Cards */}
+                  <div className="lg:col-span-4 space-y-4">
+                    {/* Card 4A: My Ratings / Seller Phase & Earnings */}
+                    <div className="bg-white border border-slate-200/90 rounded-xl p-4 space-y-4 shadow-2xs">
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                        <h3 className="text-sm font-bold text-slate-900">
+                          My Ratings &amp; Phase
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setRatingsInfoOpen(true)}
+                          className="text-xs font-semibold text-[#D95D1E] hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          How ratings work?
+                        </button>
+                      </div>
+
+                      {/* Delivered Revenue & Active Phase Summary */}
+                      <div className="space-y-1">
+                        <p className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                          Total Revenue (Delivered)
+                        </p>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <p className="text-2xl font-extrabold text-slate-500">
+                            Phase {vendorStats.sellerPhase}
+                          </p>
+                          <p className="text-sm font-extrabold text-slate-800 tabular-nums">
+                            {formatRupees(vendorStats.deliveredSales)}
+                          </p>
+                        </div>
+                        <p className="text-[11px] text-slate-400">
+                          Seller payout (as per base price) ·{' '}
+                          <span className="font-semibold text-slate-600 tabular-nums">
+                            {vendorStats.deliveredCount} delivered orders
+                          </span>
+                        </p>
+                      </div>
+
+                      {/* Blue Highlight Box for Seller Phase & Pending Settlement */}
+                      <div className="bg-[#EEF2FF] border border-[#E0E7FF] rounded-xl p-3.5 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <p className="text-[10.5px] font-bold uppercase tracking-wider text-indigo-500">
+                            Pending Settlement · Tier
+                          </p>
+                          <span className="text-[11px] font-bold text-indigo-600 tabular-nums">
+                            {vendorStats.phaseProgressPct}% to{' '}
+                            {vendorStats.nextPhaseLabel}
+                          </span>
+                        </div>
+                        <p className="text-2xl font-extrabold text-indigo-500 leading-none">
+                          Phase {vendorStats.sellerPhase}
+                        </p>
+                        <p className="text-[11px] text-indigo-500 font-medium">
+                          Active order pipeline:{' '}
+                          <strong className="font-bold tabular-nums">
+                            {formatRupees(vendorStats.totalSales)}
+                          </strong>{' '}
+                          (at your base price)
+                        </p>
+
+                        {/* Progress bar toward next Seller Phase */}
+                        <div className="w-full h-1.5 rounded-full bg-indigo-200/80 overflow-hidden">
+                          <div
+                            className="h-full bg-indigo-500 rounded-full transition-all duration-300"
+                            style={{ width: `${vendorStats.phaseProgressPct}%` }}
+                          />
+                        </div>
+
+                        {vendorStats.pendingVideoCount > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOrderListFilter('new');
+                              setActiveTab('orders');
+                            }}
+                            className="pt-0.5 text-[11px] font-bold text-[#D95D1E] hover:underline flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {vendorStats.pendingVideoCount} packing video(s)
+                              pending upload
+                            </span>
+                          </button>
+                        ) : (
+                          <p className="pt-0.5 text-[11px] font-semibold text-indigo-600">
+                            {vendorStats.ordersNeededForNext > 0
+                              ? `${vendorStats.ordersNeededForNext} more delivered orders to unlock ${vendorStats.nextPhaseLabel}`
+                              : 'Top B2B Supplier Phase active · Low RTO rate'}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Card 4B: Your Catalogs / Active Listings */}
+                    <div className="bg-white border border-slate-200/90 rounded-xl p-4 space-y-3 shadow-2xs">
+                      <div className="flex items-center justify-between">
+                        <h3 className="text-sm font-bold text-slate-900">
+                          Your Catalogs
+                        </h3>
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('products')}
+                          className="text-xs font-semibold text-[#D95D1E] hover:underline cursor-pointer whitespace-nowrap"
+                        >
+                          View all →
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1">
+                        <span className="text-xs font-medium text-slate-500">
+                          Total products
+                        </span>
+                        <span className="text-sm font-extrabold text-slate-900 tabular-nums">
+                          {vendorStats.totalProducts}
+                        </span>
+                      </div>
+
+                      {/* Clean Green Health Bar */}
+                      <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className="h-full bg-[#22C55E] rounded-full transition-all duration-300"
+                          style={{ width: `${catalogHealthPct}%` }}
+                        />
+                      </div>
+
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+                        <span>
+                          In stock:{' '}
+                          <strong className="text-emerald-700 tabular-nums">
+                            {inStockProducts}
+                          </strong>
+                        </span>
+                        <span>
+                          Low stock:{' '}
+                          <strong className="text-amber-700 tabular-nums">
+                            {vendorStats.lowOrOutOfStock}
+                          </strong>
+                        </span>
+                        <span>
+                          Out of stock:{' '}
+                          <strong className="text-rose-600 tabular-nums">
+                            {vendorStats.outOfStockCount}
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+        {/* ==================== TAB 2: SUB-ORDERS, STOCK AVAILABILITY & 4-STEP FULFILLMENT ==================== */}
         {activeTab === 'orders' && (
           <div className="space-y-4">
             <div className="bg-slate-900 text-white rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <h2 className="text-sm font-extrabold flex items-center gap-2">
-                  <Video className="w-4 h-4 text-amber-400" />
+                  <Package className="w-4 h-4 text-amber-400" />
                   <span>
-                    Mandatory Packing Video &amp; Auto Shipping Label Workflow
+                    4-Step Order Fulfillment Workflow (Stock → Label → Video → Dispatch)
                   </span>
                 </h2>
                 <p className="text-xs text-slate-300 mt-0.5">
-                  Upload a packing video (max {MAX_PACKING_VIDEO_MB} MB) for each split
-                  sub-order (
-                  <code className="text-amber-300">
-                    OD0001-HH0001-{activeVendor.vendorCode}
-                  </code>
-                  ). Shipping labels unlock automatically once Super Admin approves
-                  your packing video.
+                  <strong>1.</strong> Confirm item stock availability ·{' '}
+                  <strong>2.</strong> Print Shipping Label, Pickup Challan &amp; Invoice ·{' '}
+                  <strong>3.</strong> Upload packing video showing items &amp; pasted label (max{' '}
+                  {MAX_PACKING_VIDEO_MB} MB) ·{' '}
+                  <strong>4.</strong> Mark Ready for Pickup / Dispatched.
                 </p>
               </div>
             </div>
 
-            {/* Orders vs RTO Orders Filter Bar */}
+            {/* 7-Status Orders Filter Bar (Synced with Overview KPI Cards) */}
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setOrderListFilter('all')}
-                className={`h-9 px-3.5 rounded-xl text-xs font-bold transition ${
-                  orderListFilter === 'all'
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white border border-neutral-200 text-neutral-600 hover:text-neutral-900'
-                }`}
-              >
-                All Sub-Orders ({mySubOrders.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setOrderListFilter('rto')}
-                className={`h-9 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
-                  orderListFilter === 'rto'
-                    ? 'bg-orange-600 text-white shadow-sm'
-                    : 'bg-orange-50 border border-orange-200 text-orange-800 hover:bg-orange-100'
-                }`}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>
-                  RTO Orders (
+              {(
+                [
                   {
-                    mySubOrders.filter(({ subOrder }) =>
-                      isRtoStatus(subOrder.status)
-                    ).length
-                  }
-                  )
-                </span>
-              </button>
+                    id: 'all',
+                    label: `All (${mySubOrders.length})`,
+                  },
+                  {
+                    id: 'new',
+                    label: `New (${vendorStats.newCount})`,
+                  },
+                  {
+                    id: 'packed',
+                    label: `Packed (${vendorStats.packedCount})`,
+                  },
+                  {
+                    id: 'in_transit',
+                    label: `In Transit (${vendorStats.inTransitCount})`,
+                  },
+                  {
+                    id: 'paid',
+                    label: `Paid (${vendorStats.paidCount})`,
+                  },
+                  {
+                    id: 'delivered',
+                    label: `Delivered (${vendorStats.deliveredCount})`,
+                  },
+                  {
+                    id: 'rto',
+                    label: `RTO (${vendorStats.rtoCount})`,
+                  },
+                  {
+                    id: 'cancelled',
+                    label: `Cancelled (${vendorStats.cancelledCount})`,
+                  },
+                ] as const
+              ).map((tab) => {
+                const active = orderListFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setOrderListFilter(tab.id)}
+                    className={`h-8 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                      active
+                        ? tab.id === 'rto'
+                          ? 'bg-orange-600 text-white shadow-2xs'
+                          : 'bg-slate-900 text-white shadow-2xs'
+                        : 'bg-white border border-neutral-200 text-neutral-600 hover:text-neutral-900'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
             </div>
 
             {(() => {
-              const displayedSubOrders =
-                orderListFilter === 'rto'
-                  ? mySubOrders.filter(({ subOrder }) =>
-                      isRtoStatus(subOrder.status)
-                    )
-                  : mySubOrders;
+              const displayedSubOrders = mySubOrders.filter(
+                ({ masterOrder, subOrder }) => {
+                  const isCancelled =
+                    subOrder.status === 'Cancelled' ||
+                    masterOrder.orderStatus === 'Cancelled';
+                  if (orderListFilter === 'all') return true;
+                  if (orderListFilter === 'new') {
+                    return (
+                      !isCancelled &&
+                      (subOrder.status === 'New Order' ||
+                        subOrder.status === 'Pending Video Approval' ||
+                        subOrder.status === 'Video Rejected')
+                    );
+                  }
+                  if (orderListFilter === 'packed') {
+                    return (
+                      !isCancelled &&
+                      (subOrder.status === 'Packed' ||
+                        subOrder.status === 'Ready for Dispatch')
+                    );
+                  }
+                  if (orderListFilter === 'in_transit') {
+                    return !isCancelled && subOrder.status === 'In Transit';
+                  }
+                  if (orderListFilter === 'paid') {
+                    return (
+                      !isCancelled &&
+                      !isRtoStatus(subOrder.status) &&
+                      ((subOrder.codBalanceToCollect ?? 0) <= 0 ||
+                        subOrder.status === 'Delivered')
+                    );
+                  }
+                  if (orderListFilter === 'delivered') {
+                    return subOrder.status === 'Delivered';
+                  }
+                  if (orderListFilter === 'rto') {
+                    return isRtoStatus(subOrder.status);
+                  }
+                  if (orderListFilter === 'cancelled') {
+                    return isCancelled;
+                  }
+                  return true;
+                }
+              );
               return displayedSubOrders.length === 0 ? (
-              <div className="bg-white border border-neutral-200/80 rounded-2xl p-10 text-center">
-                <ShoppingBag className="w-10 h-10 text-neutral-300 mx-auto mb-2" />
-                <h3 className="text-sm font-bold text-neutral-900">
-                  {orderListFilter === 'rto'
-                    ? `No RTO orders for [${activeVendor.vendorCode}]`
-                    : `No orders yet for [${activeVendor.vendorCode}]`}
-                </h3>
-                <p className="mt-1 text-xs text-neutral-500">
-                  {orderListFilter === 'rto'
-                    ? 'Returned-to-origin orders will appear here with one-click inventory restocking.'
-                    : `When a customer places a B2B order containing items from ${activeVendor.shopName}, your split sub-order (OD0001-HH0001-${activeVendor.vendorCode}) will appear here.`}
-                </p>
-              </div>
-            ) : (
-              displayedSubOrders.map(({ masterOrder, subOrder }, subIdx) => {
-                const isLabelUnlocked =
-                  subOrder.shippingLabelUnlocked ||
-                  subOrder.status === 'Ready for Dispatch' ||
-                  subOrder.status === 'In Transit' ||
-                  subOrder.status === 'Delivered';
-                const subIsRto = isRtoStatus(subOrder.status);
-                const vendorInvoiceSnap = ensureSubOrderInvoiceSnapshot(
-                  subOrder,
-                  masterOrder,
-                  settings,
-                  subIdx + 1
-                );
-                const uploadProgress = videoUploadingMap[subOrder.subOrderId];
+                <div className="bg-white border border-neutral-200/80 rounded-2xl p-10 text-center">
+                  <ShoppingBag className="w-10 h-10 text-neutral-300 mx-auto mb-2" />
+                  <h3 className="text-sm font-bold text-neutral-900">
+                    {orderListFilter !== 'all'
+                      ? `No "${orderListFilter.replace('_', ' ').toUpperCase()}" orders for [${activeVendor.vendorCode}]`
+                      : `No orders yet for [${activeVendor.vendorCode}]`}
+                  </h3>
+                  <p className="mt-1 text-xs text-neutral-500">
+                    {orderListFilter !== 'all'
+                      ? 'Try switching to "All" to view all split sub-orders.'
+                      : `When a customer places a B2B order containing items from ${activeVendor.shopName}, your split sub-order (OD0001-HH0001-${activeVendor.vendorCode}) will appear here.`}
+                  </p>
+                </div>
+              ) : (
+                displayedSubOrders.map(({ masterOrder, subOrder }, subIdx) => {
+                  const subIsRto = isRtoStatus(subOrder.status);
+                  const isSubCancelled =
+                    subOrder.status === 'Cancelled' ||
+                    masterOrder.orderStatus === 'Cancelled';
+                  const isDispatchedOrDone =
+                    subOrder.status === 'In Transit' ||
+                    subOrder.status === 'Delivered' ||
+                    subIsRto ||
+                    isSubCancelled;
+                  const isStockConfirmed = Boolean(
+                    subOrder.stockConfirmed ||
+                      subOrder.shippingLabelUnlocked ||
+                      subOrder.status !== 'New Order'
+                  );
+                  const isStep2Unlocked = isStockConfirmed && !isSubCancelled;
+                  const isStep3Unlocked = isStep2Unlocked;
+                  const hasPackingVideo = Boolean(subOrder.packingVideoUrl);
+                  const isStep4Unlocked =
+                    isStep2Unlocked &&
+                    (hasPackingVideo ||
+                      subOrder.status === 'Ready for Dispatch' ||
+                      subOrder.status === 'In Transit' ||
+                      subOrder.status === 'Delivered');
 
-                return (
-                  <div
-                    key={subOrder.subOrderId}
-                    className={`bg-white border rounded-2xl p-4 shadow-2xs space-y-4 ${
-                      subIsRto ? 'border-orange-300' : 'border-neutral-200'
-                    }`}
-                  >
-                    {/* Top Row: Sub-Order ID, Invoice Number & Status Badge */}
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 border-b border-neutral-100 pb-3">
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm sm:text-base font-mono font-black text-slate-900">
-                            {subOrder.subOrderId}
-                          </span>
-                          {subIsRto && (
-                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-gradient-to-r from-red-600 to-orange-600 text-white inline-flex items-center gap-1">
-                              <RotateCcw className="w-2.5 h-2.5" />
-                              {subOrder.status}
-                            </span>
-                          )}
-                          <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-orange-50 text-[#E85D1A] border border-orange-200">
-                            Invoice: {vendorInvoiceSnap.invoiceNumber}
-                          </span>
-                          <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-700">
-                            Master: {subOrder.masterOrderId}
-                          </span>
-                          <span
-                            className={`text-[11px] font-extrabold px-2.5 py-0.5 rounded-full ${
-                              subOrder.status === 'Ready for Dispatch' ||
-                              subOrder.status === 'Delivered'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : subOrder.status === 'Pending Video Approval'
-                                ? 'bg-amber-100 text-amber-800'
-                                : subOrder.status === 'Video Rejected'
-                                ? 'bg-red-100 text-red-800'
-                                : subOrder.status === 'In Transit'
-                                ? 'bg-indigo-100 text-indigo-800'
-                                : 'bg-blue-100 text-blue-800'
-                            }`}
-                          >
-                            {subOrder.status}
-                          </span>
-                          {subOrder.holdVideoForClaim && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
-                              <ShieldAlert className="w-3 h-3" />
-                              Video Held for Claim/Dispute
-                            </span>
-                          )}
-                        </div>
-                        {/* Mode-Enforced Buyer Privacy & Routing Display */}
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          <span
-                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${activeDispatchMeta.lightBadgeClass}`}
-                          >
-                            {activeDispatchMeta.shortLabel}
-                          </span>
-                          {activeDispatchMode === 'hub_pickup' && (
-                            <span className="text-xs font-bold text-violet-900 bg-violet-50 border border-violet-200 px-2.5 py-0.5 rounded-lg">
-                              Dispatch To: Hardware House Pickup Hub · Support:{' '}
-                              {platformSupportPhone}
-                            </span>
-                          )}
-                        </div>
+                  const vendorInvoiceSnap = ensureSubOrderInvoiceSnapshot(
+                    subOrder,
+                    masterOrder,
+                    settings,
+                    subIdx + 1
+                  );
+                  const uploadProgress = videoUploadingMap[subOrder.subOrderId];
+                  const isConfirmingStock = Boolean(
+                    confirmingStockMap[subOrder.subOrderId]
+                  );
 
-                        {activeDispatchMode === 'courier_label' && (
-                          <div className="mt-1.5 text-xs text-neutral-700 space-y-0.5">
-                            <p>
-                              Buyer: <strong>{masterOrder.customerName}</strong> ·{' '}
-                              <span className="font-semibold">
-                                {extractCityStatePincode(
-                                  masterOrder.customerAddress,
-                                  masterOrder.customerPincode
-                                )}
-                              </span>{' '}
-                              ·{' '}
-                              <span className="font-mono font-bold text-sky-800">
-                                Support: {platformSupportPhone}
-                              </span>
-                            </p>
-                            <p className="text-[11px] text-slate-600">
-                              Courier:{' '}
-                              <strong>
-                                {subOrder.courierName ||
-                                  subOrder.logisticsPartner ||
-                                  masterOrder.courierName ||
-                                  'Pending Assignment'}
-                              </strong>{' '}
-                              · AWB:{' '}
-                              <span className="font-mono font-bold text-slate-900">
-                                {subOrder.awbNumber ||
-                                  subOrder.awbCode ||
-                                  masterOrder.awbNumber ||
-                                  'Pending AWB'}
-                              </span>
-                            </p>
-                          </div>
-                        )}
+                  // Resolve current draft or saved availability per item
+                  const savedDraft = stockDraftsMap[subOrder.subOrderId] || {};
+                  const itemStates = (subOrder.items || []).map((item, idx) => {
+                    const persisted: 'available' | 'not_available' =
+                      isOrderItemAvailable(item) ? 'available' : 'not_available';
+                    const current = savedDraft[idx] ?? persisted;
+                    const vUnit =
+                      typeof item.vendorPrice === 'number' && item.vendorPrice > 0
+                        ? item.vendorPrice
+                        : typeof item.vendor_price === 'number' &&
+                          item.vendor_price > 0
+                        ? item.vendor_price
+                        : item.unitPrice;
+                    const qty = Math.max(1, Number(item.qty || item.quantity) || 1);
+                    const vLineTotal = current === 'available' ? vUnit * qty : 0;
+                    return {
+                      item,
+                      idx,
+                      persisted,
+                      current,
+                      vUnit,
+                      qty,
+                      vLineTotal,
+                    };
+                  });
 
-                        {activeDispatchMode === 'self_transport' && (
-                          <div className="mt-1.5 text-xs text-neutral-700 space-y-0.5">
-                            <p>
-                              Buyer: <strong>{masterOrder.customerName}</strong> ·
-                              Delivery: {masterOrder.customerAddress}
-                            </p>
-                            <p className="text-[11px] font-bold text-amber-800">
-                              Buyer Contact (Via Platform):{' '}
-                              <span className="font-mono">
-                                {platformSupportPhone}
-                              </span>
-                            </p>
-                          </div>
-                        )}
-                      </div>
+                  const hasDraftChanges = itemStates.some(
+                    (row) => row.current !== row.persisted
+                  );
+                  const draftAvailableCount = itemStates.filter(
+                    (r) => r.current === 'available'
+                  ).length;
+                  const draftUnavailableCount =
+                    itemStates.length - draftAvailableCount;
+                  const draftVendorSubtotal = itemStates.reduce(
+                    (sum, r) => sum + r.vLineTotal,
+                    0
+                  );
+                  const effectiveVendorTotal = isSubCancelled
+                    ? 0
+                    : hasDraftChanges
+                    ? draftVendorSubtotal
+                    : getSubOrderVendorBaseTotal(subOrder);
 
-                      <div className="sm:text-right shrink-0">
-                        <p className="text-xs text-neutral-500">
-                          Sub-Order Total:{' '}
-                          <strong className="text-neutral-900">
-                            {formatRupees(subOrder.grandTotal)}
-                          </strong>
-                        </p>
-                        <p className="text-xs font-extrabold text-[#E85D1A]">
-                          {(subOrder.codBalanceToCollect ?? 0) <= 0
-                            ? 'Prepaid Order (₹0 COD)'
-                            : `COD Balance: ${formatRupees(subOrder.codBalanceToCollect)}`}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Live 6-Step Tracking Timeline */}
-                    <OrderTrackingTimeline
-                      status={subOrder.status}
-                      awbCode={subOrder.awbNumber || subOrder.awbCode}
-                      logisticsPartner={
-                        subOrder.courierName || subOrder.logisticsPartner
+                  const handleConfirmStockClick = async () => {
+                    if (!onConfirmSubOrderStock || isDispatchedOrDone) return;
+                    const payloadMap: Record<number, 'available' | 'not_available'> =
+                      {};
+                    itemStates.forEach((r) => {
+                      payloadMap[r.idx] = r.current;
+                    });
+                    setConfirmingStockMap((prev) => ({
+                      ...prev,
+                      [subOrder.subOrderId]: true,
+                    }));
+                    try {
+                      const res = await onConfirmSubOrderStock({
+                        masterOrderId: masterOrder.id,
+                        subOrderId: subOrder.subOrderId,
+                        itemAvailabilities: payloadMap,
+                      });
+                      setStockDraftsMap((prev) => {
+                        const next = { ...prev };
+                        delete next[subOrder.subOrderId];
+                        return next;
+                      });
+                      if (res.allUnavailable) {
+                        onShowToast(
+                          `All items unavailable — Sub-Order ${subOrder.subOrderId} marked Cancelled (Out of Stock).`,
+                          'info'
+                        );
+                      } else if (res.unavailableCount > 0) {
+                        onShowToast(
+                          `Stock confirmed! ${res.unavailableCount} item(s) excluded & totals recalculated (Base: ${formatRupees(
+                            res.recalculatedVendorSubtotal
+                          )}). Step 2 unlocked!`,
+                          'success'
+                        );
+                      } else {
+                        onShowToast(
+                          `All ${res.availableCount} item(s) confirmed available! Shipping Label & Invoices unlocked in Step 2.`,
+                          'success'
+                        );
                       }
-                      rejectionNote={subOrder.videoRejectionNote}
-                      rtoReason={subOrder.rtoReason}
-                    />
+                    } catch {
+                      onShowToast(
+                        'Could not save stock availability. Please try again.',
+                        'error'
+                      );
+                    } finally {
+                      setConfirmingStockMap((prev) => ({
+                        ...prev,
+                        [subOrder.subOrderId]: false,
+                      }));
+                    }
+                  };
 
-                    {/* Strictly ONLY this vendor's items with HSN */}
-                    <div className="bg-neutral-50 border border-neutral-200/80 rounded-xl divide-y divide-neutral-200/60">
-                      {subOrder.items.map((item, idx) => (
-                        <div
-                          key={`${subOrder.subOrderId}-item-${idx}`}
-                          className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
-                        >
-                          <div>
-                            <p className="font-bold text-neutral-900">
-                              {idx + 1}. {item.productName}
-                            </p>
-                            <p className="text-[11px] text-neutral-500">
-                              Variant: {item.variantLabel || item.unit} · HSN:{' '}
-                              <span className="font-mono font-semibold text-neutral-700">
-                                {(item.hsnCode || item.hsn_code || '').trim() ||
-                                  '-'}
-                              </span>
-                              {item.sku ? ` · SKU: ${item.sku}` : ''}
-                            </p>
-                          </div>
-                          <div className="text-right shrink-0">
-                            <p className="font-extrabold text-neutral-950">
-                              Qty: {item.qty} × ₹{item.unitPrice} ={' '}
-                              {formatRupees(item.total)}
-                            </p>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Step 1: Mandatory Packing Video Upload Box */}
-                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  return (
+                    <div
+                      key={subOrder.subOrderId}
+                      className={`bg-white border rounded-2xl p-4 sm:p-5 shadow-2xs space-y-4 ${
+                        subIsRto
+                          ? 'border-orange-300'
+                          : isSubCancelled
+                          ? 'border-rose-200'
+                          : 'border-slate-200'
+                      }`}
+                    >
+                      {/* Top Header Bar matching reference: Order #ID + Date on left, Status + Step Action on right */}
+                      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
                         <div>
-                          <h4 className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
-                            <FileVideo className="w-4 h-4 text-[#E85D1A]" />
-                            <span>
-                              Step 1: Mandatory Packing Video (Max {MAX_PACKING_VIDEO_MB} MB)
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-base sm:text-lg font-extrabold font-mono text-slate-900">
+                              Order #{subOrder.subOrderId}
                             </span>
-                          </h4>
-                          <p className="text-[11px] text-slate-600 mt-0.5">
-                            Record or upload a 30–45 sec 720p packing video showing
-                            items and sealed box label.
-                          </p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2">
-                          <label
-                            className={`h-9 px-3.5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs ${
-                              uploadProgress !== undefined
-                                ? 'opacity-60 pointer-events-none'
-                                : ''
-                            }`}
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>
-                              {uploadProgress !== undefined
-                                ? `Uploading ${uploadProgress}%...`
-                                : subOrder.packingVideoUrl
-                                ? 'Re-Upload Packing Video'
-                                : 'Record / Upload Packing Video'}
-                            </span>
-                            <input
-                              type="file"
-                              accept="video/*"
-                              capture="environment"
-                              disabled={uploadProgress !== undefined}
-                              onChange={(e) =>
-                                handlePackingVideoFileChange(
-                                  masterOrder.id,
-                                  subOrder.subOrderId,
-                                  e
-                                )
-                              }
-                              className="hidden"
-                            />
-                          </label>
-                        </div>
-                      </div>
-
-                      {/* Real-time Upload Progress Bar (0% -> 100%) */}
-                      {uploadProgress !== undefined && (
-                        <div className="bg-white border border-orange-200 rounded-xl p-3 space-y-1.5">
-                          <div className="flex items-center justify-between text-xs font-bold text-slate-800">
-                            <span>Uploading packing video...</span>
-                            <span className="text-[#E85D1A] tabular-nums">
-                              {uploadProgress}%
-                            </span>
-                          </div>
-                          <div className="w-full h-2.5 rounded-full bg-orange-100 overflow-hidden">
-                            <div
-                              className="h-full bg-[#E85D1A] transition-all duration-200"
-                              style={{ width: `${uploadProgress}%` }}
-                            />
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Auto-Cleaned After Retention Period Message */}
-                      {subOrder.videoAutoCleaned && !subOrder.packingVideoUrl && (
-                        <div className="bg-neutral-100 border border-neutral-200 rounded-xl p-3 text-xs font-semibold text-neutral-600 flex items-center gap-2">
-                          <CheckCircle2 className="w-4 h-4 text-neutral-500 shrink-0" />
-                          <span>
-                            Packing video auto-cleaned after retention period
-                          </span>
-                        </div>
-                      )}
-
-                      {/* Video Preview Player */}
-                      {subOrder.packingVideoUrl && (
-                        <div className="bg-black rounded-xl overflow-hidden border border-slate-800">
-                          <video
-                            src={subOrder.packingVideoUrl}
-                            controls
-                            playsInline
-                            className="w-full max-h-52 object-contain bg-black"
-                          />
-                          <div className="px-3 py-1.5 bg-slate-900 text-slate-200 text-[11px] flex items-center justify-between">
-                            <span className="truncate">
-                              Packing Video Proof Verified
-                            </span>
-                            <span className="text-emerald-400 font-bold shrink-0">
-                              {subOrder.status === 'Pending Video Approval'
-                                ? 'Sent for Admin Review'
+                            {subIsRto && (
+                              <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-gradient-to-r from-red-600 to-orange-600 text-white inline-flex items-center gap-1">
+                                <RotateCcw className="w-2.5 h-2.5" />
+                                {subOrder.status}
+                              </span>
+                            )}
+                            <span
+                              className={`text-[11px] font-bold uppercase tracking-wide px-2.5 py-0.5 rounded-full ${
+                                isSubCancelled
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : subOrder.status === 'Ready for Dispatch' ||
+                                    subOrder.status === 'Delivered'
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : subOrder.status === 'Packed'
+                                  ? 'bg-purple-100 text-purple-700'
+                                  : subOrder.status === 'Video Rejected'
+                                  ? 'bg-red-100 text-red-700'
+                                  : subOrder.status === 'In Transit'
+                                  ? 'bg-indigo-100 text-indigo-700'
+                                  : 'bg-blue-50 text-blue-600 border border-blue-100'
+                              }`}
+                            >
+                              {isSubCancelled && subOrder.cancellationReason
+                                ? subOrder.cancellationReason
+                                : subOrder.status === 'New Order'
+                                ? 'PENDING'
                                 : subOrder.status}
                             </span>
+                            <span className="text-[11px] font-mono font-semibold text-slate-500">
+                              Invoice: {vendorInvoiceSnap.invoiceNumber} · Master:{' '}
+                              {subOrder.masterOrderId}
+                            </span>
+                            {subOrder.holdVideoForClaim && (
+                              <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
+                                <ShieldAlert className="w-3 h-3" />
+                                Video Held for Claim
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Mode-Enforced Buyer Privacy & Routing Display */}
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                            <span
+                              className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${activeDispatchMeta.lightBadgeClass}`}
+                            >
+                              {activeDispatchMeta.shortLabel}
+                            </span>
+                            {activeDispatchMode === 'hub_pickup' && (
+                              <span className="text-xs font-bold text-violet-900 bg-violet-50 border border-violet-200 px-2.5 py-0.5 rounded-lg">
+                                Dispatch To: Hardware House Pickup Hub · Support:{' '}
+                                {platformSupportPhone}
+                              </span>
+                            )}
+                          </div>
+
+                          {activeDispatchMode === 'courier_label' && (
+                            <div className="mt-1.5 text-xs text-slate-600 space-y-0.5">
+                              <p>
+                                Buyer: <strong className="text-slate-900">{masterOrder.customerName}</strong> ·{' '}
+                                <span className="font-semibold">
+                                  {extractCityStatePincode(
+                                    masterOrder.customerAddress,
+                                    masterOrder.customerPincode
+                                  )}
+                                </span>{' '}
+                                ·{' '}
+                                <span className="font-mono font-bold text-sky-800">
+                                  Support: {platformSupportPhone}
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-slate-500">
+                                Courier:{' '}
+                                <strong className="text-slate-800">
+                                  {subOrder.courierName ||
+                                    subOrder.logisticsPartner ||
+                                    masterOrder.courierName ||
+                                    'Assigned on Confirmation'}
+                                </strong>{' '}
+                                · AWB:{' '}
+                                <span className="font-mono font-bold text-slate-900">
+                                  {subOrder.awbNumber ||
+                                    subOrder.awbCode ||
+                                    masterOrder.awbNumber ||
+                                    'Generated after Step 1'}
+                                </span>
+                              </p>
+                            </div>
+                          )}
+
+                          {activeDispatchMode === 'self_transport' && (
+                            <div className="mt-1.5 text-xs text-slate-700 space-y-0.5">
+                              <p>
+                                Buyer: <strong>{masterOrder.customerName}</strong> ·
+                                Delivery: {masterOrder.customerAddress}
+                              </p>
+                              <p className="text-[11px] font-bold text-amber-800">
+                                Buyer Contact (Via Platform):{' '}
+                                <span className="font-mono">
+                                  {platformSupportPhone}
+                                </span>
+                              </p>
+                            </div>
+                          )}
+                        </div>
+
+                        <div className="sm:text-right shrink-0 flex sm:flex-col items-center sm:items-end justify-between gap-2">
+                          <div>
+                            <p className="text-xs text-slate-500">
+                              Vendor Order Value:{' '}
+                              <strong className="text-slate-900 tabular-nums">
+                                {formatRupees(effectiveVendorTotal)}
+                              </strong>
+                            </p>
+                            <p className="text-[11px] font-semibold text-emerald-700">
+                              Calculated on Your Base Price
+                            </p>
+                          </div>
+                          {!isStockConfirmed && !isDispatchedOrDone && onConfirmSubOrderStock && (
+                            <button
+                              type="button"
+                              disabled={isConfirmingStock}
+                              onClick={handleConfirmStockClick}
+                              className="h-9 px-4 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
+                            >
+                              <Package className="w-3.5 h-3.5" />
+                              <span>
+                                {isConfirmingStock
+                                  ? 'Confirming...'
+                                  : 'Confirm Stock & Pack'}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Live Tracking Timeline */}
+                      <OrderTrackingTimeline
+                        status={subOrder.status}
+                        awbCode={subOrder.awbNumber || subOrder.awbCode}
+                        logisticsPartner={
+                          subOrder.courierName || subOrder.logisticsPartner
+                        }
+                        rejectionNote={subOrder.videoRejectionNote}
+                        rtoReason={subOrder.rtoReason}
+                        cancellationReason={subOrder.cancellationReason}
+                        stockConfirmed={isStockConfirmed}
+                        hasPackingVideo={hasPackingVideo}
+                      />
+
+                      {/* ==================== STEP 1: PER-ITEM STOCK AVAILABILITY TABLE (MATCHING REFERENCE IMAGE) ==================== */}
+                      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                        <div className="px-4 py-2.5 bg-slate-50/80 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center ${
+                                isStockConfirmed
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-[#E85D1A] text-white'
+                              }`}
+                            >
+                              1
+                            </span>
+                            <h4 className="text-xs font-extrabold text-slate-900">
+                              Step 1: Confirm Item Stock Availability
+                            </h4>
+                            {isStockConfirmed && !isSubCancelled && (
+                              <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                Stock Confirmed ✓
+                              </span>
+                            )}
+                            {isDispatchedOrDone && (
+                              <span className="text-[10.5px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 inline-flex items-center gap-1">
+                                <Lock className="w-3 h-3" />
+                                Locked
+                              </span>
+                            )}
+                          </div>
+                          {draftUnavailableCount > 0 && (
+                            <span className="text-[11px] font-bold text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-0.5 rounded-full">
+                              {draftUnavailableCount} item(s) marked Not Available
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse">
+                            <thead>
+                              <tr className="bg-[#F8FAFC] border-b border-slate-200/80 text-[10.5px] font-bold uppercase tracking-wider text-slate-400">
+                                <th className="py-2.5 px-4 w-14">S.No.</th>
+                                <th className="py-2.5 px-3">Item Name</th>
+                                <th className="py-2.5 px-3 text-center">Qty</th>
+                                <th className="py-2.5 px-3 text-right">Rate</th>
+                                <th className="py-2.5 px-3 text-right">Amount</th>
+                                <th className="py-2.5 px-4 text-right">Availability</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 text-xs">
+                              {itemStates.map(
+                                ({ item, idx, current, vUnit, qty, vLineTotal }) => {
+                                  const isAvail = current === 'available';
+                                  const skuDisplay =
+                                    item.sku ||
+                                    `${activeVendor.vendorCode}-${(
+                                      item.hsnCode ||
+                                      item.hsn_code ||
+                                      '8302'
+                                    ).slice(0, 8)}-${idx + 1}`;
+
+                                  return (
+                                    <tr
+                                      key={`${subOrder.subOrderId}-item-${idx}`}
+                                      className={
+                                        isAvail
+                                          ? 'bg-white hover:bg-slate-50/50'
+                                          : 'bg-rose-50/35'
+                                      }
+                                    >
+                                      <td className="py-3 px-4 font-semibold text-slate-600 tabular-nums">
+                                        {idx + 1}
+                                      </td>
+                                      <td className="py-3 px-3 min-w-[200px]">
+                                        <p
+                                          className={`font-bold ${
+                                            isAvail
+                                              ? 'text-slate-900'
+                                              : 'text-slate-400 line-through'
+                                          }`}
+                                        >
+                                          {item.productName}{' '}
+                                          {item.variantLabel
+                                            ? `(${item.variantLabel})`
+                                            : ''}
+                                        </p>
+                                        <p className="text-[11px] font-mono font-semibold text-[#D95D1E] mt-0.5">
+                                          {skuDisplay}
+                                          {(item.hsnCode || item.hsn_code) && (
+                                            <span className="text-slate-400 font-normal">
+                                              {' '}
+                                              · HSN:{' '}
+                                              {(item.hsnCode || item.hsn_code || '').trim()}
+                                            </span>
+                                          )}
+                                        </p>
+                                      </td>
+                                      <td className="py-3 px-3 text-center font-semibold text-slate-800 tabular-nums">
+                                        {qty}
+                                      </td>
+                                      <td className="py-3 px-3 text-right font-medium text-slate-700 tabular-nums whitespace-nowrap">
+                                        ₹
+                                        {vUnit.toLocaleString('en-IN', {
+                                          minimumFractionDigits: 2,
+                                          maximumFractionDigits: 2,
+                                        })}
+                                      </td>
+                                      <td
+                                        className={`py-3 px-3 text-right font-bold tabular-nums whitespace-nowrap ${
+                                          isAvail
+                                            ? 'text-slate-900'
+                                            : 'text-rose-500 line-through'
+                                        }`}
+                                      >
+                                        ₹
+                                        {vLineTotal.toLocaleString('en-IN', {
+                                          minimumFractionDigits: 2,
+                                          maximumFractionDigits: 2,
+                                        })}
+                                      </td>
+                                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                                        <select
+                                          aria-label={`Availability for ${item.productName}`}
+                                          disabled={isDispatchedOrDone || isConfirmingStock}
+                                          value={current}
+                                          onChange={(e) => {
+                                            const nextVal = e.target.value as
+                                              | 'available'
+                                              | 'not_available';
+                                            setStockDraftsMap((prev) => ({
+                                              ...prev,
+                                              [subOrder.subOrderId]: {
+                                                ...(prev[subOrder.subOrderId] || {}),
+                                                [idx]: nextVal,
+                                              },
+                                            }));
+                                          }}
+                                          className={`h-8 px-2.5 pr-6 rounded-lg text-[11px] font-bold border transition focus:outline-none ${
+                                            isAvail
+                                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                              : 'bg-rose-50 text-rose-700 border-rose-200'
+                                          } ${
+                                            isDispatchedOrDone
+                                              ? 'opacity-70 cursor-not-allowed'
+                                              : 'cursor-pointer'
+                                          }`}
+                                        >
+                                          <option value="available">Available</option>
+                                          <option value="not_available">
+                                            Not Available
+                                          </option>
+                                        </select>
+                                      </td>
+                                    </tr>
+                                  );
+                                }
+                              )}
+                            </tbody>
+                          </table>
+                        </div>
+
+                        {/* Recalculated Base Subtotal Footer (Vendor Base Price ONLY) */}
+                        <div className="px-4 py-3 border-t border-slate-100 bg-white flex flex-col items-end gap-1 text-xs">
+                          <div className="flex items-center justify-between w-full max-w-xs text-slate-500">
+                            <span>Available Items</span>
+                            <span className="font-semibold text-slate-800 tabular-nums">
+                              {draftAvailableCount} / {itemStates.length}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between w-full max-w-xs pt-1 border-t border-slate-100">
+                            <span className="font-bold text-slate-900">
+                              Vendor Base Total
+                            </span>
+                            <span className="text-sm font-extrabold text-slate-950 tabular-nums">
+                              ₹
+                              {draftVendorSubtotal.toLocaleString('en-IN', {
+                                minimumFractionDigits: 2,
+                                maximumFractionDigits: 2,
+                              })}
+                            </span>
                           </div>
                         </div>
-                      )}
-                    </div>
 
-                    {/* Step 2: Mode-Enforced Vendor Dispatch Slip PDF & Video-Locked Label */}
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        {/* Mode-specific Vendor PDF Button (strictly enforces Mode 1 / 2 / 3 privacy) */}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            generateVendorDispatchSlipPDF({
-                              mode: activeDispatchMode,
-                              subOrder,
-                              masterOrder,
-                              settings,
-                            });
-                            onShowToast(
-                              `Downloaded ${activeDispatchMeta.slipTitle} (${subOrder.subOrderId})!`,
-                              'success'
-                            );
-                          }}
-                          className="h-10 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-xs cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5 text-amber-400" />
-                          <span>
-                            Download {activeDispatchMeta.slipTitle} (PDF)
-                          </span>
-                        </button>
+                        {/* Bottom Soft Amber Confirmation Bar matching reference image */}
+                        <div className="px-4 py-3 bg-[#FFFBF2] border-t border-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                          <p className="text-[11.5px] text-slate-600">
+                            {isDispatchedOrDone ? (
+                              <span>
+                                Stock availability is locked because this order is{' '}
+                                <strong className="text-slate-800">
+                                  {subOrder.cancellationReason || subOrder.status}
+                                </strong>
+                                .
+                              </span>
+                            ) : draftAvailableCount === 0 ? (
+                              <span className="text-rose-700 font-semibold">
+                                All items marked Not Available — confirming will
+                                automatically cancel this sub-order as{' '}
+                                <strong>Cancelled (Out of Stock)</strong>.
+                              </span>
+                            ) : (
+                              <>
+                                Every item is available by default. Switch an item
+                                to{' '}
+                                <strong className="text-rose-600">
+                                  Not Available
+                                </strong>{' '}
+                                only for items you cannot supply, then confirm to
+                                unlock Shipping Labels &amp; Invoices.
+                              </>
+                            )}
+                          </p>
 
-                        {/* SEPARATE DISPATCH / SHIPPING LABEL PREVIEW: Remains LOCKED until Packing Video is approved by Super Admin */}
-                        {isLabelUnlocked ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setLabelTarget({ subOrder, masterOrder })
+                          {!isDispatchedOrDone && onConfirmSubOrderStock && (
+                            <button
+                              type="button"
+                              disabled={isConfirmingStock}
+                              onClick={handleConfirmStockClick}
+                              className={`h-9 px-4 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                                draftAvailableCount === 0
+                                  ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                                  : !isStockConfirmed || hasDraftChanges
+                                  ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-xs'
+                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                              } disabled:opacity-60`}
+                            >
+                              {isConfirmingStock
+                                ? 'Saving...'
+                                : draftAvailableCount === 0
+                                ? 'Cancel Order (Out of Stock)'
+                                : isStockConfirmed && !hasDraftChanges
+                                ? 'Stock Confirmed ✓'
+                                : 'Confirm Stock Availability'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* ==================== STEP 2: GENERATE & DOWNLOAD SHIPPING LABEL (AWB), PICKUP CHALLAN & INVOICES ==================== */}
+                      <div
+                        className={`rounded-xl border p-3.5 space-y-3 ${
+                          isStep2Unlocked
+                            ? 'bg-white border-slate-200'
+                            : 'bg-slate-50/80 border-slate-200/80 opacity-80'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center ${
+                                isStep2Unlocked
+                                  ? 'bg-emerald-600 text-white'
+                                  : 'bg-slate-300 text-slate-600'
+                              }`}
+                            >
+                              2
+                            </span>
+                            <div>
+                              <h4 className="text-xs font-extrabold text-slate-900">
+                                Step 2: Generate &amp; Download Shipping Label (AWB),
+                                Pickup Challan &amp; Invoices
+                              </h4>
+                              <p className="text-[11px] text-slate-500">
+                                Print and paste the shipping label on your box BEFORE
+                                recording the packing video in Step 3.
+                              </p>
+                            </div>
+                          </div>
+                          {!isStep2Unlocked && (
+                            <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg inline-flex items-center gap-1">
+                              <Lock className="w-3 h-3" />
+                              Complete Step 1 First
+                            </span>
+                          )}
+                        </div>
+
+                        {isStep2Unlocked && (() => {
+                          const currentBoxes = Math.max(
+                            1,
+                            Math.min(
+                              999,
+                              Number(
+                                boxCountDrafts[subOrder.subOrderId] ??
+                                  subOrder.numBoxes ??
+                                  1
+                              ) || 1
+                            )
+                          );
+                          const effectiveSubOrder: VendorSubOrder = {
+                            ...subOrder,
+                            numBoxes: currentBoxes,
+                          };
+                          const persistBoxesIfChanged = async () => {
+                            if (
+                              onUpdateSubOrderBoxes &&
+                              currentBoxes !== (subOrder.numBoxes || 1)
+                            ) {
+                              try {
+                                await onUpdateSubOrderBoxes({
+                                  masterOrderId: masterOrder.id,
+                                  subOrderId: subOrder.subOrderId,
+                                  numBoxes: currentBoxes,
+                                });
+                              } catch {
+                                // Non-fatal; PDF still uses currentBoxes
+                              }
                             }
-                            className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-2 shadow-sm cursor-pointer"
-                          >
-                            <Printer className="w-4 h-4" />
-                            <span>Preview / Print {activeDispatchMeta.slipTitle}</span>
-                          </button>
-                        ) : (
-                          <div className="h-10 px-3.5 rounded-xl bg-neutral-100 border border-neutral-200 text-neutral-500 text-xs font-bold inline-flex items-center gap-2">
-                            <Lock className="w-3.5 h-3.5 text-amber-600" />
+                          };
+
+                          return (
+                            <div className="space-y-2.5">
+                              {/* Editable Number of Boxes control before Pickup Challan / AWB download */}
+                              <div className="flex flex-wrap items-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+                                <label
+                                  htmlFor={`boxes-${subOrder.subOrderId}`}
+                                  className="text-[11px] font-bold text-slate-700 inline-flex items-center gap-1.5"
+                                >
+                                  <Boxes className="w-3.5 h-3.5 text-slate-500" />
+                                  <span>No. of Boxes (Printed on Pickup Challan):</span>
+                                </label>
+                                <input
+                                  id={`boxes-${subOrder.subOrderId}`}
+                                  type="number"
+                                  min={1}
+                                  max={999}
+                                  value={currentBoxes}
+                                  onChange={(e) => {
+                                    const parsed = Math.max(
+                                      1,
+                                      Math.min(
+                                        999,
+                                        parseInt(e.target.value || '1', 10) || 1
+                                      )
+                                    );
+                                    setBoxCountDrafts((prev) => ({
+                                      ...prev,
+                                      [subOrder.subOrderId]: parsed,
+                                    }));
+                                  }}
+                                  onBlur={() => {
+                                    void persistBoxesIfChanged();
+                                  }}
+                                  className="w-20 h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-slate-900"
+                                />
+                                {onUpdateSubOrderBoxes &&
+                                  currentBoxes !== (subOrder.numBoxes || 1) && (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        await persistBoxesIfChanged();
+                                        onShowToast(
+                                          `Saved box count (${currentBoxes}) for ${subOrder.subOrderId}`,
+                                          'success'
+                                        );
+                                      }}
+                                      className="h-8 px-2.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer"
+                                    >
+                                      Save Boxes
+                                    </button>
+                                  )}
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await persistBoxesIfChanged();
+                                    if (activeDispatchMode === 'hub_pickup') {
+                                      await generateVendorDispatchSlipPDF({
+                                        mode: activeDispatchMode,
+                                        subOrder: effectiveSubOrder,
+                                        masterOrder,
+                                        settings,
+                                      });
+                                    } else {
+                                      await generateAwbShippingLabelPDF({
+                                        subOrder: effectiveSubOrder,
+                                        masterOrder,
+                                        settings,
+                                      });
+                                    }
+                                    onShowToast(
+                                      `Downloaded AWB Shipping Label PDF (${subOrder.subOrderId})!`,
+                                      'success'
+                                    );
+                                  }}
+                                  className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>AWB Label (PDF)</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setLabelTarget({
+                                      subOrder: effectiveSubOrder,
+                                      masterOrder,
+                                    })
+                                  }
+                                  className="h-9 px-3 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  <span>Preview Label</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await persistBoxesIfChanged();
+                                    await generatePickupChallanPDF({
+                                      subOrder: effectiveSubOrder,
+                                      masterOrder,
+                                      settings,
+                                      mode: activeDispatchMode,
+                                      numBoxes: currentBoxes,
+                                      priceMode: 'vendor',
+                                    });
+                                    onShowToast(
+                                      `Downloaded Pickup Challan PDF (${currentBoxes} box${currentBoxes > 1 ? 'es' : ''})!`,
+                                      'success'
+                                    );
+                                  }}
+                                  className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5 text-amber-400" />
+                                  <span>Pickup Challan (PDF)</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await generateInvoiceToVendorPDF({
+                                      subOrder: effectiveSubOrder,
+                                      masterOrder,
+                                      settings,
+                                      vendorGstin: activeVendor.gstin,
+                                    });
+                                    onShowToast(
+                                      `Downloaded Invoice to Vendor PDF (${subOrder.subOrderId})!`,
+                                      'success'
+                                    );
+                                  }}
+                                  className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Invoice to Vendor (PDF)</span>
+                                </button>
+
+                                {activeDispatchMode !== 'courier_label' && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await generateVendorDispatchSlipPDF({
+                                        mode: activeDispatchMode,
+                                        subOrder: effectiveSubOrder,
+                                        masterOrder,
+                                        settings,
+                                      });
+                                      onShowToast(
+                                        `Downloaded ${activeDispatchMeta.slipTitle} (${subOrder.subOrderId})!`,
+                                        'success'
+                                      );
+                                    }}
+                                    className="h-9 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>{activeDispatchMeta.slipTitle}</span>
+                                  </button>
+                                )}
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const availList = (subOrder.items || []).filter(
+                                  (it) => isOrderItemAvailable(it)
+                                );
+                                const itemSummary = availList
+                                  .map(
+                                    (it, idx) =>
+                                      `${idx + 1}. ${it.productName} (${it.variantLabel || it.unit}) [HSN: ${(it.hsnCode || it.hsn_code || '').trim() || '-'}] x ${it.qty}`
+                                  )
+                                  .join('\n');
+                                const routingLine =
+                                  activeDispatchMode === 'hub_pickup'
+                                    ? `Dispatch To: Hardware House Pickup Hub | Support: ${platformSupportPhone}`
+                                    : activeDispatchMode === 'courier_label'
+                                    ? `Buyer: ${masterOrder.customerName} (${extractCityStatePincode(masterOrder.customerAddress, masterOrder.customerPincode)}) | Support: ${platformSupportPhone} | Courier: ${subOrder.courierName || subOrder.logisticsPartner || 'Assigned by Hub'} | AWB: ${subOrder.awbNumber || subOrder.awbCode || 'Pending'}`
+                                    : `Deliver To: ${masterOrder.customerName}, ${masterOrder.customerAddress} | Buyer Contact (Via Platform): ${platformSupportPhone}`;
+                                const safeMsg = [
+                                  `📦 *DISPATCH ORDER — ${subOrder.subOrderId}*`,
+                                  `*Mode:* ${activeDispatchMeta.shortLabel}`,
+                                  routingLine,
+                                  `----------------`,
+                                  itemSummary,
+                                ].join('\n');
+                                openExternalSafe(
+                                  buildWhatsAppUrl(
+                                    activeVendor.whatsappNumber ||
+                                      activeVendor.phone,
+                                    safeMsg
+                                  )
+                                );
+                              }}
+                              className="h-9 px-3 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <WhatsAppIcon className="w-3.5 h-3.5" />
+                              <span>WhatsApp Summary</span>
+                            </button>
+                              </div>
+                            </div>
+                          );
+                        })()}
+                      </div>
+
+                      {/* ==================== STEP 3: UPLOAD PACKAGING VIDEO (STRICTLY AFTER STEP 2 LABEL) ==================== */}
+                      <div
+                        className={`rounded-xl border p-3.5 space-y-3 ${
+                          isStep3Unlocked
+                            ? 'bg-slate-50 border-slate-200'
+                            : 'bg-slate-50/60 border-slate-200/70 opacity-75'
+                        }`}
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-start gap-2">
+                            <span
+                              className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 mt-0.5 ${
+                                hasPackingVideo
+                                  ? 'bg-emerald-600 text-white'
+                                  : isStep3Unlocked
+                                  ? 'bg-[#E85D1A] text-white'
+                                  : 'bg-slate-300 text-slate-600'
+                              }`}
+                            >
+                              3
+                            </span>
+                            <div>
+                              <h4 className="text-xs font-extrabold text-slate-900 flex items-center gap-1.5">
+                                <FileVideo className="w-4 h-4 text-[#E85D1A]" />
+                                <span>
+                                  Step 3: Upload Packaging Video with Pasted Shipping
+                                  Label (Max {MAX_PACKING_VIDEO_MB} MB)
+                                </span>
+                              </h4>
+                              <p className="text-[11px] text-slate-600 mt-0.5">
+                                Strictly after pasting Step 2&apos;s shipping label on
+                                the parcel: record a 30–45 sec 720p video showing the
+                                confirmed items and the sealed box with the label
+                                clearly visible.
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            {isStep3Unlocked ? (
+                              <label
+                                className={`h-9 px-3.5 rounded-lg bg-[#E85D1A] hover:bg-[#D45012] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer shadow-xs ${
+                                  uploadProgress !== undefined
+                                    ? 'opacity-60 pointer-events-none'
+                                    : ''
+                                }`}
+                              >
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>
+                                  {uploadProgress !== undefined
+                                    ? `Uploading ${uploadProgress}%...`
+                                    : subOrder.packingVideoUrl
+                                    ? 'Re-Upload Packing Video'
+                                    : 'Record / Upload Packing Video'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="video/*"
+                                  capture="environment"
+                                  disabled={uploadProgress !== undefined}
+                                  onChange={(e) =>
+                                    handlePackingVideoFileChange(
+                                      masterOrder.id,
+                                      subOrder.subOrderId,
+                                      e
+                                    )
+                                  }
+                                  className="hidden"
+                                />
+                              </label>
+                            ) : (
+                              <span className="h-9 px-3 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 text-[11px] font-bold inline-flex items-center gap-1.5">
+                                <Lock className="w-3.5 h-3.5 text-amber-600" />
+                                <span>Unlock After Step 1 &amp; 2</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Real-time Upload Progress Bar (0% -> 100%) */}
+                        {uploadProgress !== undefined && (
+                          <div className="bg-white border border-orange-200 rounded-xl p-3 space-y-1.5">
+                            <div className="flex items-center justify-between text-xs font-bold text-slate-800">
+                              <span>Uploading packing video...</span>
+                              <span className="text-[#E85D1A] tabular-nums">
+                                {uploadProgress}%
+                              </span>
+                            </div>
+                            <div className="w-full h-2.5 rounded-full bg-orange-100 overflow-hidden">
+                              <div
+                                className="h-full bg-[#E85D1A] transition-all duration-200"
+                                style={{ width: `${uploadProgress}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Auto-Cleaned After Retention Period Message */}
+                        {subOrder.videoAutoCleaned && !subOrder.packingVideoUrl && (
+                          <div className="bg-neutral-100 border border-neutral-200 rounded-xl p-3 text-xs font-semibold text-neutral-600 flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 text-neutral-500 shrink-0" />
                             <span>
-                              Dispatch Label Locked (Requires Admin Video Approval)
+                              Packing video auto-cleaned after retention period
                             </span>
                           </div>
                         )}
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const itemSummary = subOrder.items
-                              .map(
-                                (it, idx) =>
-                                  `${idx + 1}. ${it.productName} (${it.variantLabel || it.unit}) [HSN: ${(it.hsnCode || it.hsn_code || '').trim() || '-'}] x ${it.qty}`
-                              )
-                              .join('\n');
-                            const routingLine =
-                              activeDispatchMode === 'hub_pickup'
-                                ? `Dispatch To: Hardware House Pickup Hub | Support: ${platformSupportPhone}`
-                                : activeDispatchMode === 'courier_label'
-                                ? `Buyer: ${masterOrder.customerName} (${extractCityStatePincode(masterOrder.customerAddress, masterOrder.customerPincode)}) | Support: ${platformSupportPhone} | Courier: ${subOrder.courierName || subOrder.logisticsPartner || 'Assigned by Hub'} | AWB: ${subOrder.awbNumber || subOrder.awbCode || 'Pending'}`
-                                : `Deliver To: ${masterOrder.customerName}, ${masterOrder.customerAddress} | Buyer Contact (Via Platform): ${platformSupportPhone}`;
-                            const safeMsg = [
-                              `📦 *DISPATCH ORDER — ${subOrder.subOrderId}*`,
-                              `*Mode:* ${activeDispatchMeta.shortLabel}`,
-                              routingLine,
-                              `----------------`,
-                              itemSummary,
-                            ].join('\n');
-                            openExternalSafe(
-                              buildWhatsAppUrl(
-                                activeVendor.whatsappNumber || activeVendor.phone,
-                                safeMsg
-                              )
-                            );
-                          }}
-                          className="h-10 px-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5"
-                        >
-                          <WhatsAppIcon className="w-3.5 h-3.5" />
-                          <span>WhatsApp Summary</span>
-                        </button>
+                        {/* Video Preview Player */}
+                        {subOrder.packingVideoUrl && (
+                          <div className="bg-black rounded-xl overflow-hidden border border-slate-800">
+                            <video
+                              src={subOrder.packingVideoUrl}
+                              controls
+                              playsInline
+                              className="w-full max-h-52 object-contain bg-black"
+                            />
+                            <div className="px-3 py-1.5 bg-slate-900 text-slate-200 text-[11px] flex items-center justify-between">
+                              <span className="truncate">
+                                Packing Video Proof Saved (Box + Label Verified)
+                              </span>
+                              <span className="text-emerald-400 font-bold shrink-0">
+                                {subOrder.status}
+                              </span>
+                            </div>
+                          </div>
+                        )}
                       </div>
 
-                      {/* Dispatch & RTO Status Transitions */}
+                      {/* ==================== STEP 4: MARK READY FOR PICKUP / DISPATCHED (+ RTO & RESTOCK) ==================== */}
                       {onUpdateSubOrderStatus && (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {isLabelUnlocked && (
-                            <>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await onUpdateSubOrderStatus(
-                                    masterOrder.id,
-                                    subOrder.subOrderId,
-                                    'In Transit'
-                                  );
-                                  onShowToast(
-                                    `Sub-Order ${subOrder.subOrderId} marked In Transit!`,
-                                    'success'
-                                  );
-                                }}
-                                className={`h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
-                                  subOrder.status === 'In Transit'
-                                    ? 'bg-indigo-600 text-white'
-                                    : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
-                                }`}
-                              >
-                                <Truck className="w-3.5 h-3.5" />
-                                <span>Mark In Transit</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={async () => {
-                                  await onUpdateSubOrderStatus(
-                                    masterOrder.id,
-                                    subOrder.subOrderId,
-                                    'Delivered'
-                                  );
-                                  onShowToast(
-                                    `Sub-Order ${subOrder.subOrderId} marked Delivered!`,
-                                    'success'
-                                  );
-                                }}
-                                className={`h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
-                                  subOrder.status === 'Delivered'
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                                }`}
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                <span>Mark Delivered</span>
-                              </button>
-                            </>
-                          )}
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setRtoReasonPreset(RTO_REASON_PRESETS[0]);
-                              setRtoCustomReason(subOrder.rtoReason || '');
-                              setRtoTarget({
-                                masterOrderId: masterOrder.id,
-                                subOrderId: subOrder.subOrderId,
-                                nextStatus:
-                                  subOrder.status === 'RTO Initiated'
-                                    ? 'RTO Received'
-                                    : 'RTO Initiated',
-                              });
-                            }}
-                            className={`h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
-                              subIsRto
-                                ? 'bg-orange-600 text-white hover:bg-orange-700'
-                                : 'bg-orange-50 text-orange-800 border border-orange-200 hover:bg-orange-100'
-                            }`}
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>
-                              {subOrder.status === 'RTO Initiated'
-                                ? 'Mark RTO Received'
-                                : subOrder.status === 'RTO Received'
-                                ? 'Update RTO Reason'
-                                : 'Mark RTO Initiated'}
+                        <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 ${
+                                subOrder.status === 'In Transit' ||
+                                subOrder.status === 'Delivered'
+                                  ? 'bg-emerald-600 text-white'
+                                  : isStep4Unlocked
+                                  ? 'bg-[#E85D1A] text-white'
+                                  : 'bg-slate-300 text-slate-600'
+                              }`}
+                            >
+                              4
                             </span>
-                          </button>
+                            <div>
+                              <h4 className="text-xs font-extrabold text-slate-900">
+                                Step 4: Mark Ready for Pickup / Dispatched
+                              </h4>
+                              <p className="text-[11px] text-slate-500">
+                                {isSubCancelled
+                                  ? 'Order cancelled — dispatch actions disabled.'
+                                  : isStep4Unlocked
+                                  ? 'Update handover & transit status as courier picks up the parcel.'
+                                  : 'Upload the packing video in Step 3 to unlock dispatch handover.'}
+                              </p>
+                            </div>
+                          </div>
 
-                          {subOrder.status === 'RTO Received' &&
-                            onRestockSubOrder && (
-                              <button
-                                type="button"
-                                disabled={
-                                  Boolean(subOrder.isRestocked) ||
-                                  restockingSubId === subOrder.subOrderId
-                                }
-                                onClick={async () => {
-                                  setRestockingSubId(subOrder.subOrderId);
-                                  try {
-                                    const res = await onRestockSubOrder(
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {isStep4Unlocked && !isSubCancelled && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await onUpdateSubOrderStatus(
                                       masterOrder.id,
-                                      subOrder.subOrderId
+                                      subOrder.subOrderId,
+                                      'Ready for Dispatch'
                                     );
                                     onShowToast(
-                                      res.alreadyRestocked
-                                        ? `Sub-Order ${subOrder.subOrderId} already restocked.`
-                                        : `Restocked ${res.restockedUnits} returned unit(s) into your stock!`,
+                                      `Sub-Order ${subOrder.subOrderId} marked Ready for Pickup!`,
                                       'success'
                                     );
-                                  } catch {
-                                    onShowToast(
-                                      'Could not restock returned inventory.',
-                                      'error'
+                                  }}
+                                  className={`h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                                    subOrder.status === 'Ready for Dispatch'
+                                      ? 'bg-amber-600 text-white'
+                                      : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                  }`}
+                                >
+                                  <Package className="w-3.5 h-3.5" />
+                                  <span>Ready for Pickup</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await onUpdateSubOrderStatus(
+                                      masterOrder.id,
+                                      subOrder.subOrderId,
+                                      'In Transit'
                                     );
-                                  } finally {
-                                    setRestockingSubId(null);
-                                  }
+                                    onShowToast(
+                                      `Sub-Order ${subOrder.subOrderId} marked Dispatched (In Transit)!`,
+                                      'success'
+                                    );
+                                  }}
+                                  className={`h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                                    subOrder.status === 'In Transit'
+                                      ? 'bg-indigo-600 text-white'
+                                      : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                                  }`}
+                                >
+                                  <Truck className="w-3.5 h-3.5" />
+                                  <span>Mark Dispatched</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await onUpdateSubOrderStatus(
+                                      masterOrder.id,
+                                      subOrder.subOrderId,
+                                      'Delivered'
+                                    );
+                                    onShowToast(
+                                      `Sub-Order ${subOrder.subOrderId} marked Delivered!`,
+                                      'success'
+                                    );
+                                  }}
+                                  className={`h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                                    subOrder.status === 'Delivered'
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>Mark Delivered</span>
+                                </button>
+                              </>
+                            )}
+
+                            {!isSubCancelled && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRtoReasonPreset(RTO_REASON_PRESETS[0]);
+                                  setRtoCustomReason(subOrder.rtoReason || '');
+                                  setRtoTarget({
+                                    masterOrderId: masterOrder.id,
+                                    subOrderId: subOrder.subOrderId,
+                                    nextStatus:
+                                      subOrder.status === 'RTO Initiated'
+                                        ? 'RTO Received'
+                                        : 'RTO Initiated',
+                                  });
                                 }}
-                                className={`h-9 px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 ${
-                                  subOrder.isRestocked
-                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
-                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                className={`h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
+                                  subIsRto
+                                    ? 'bg-orange-600 text-white hover:bg-orange-700'
+                                    : 'bg-orange-50 text-orange-800 border border-orange-200 hover:bg-orange-100'
                                 }`}
                               >
                                 <RotateCcw className="w-3.5 h-3.5" />
                                 <span>
-                                  {subOrder.isRestocked
-                                    ? 'Inventory Restocked ✓'
-                                    : restockingSubId === subOrder.subOrderId
-                                    ? 'Restocking...'
-                                    : 'Restock Inventory'}
+                                  {subOrder.status === 'RTO Initiated'
+                                    ? 'Mark RTO Received'
+                                    : subOrder.status === 'RTO Received'
+                                    ? 'Update RTO Reason'
+                                    : 'Mark RTO Initiated'}
                                 </span>
                               </button>
                             )}
+
+                            {subOrder.status === 'RTO Received' &&
+                              onRestockSubOrder && (
+                                <button
+                                  type="button"
+                                  disabled={
+                                    Boolean(subOrder.isRestocked) ||
+                                    restockingSubId === subOrder.subOrderId
+                                  }
+                                  onClick={async () => {
+                                    setRestockingSubId(subOrder.subOrderId);
+                                    try {
+                                      const res = await onRestockSubOrder(
+                                        masterOrder.id,
+                                        subOrder.subOrderId
+                                      );
+                                      onShowToast(
+                                        res.alreadyRestocked
+                                          ? `Sub-Order ${subOrder.subOrderId} already restocked.`
+                                          : `Restocked ${res.restockedUnits} returned unit(s) into your stock!`,
+                                        'success'
+                                      );
+                                    } catch {
+                                      onShowToast(
+                                        'Could not restock returned inventory.',
+                                        'error'
+                                      );
+                                    } finally {
+                                      setRestockingSubId(null);
+                                    }
+                                  }}
+                                  className={`h-9 px-3 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 ${
+                                    subOrder.isRestocked
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
+                                      : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer'
+                                  }`}
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>
+                                    {subOrder.isRestocked
+                                      ? 'Inventory Restocked ✓'
+                                      : restockingSubId === subOrder.subOrderId
+                                      ? 'Restocking...'
+                                      : 'Restock Inventory'}
+                                  </span>
+                                </button>
+                              )}
+                          </div>
                         </div>
                       )}
                     </div>
-                  </div>
-                );
-              })
-            );
+                  );
+                })
+              );
             })()}
           </div>
         )}
@@ -1650,7 +3014,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       </div>
 
                       <p className="text-xs font-extrabold text-[#E85D1A] tabular-nums">
-                        From ₹{product.price}{' '}
+                        Base Price: ₹{product.vendorPrice ?? product.price}{' '}
                         <span className="text-neutral-500 font-normal">
                           · Total Stock: {product.stock} · MOQ {product.moq}
                         </span>
@@ -1663,7 +3027,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               key={v.id}
                               className="text-[10px] px-2 py-0.5 rounded bg-neutral-100 text-neutral-700 font-medium"
                             >
-                              {v.label}: ₹{v.price} ({v.stock})
+                              {v.label}: ₹{v.vendorPrice ?? v.price} ({v.stock})
                             </span>
                           ))}
                         </div>
@@ -1719,6 +3083,34 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {/* ==================== TAB 3B: QUICK INLINE STOCK MANAGEMENT (OWN PRODUCTS) ==================== */}
+        {activeTab === 'stock' && (
+          <QuickStockManagementTab
+            isSuperAdmin={false}
+            products={myProducts}
+            onUpdateStockInline={async (params) => {
+              if (onUpdateStockInline) {
+                await onUpdateStockInline(params);
+              } else {
+                await onUpdateProduct(params.productId, {
+                  stock: params.newStock,
+                  inStock: params.newStock > 0,
+                });
+              }
+            }}
+            onShowToast={onShowToast}
+          />
+        )}
+
+        {/* ==================== TAB 3C: PRODUCT ANALYTICS DASHBOARD (OWN PRODUCTS) ==================== */}
+        {activeTab === 'analytics' && (
+          <ProductAnalyticsTab
+            isSuperAdmin={false}
+            products={myProducts}
+            orders={orders}
+          />
         )}
 
         {/* ==================== TAB 4: VENDOR PROFILE & WHATSAPP ALERT NUMBER ==================== */}
@@ -2029,18 +3421,18 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       </div>
                       <div>
                         <label className="block text-[10px] font-bold text-slate-600">
-                          B2B Price (₹)
+                          Your Base Price (₹)
                         </label>
                         <input
                           type="number"
                           min={1}
-                          value={v.price}
+                          value={v.vendorPrice ?? v.price}
                           onChange={(e) =>
                             handleUpdateVariantRow(idx, {
-                              price: Number(e.target.value),
+                              vendorPrice: Number(e.target.value),
                             })
                           }
-                          className="w-full h-8 px-2 rounded-lg border border-slate-200 text-xs"
+                          className="w-full h-8 px-2 rounded-lg border border-slate-200 text-xs font-bold"
                         />
                       </div>
                       <div>
@@ -2326,6 +3718,109 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== HOW SELLER RATINGS & PHASES WORK MODAL ==================== */}
+      {ratingsInfoOpen && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
+          <div className="w-full max-w-md bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  How Seller Phases &amp; Ratings Work
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Hardware House B2B Supplier Tier Progression
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRatingsInfoOpen(false)}
+                className="w-8 h-8 rounded-lg bg-slate-100 text-slate-500 hover:text-slate-900 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-slate-600">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-900">
+                    Phase 1 · Onboarding Supplier
+                  </span>
+                  {vendorStats.sellerPhase === 1 && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-100 text-indigo-700">
+                      Current
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  0–4 delivered B2B sub-orders. Mandatory packing video review
+                  before shipping label unlock.
+                </p>
+              </div>
+
+              <div className="p-3 rounded-xl bg-[#EEF2FF] border border-[#E0E7FF] space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-indigo-950">
+                    Phase 2 · Verified B2B Partner
+                  </span>
+                  {vendorStats.sellerPhase === 2 && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-indigo-600 text-white">
+                      Current
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-indigo-800/80">
+                  5–24 delivered orders or active catalog with consistent stock
+                  availability and fast packing video uploads.
+                </p>
+              </div>
+
+              <div className="p-3 rounded-xl bg-emerald-50/70 border border-emerald-200/80 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-emerald-950">
+                    Phase 3 · Priority Hub Supplier
+                  </span>
+                  {vendorStats.sellerPhase === 3 && (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-600 text-white">
+                      Current
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-emerald-800/80">
+                  25+ delivered sub-orders with ≤ 15% RTO/cancellation rate.
+                  Priority payout settlement and featured catalog placement.
+                </p>
+              </div>
+
+              <div className="pt-1 flex items-center justify-between text-[11px] text-slate-500 border-t border-slate-100">
+                <span>
+                  Your Delivered Orders:{' '}
+                  <strong className="text-slate-800 tabular-nums">
+                    {vendorStats.deliveredCount}
+                  </strong>
+                </span>
+                <span>
+                  RTO / Cancel Rate:{' '}
+                  <strong className="text-slate-800 tabular-nums">
+                    {vendorStats.issueRate}%
+                  </strong>
+                </span>
+              </div>
+            </div>
+
+            <div className="px-5 py-3 bg-slate-50 border-t border-slate-100 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setRatingsInfoOpen(false)}
+                className="h-9 px-4 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Got it
+              </button>
+            </div>
           </div>
         </div>
       )}

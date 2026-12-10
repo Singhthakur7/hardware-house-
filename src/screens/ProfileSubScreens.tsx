@@ -38,6 +38,7 @@ import {
   ensureSubOrderInvoiceSnapshot,
   generateInvoicePDF,
 } from '../services/invoiceService';
+import { isOrderItemAvailable } from '../services/commissionService';
 import {
   GoldCoinsIllustration,
   ProductImage,
@@ -243,88 +244,152 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                               key={sub.subOrderId}
                               className="bg-slate-50 rounded-xl border border-slate-200 p-2.5 space-y-2"
                             >
-                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                  <div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-mono font-black text-slate-900">
+                                        {sub.subOrderId}
+                                      </span>
+                                      {sub.status === 'Cancelled' &&
+                                        sub.cancellationReason && (
+                                          <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 text-[10px] font-extrabold">
+                                            {sub.cancellationReason}
+                                          </span>
+                                        )}
+                                    </div>
+                                    <span className="block text-[10.5px] font-mono text-slate-600">
+                                      Invoice: {subSnap.invoiceNumber} · Shipment #
+                                      {sIdx + 1} · Fulfilled by{' '}
+                                      {settings.storeName || 'Hardware House'}
+                                    </span>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      generateInvoicePDF(subSnap);
+                                      onShowToast(
+                                        `Downloaded ${subSnap.invoiceNumber} PDF!`,
+                                        'success'
+                                      );
+                                    }}
+                                    className="h-7 px-2.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
+                                  >
+                                    <Download className="w-3 h-3 text-[#E85D1A]" />
+                                    <span>Invoice PDF</span>
+                                  </button>
+                                </div>
+                                <OrderTrackingTimeline
+                                  status={sub.status}
+                                  awbCode={sub.awbNumber || sub.awbCode}
+                                  logisticsPartner={
+                                    sub.courierName || sub.logisticsPartner
+                                  }
+                                  rejectionNote={sub.videoRejectionNote}
+                                  cancellationReason={sub.cancellationReason}
+                                  stockConfirmed={sub.stockConfirmed}
+                                  hasPackingVideo={Boolean(sub.packingVideoUrl)}
+                                  compact
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {(() => {
+                        const displayItems =
+                          subOrders.length > 0
+                            ? subOrders.flatMap((s) => s.items || [])
+                            : order.items || [];
+                        const hasRemovedItems = displayItems.some(
+                          (it) => !isOrderItemAvailable(it)
+                        );
+                        return (
+                          <>
+                            <div className="bg-neutral-50 rounded-xl p-2.5 space-y-1.5 text-xs">
+                              {displayItems.map((item, idx) => {
+                                const isAvail = isOrderItemAvailable(item);
+                                const origAmt = Number(
+                                  item.total || item.subtotal || 0
+                                );
+                                return (
+                                  <div
+                                    key={`${order.id}-${idx}`}
+                                    className={`flex items-start justify-between gap-2 ${
+                                      isAvail
+                                        ? 'text-neutral-700'
+                                        : 'text-neutral-400'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <p
+                                        className={`font-semibold truncate ${
+                                          isAvail
+                                            ? 'text-neutral-900'
+                                            : 'line-through text-neutral-500'
+                                        }`}
+                                      >
+                                        {item.productName || item.name} ×{' '}
+                                        {item.qty || item.quantity}
+                                      </p>
+                                      <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+                                        <p className="text-[11px] text-neutral-500 truncate">
+                                          {item.variantLabel || item.unit} ·
+                                          Fulfilled by{' '}
+                                          {settings.storeName || 'Hardware House'}
+                                        </p>
+                                        {!isAvail && (
+                                          <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 text-[10px] font-extrabold">
+                                            Unavailable / Removed by Seller
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                    <div className="text-right shrink-0 tabular-nums">
+                                      {isAvail ? (
+                                        <span className="font-bold text-neutral-900">
+                                          ₹{origAmt.toLocaleString('en-IN')}
+                                        </span>
+                                      ) : (
+                                        <div className="flex flex-col items-end">
+                                          <span className="text-[10px] line-through text-neutral-400">
+                                            ₹{origAmt.toLocaleString('en-IN')}
+                                          </span>
+                                          <span className="font-extrabold text-rose-600">
+                                            ₹0
+                                          </span>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+
+                            <div className="flex flex-wrap items-center justify-between pt-1 gap-2">
+                              <div className="text-xs text-neutral-600 space-y-0.5">
                                 <div>
-                                  <span className="font-mono font-black text-slate-900">
-                                    {sub.subOrderId}
-                                  </span>
-                                  <span className="block text-[10.5px] font-mono text-slate-600">
-                                    Invoice: {subSnap.invoiceNumber} · Shipment #
-                                    {sIdx + 1} · Fulfilled by{' '}
-                                    {settings.storeName || 'Hardware House'}
+                                  Grand Total:{' '}
+                                  <span className="text-[14px] font-extrabold text-neutral-950 tabular-nums">
+                                    {formatRupees(order.grandTotal || order.total)}
                                   </span>
                                 </div>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    generateInvoicePDF(subSnap);
-                                    onShowToast(
-                                      `Downloaded ${subSnap.invoiceNumber} PDF!`,
-                                      'success'
-                                    );
-                                  }}
-                                  className="h-7 px-2.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
-                                >
-                                  <Download className="w-3 h-3 text-[#E85D1A]" />
-                                  <span>Invoice PDF</span>
-                                </button>
+                                {hasRemovedItems && (
+                                  <p className="text-[10.5px] font-semibold text-amber-700">
+                                    Recalculated final bill after seller stock
+                                    update
+                                  </p>
+                                )}
+                                <div className="text-[11px]">
+                                  <span className="text-emerald-700 font-bold">
+                                    Advance: {formatRupees(advancePaid)}
+                                  </span>{' '}
+                                  ·{' '}
+                                  <span className="text-[#E85D1A] font-extrabold">
+                                    COD Due: {formatRupees(codBalance)}
+                                  </span>
+                                </div>
                               </div>
-                              <OrderTrackingTimeline
-                                status={sub.status}
-                                awbCode={sub.awbNumber || sub.awbCode}
-                                logisticsPartner={
-                                  sub.courierName || sub.logisticsPartner
-                                }
-                                rejectionNote={sub.videoRejectionNote}
-                                compact
-                              />
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    <div className="bg-neutral-50 rounded-xl p-2.5 space-y-1.5 text-xs">
-                      {order.items.map((item, idx) => (
-                        <div
-                          key={`${order.id}-${idx}`}
-                          className="flex items-start justify-between gap-2 text-neutral-700"
-                        >
-                          <div className="min-w-0">
-                            <p className="font-semibold text-neutral-900 truncate">
-                              {item.productName || item.name} ×{' '}
-                              {item.qty || item.quantity}
-                            </p>
-                            <p className="text-[11px] text-neutral-500 truncate">
-                              {item.variantLabel || item.unit} · Fulfilled by{' '}
-                              {settings.storeName || 'Hardware House'}
-                            </p>
-                          </div>
-                          <span className="font-bold text-neutral-900 tabular-nums shrink-0">
-                            ₹{(item.total || item.subtotal).toLocaleString('en-IN')}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between pt-1 gap-2">
-                      <div className="text-xs text-neutral-600 space-y-0.5">
-                        <div>
-                          Grand Total:{' '}
-                          <span className="text-[14px] font-extrabold text-neutral-950 tabular-nums">
-                            {formatRupees(order.grandTotal || order.total)}
-                          </span>
-                        </div>
-                        <div className="text-[11px]">
-                          <span className="text-emerald-700 font-bold">
-                            Advance: {formatRupees(advancePaid)}
-                          </span>{' '}
-                          ·{' '}
-                          <span className="text-[#E85D1A] font-extrabold">
-                            COD Due: {formatRupees(codBalance)}
-                          </span>
-                        </div>
-                      </div>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
@@ -378,6 +443,9 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                         </button>
                       </div>
                     </div>
+                          </>
+                        );
+                      })()}
                   </div>
                 );
               })

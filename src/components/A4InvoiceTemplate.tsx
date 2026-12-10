@@ -109,10 +109,25 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
           <p className="text-[11px] font-mono font-bold text-slate-800">
             Support: {snapshot.platformSupportPhone || '+91 7830831124'}
           </p>
+          {snapshot.platformEmail && (
+            <p className="text-[11px] font-mono text-slate-700">
+              E-Mail: {snapshot.platformEmail}
+            </p>
+          )}
           {gstOn && snapshot.gstState.gstinNumber && (
             <p className="text-[11px] font-mono font-black text-slate-950 pt-0.5">
               GSTIN: {snapshot.gstState.gstinNumber}
             </p>
+          )}
+          {snapshot.vendorDetails?.address && (
+            <div className="pt-1.5 mt-1.5 border-t border-slate-200">
+              <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">
+                Ship From
+              </p>
+              <p className="text-[11px] text-slate-700 leading-snug">
+                {snapshot.vendorDetails.address}
+              </p>
+            </div>
           )}
         </div>
 
