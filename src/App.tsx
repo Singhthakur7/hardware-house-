@@ -470,8 +470,9 @@ export default function App() {
                     variantId,
                     variantLabel: primaryVariant?.label || product.unit,
                     unit: primaryVariant?.unit || product.unit,
-                    brand: primaryVariant?.brand || product.vendorName,
+                    brand: primaryVariant?.brand || 'Hardware House',
                     sku: primaryVariant?.sku,
+                    hsnCode: product.hsnCode || '',
                     unitPrice: primaryVariant?.price || product.price,
                     mrp: primaryVariant?.mrp || product.mrp,
                     vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
@@ -488,8 +489,9 @@ export default function App() {
                 variantId,
                 variantLabel: primaryVariant?.label || product.unit,
                 unit: primaryVariant?.unit || product.unit,
-                brand: primaryVariant?.brand || product.vendorName,
+                brand: primaryVariant?.brand || 'Hardware House',
                 sku: primaryVariant?.sku,
+                hsnCode: product.hsnCode || '',
                 unitPrice: primaryVariant?.price || product.price,
                 mrp: primaryVariant?.mrp || product.mrp,
                 vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
@@ -528,6 +530,7 @@ export default function App() {
                     unit: variant.unit,
                     brand: variant.brand,
                     sku: variant.sku,
+                    hsnCode: product.hsnCode || '',
                     unitPrice: variant.price,
                     mrp: variant.mrp,
                     vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
@@ -546,6 +549,7 @@ export default function App() {
                 unit: variant.unit,
                 brand: variant.brand,
                 sku: variant.sku,
+                hsnCode: product.hsnCode || '',
                 unitPrice: variant.price,
                 mrp: variant.mrp,
                 vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
@@ -597,8 +601,9 @@ export default function App() {
               variantId: primaryVariant?.id,
               variantLabel: primaryVariant?.label || product.unit,
               unit: primaryVariant?.unit || product.unit,
-              brand: primaryVariant?.brand || product.vendorName,
+              brand: primaryVariant?.brand || 'Hardware House',
               sku: primaryVariant?.sku,
+              hsnCode: product.hsnCode || '',
               unitPrice: primaryVariant?.price || product.price,
               mrp: primaryVariant?.mrp || product.mrp,
               vendorId: product.vendorId || IN_HOUSE_VENDOR_ID,
@@ -723,6 +728,8 @@ export default function App() {
             unit: entry.unit || matchedVariant?.unit || p.unit,
             brand: entry.brand || matchedVariant?.brand,
             sku: entry.sku || matchedVariant?.sku,
+            hsnCode: (p.hsnCode || entry.hsnCode || '').trim(),
+            hsn_code: (p.hsnCode || entry.hsnCode || '').trim(),
             vendorId: vId,
             vendorCode: vCode,
             vendorName: p.vendorName || entry.vendorName || IN_HOUSE_VENDOR_NAME,
@@ -825,8 +832,8 @@ export default function App() {
               id: `notif-order-${Date.now()}`,
               title: `Master Order ${createdOrder.id} Placed`,
               message: isPrepaidOrder
-                ? `Split into ${(createdOrder.subOrders || []).length} vendor sub-order(s). Paid Full Prepaid: ₹${createdOrder.advancePayableNow.toLocaleString('en-IN')}.`
-                : `Split into ${(createdOrder.subOrders || []).length} vendor sub-order(s). Advance Paid: ₹${createdOrder.advancePayableNow.toLocaleString('en-IN')} · COD Balance: ₹${createdOrder.remainingCodBalance.toLocaleString('en-IN')}.`,
+                ? `Fulfilled in ${(createdOrder.subOrders || []).length} shipment(s). Paid Full Prepaid: ₹${createdOrder.advancePayableNow.toLocaleString('en-IN')}.`
+                : `Fulfilled in ${(createdOrder.subOrders || []).length} shipment(s). Advance Paid: ₹${createdOrder.advancePayableNow.toLocaleString('en-IN')} · COD Balance: ₹${createdOrder.remainingCodBalance.toLocaleString('en-IN')}.`,
               time: 'Just now',
               read: false,
             },
@@ -1155,6 +1162,9 @@ export default function App() {
           }}
           onCleanExpiredVideos={() =>
             marketplaceService.cleanExpiredPackingVideosNow()
+          }
+          onUpdateOrderCourier={(params) =>
+            marketplaceService.updateOrderCourierDetails(params)
           }
           onSaveSettings={(s) => marketplaceService.saveStoreSettings(s)}
           onShowToast={showToast}

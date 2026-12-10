@@ -125,8 +125,10 @@ export const CartScreen: React.FC<CartScreenProps> = ({
   const handleOpenCheckoutSheet = () => {
     if (!b2bEval.allVendorsMeetMin && b2bEval.firstShortfallGroup) {
       const g = b2bEval.firstShortfallGroup;
+      const groupNumber =
+        b2bEval.groups.findIndex((grp) => grp.vendorId === g.vendorId) + 1;
       onShowToast(
-        `Add ₹${g.shortfallAmount.toLocaleString('en-IN')} more from ${g.vendorName} to meet the ₹1,500 minimum B2B order.`,
+        `Add ₹${g.shortfallAmount.toLocaleString('en-IN')} more to Shipment #${Math.max(1, groupNumber)} to meet the ₹1,500 minimum B2B order.`,
         'error'
       );
       return;
@@ -180,9 +182,11 @@ export const CartScreen: React.FC<CartScreenProps> = ({
         </div>
         <div className="pb-2.5 border-b border-neutral-100 text-center">
           <span className="text-[13px] font-semibold text-[#E85D1A]">
-            B2B Multi-Vendor Cart
+            B2B Wholesale Cart
             {totalLineItems > 0
-              ? ` (${totalLineItems} items · ${b2bEval.groups.length} vendors)`
+              ? ` (${totalLineItems} items · ${b2bEval.groups.length} ${
+                  b2bEval.groups.length === 1 ? 'shipment' : 'shipments'
+                })`
               : ''}
           </span>
         </div>
@@ -198,7 +202,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({
             Your cart is empty
           </h2>
           <p className="mt-1.5 text-[13.5px] text-neutral-500">
-            Add hardware items to build a B2B order (₹1,500 min per vendor)
+            Add hardware items to build a B2B order (₹1,500 min per shipment)
           </p>
           <button
             type="button"
@@ -216,7 +220,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({
               <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
               <div>
                 <p className="font-extrabold">
-                  B2B Wholesale Rules: ₹1,500 Min / Vendor · Partial COD Only
+                  B2B Wholesale Rules: ₹1,500 Min / Shipment · Partial COD Only
                 </p>
                 <p className="text-[11px] text-slate-300 mt-0.5">
                   Mandatory Advance = <strong>2 × Delivery Charge</strong> (
@@ -227,8 +231,8 @@ export const CartScreen: React.FC<CartScreenProps> = ({
               </div>
             </div>
 
-            {/* Grouped Vendor Sub-Order Cards */}
-            {b2bEval.groups.map((group) => (
+            {/* Grouped Shipment Cards (Per-Vendor ₹1,500 Minimum Preserved Internally) */}
+            {b2bEval.groups.map((group, groupIdx) => (
               <div
                 key={group.vendorId}
                 className={`bg-white rounded-2xl border overflow-hidden shadow-2xs ${
@@ -237,7 +241,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                     : 'border-amber-300'
                 }`}
               >
-                {/* Vendor Header */}
+                {/* Fulfillment Hub Header */}
                 <div
                   className={`px-3.5 py-2.5 flex items-center justify-between border-b ${
                     group.meetsMinimum
@@ -248,10 +252,12 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                   <div className="flex items-center gap-1.5 min-w-0">
                     <Store className="w-4 h-4 text-[#E85D1A] shrink-0" />
                     <span className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded bg-slate-900 text-white">
-                      {group.vendorCode}
+                      HUB-{groupIdx + 1}
                     </span>
                     <span className="text-xs font-extrabold text-neutral-900 truncate">
-                      {group.vendorName}
+                      {b2bEval.groups.length > 1
+                        ? `Hardware House Fulfillment Hub #${groupIdx + 1}`
+                        : 'Hardware House Fulfillment Hub'}
                     </span>
                   </div>
                   <div className="text-right shrink-0 tabular-nums">
@@ -264,13 +270,13 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                   </div>
                 </div>
 
-                {/* Per-Vendor ₹1,500 Rule Prompt */}
+                {/* Per-Shipment ₹1,500 Rule Prompt */}
                 {!group.meetsMinimum ? (
                   <div className="px-3.5 py-2 bg-amber-100/90 text-amber-950 text-xs font-bold flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
                     <span>
                       Add ₹{group.shortfallAmount.toLocaleString('en-IN')} more
-                      from {group.vendorName} to meet the ₹1,500 minimum B2B
+                      to Shipment #{groupIdx + 1} to meet the ₹1,500 minimum B2B
                       order.
                     </span>
                   </div>
@@ -426,7 +432,10 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                 B2B Bill &amp; Partial COD Breakdown
               </h3>
               <div className="flex items-center justify-between text-[13px] text-neutral-600 tabular-nums">
-                <span>Items Subtotal ({b2bEval.groups.length} Vendors)</span>
+                <span>
+                  Items Subtotal ({b2bEval.groups.length}{' '}
+                  {b2bEval.groups.length === 1 ? 'Shipment' : 'Shipments'})
+                </span>
                 <span className="font-semibold text-neutral-900">
                   {formatRupees(b2bEval.itemsSubtotal)}
                 </span>
@@ -473,8 +482,8 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                   {b2bEval.firstShortfallGroup.shortfallAmount.toLocaleString(
                     'en-IN'
                   )}{' '}
-                  more from {b2bEval.firstShortfallGroup.vendorName} to meet the
-                  ₹1,500 minimum B2B order.
+                  more to your shipment group to meet the ₹1,500 minimum B2B
+                  order.
                 </span>
               </div>
             )}
@@ -491,7 +500,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({
               <span>
                 {b2bEval.allVendorsMeetMin
                   ? 'Proceed to Checkout →'
-                  : '₹1,500 Vendor Min Required'}
+                  : '₹1,500 Min Order Required'}
               </span>
             </button>
           </div>

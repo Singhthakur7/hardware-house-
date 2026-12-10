@@ -134,10 +134,11 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
             <div className="px-4 py-3.5 border-b border-neutral-100 flex items-center justify-between bg-white shrink-0 safe-top">
               <div>
                 <h2 className="text-[16.5px] font-extrabold text-neutral-950">
-                  B2B Multi-Vendor Cart
+                  B2B Wholesale Cart
                 </h2>
                 <p className="text-[11.5px] text-neutral-500 tabular-nums">
-                  {totalLineItems} item(s) across {b2bEval.groups.length} vendor(s) ·{' '}
+                  {totalLineItems} item(s) across {b2bEval.groups.length}{' '}
+                  {b2bEval.groups.length === 1 ? 'shipment' : 'shipments'} ·{' '}
                   {formatRupees(b2bEval.grandTotal)}
                 </p>
               </div>
@@ -160,7 +161,7 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                   Your B2B cart is empty
                 </h3>
                 <p className="mt-1 text-xs text-neutral-500">
-                  Select hardware products &amp; variants (₹1,500 min per vendor).
+                  Select hardware products &amp; variants (₹1,500 min per shipment).
                 </p>
                 <button
                   type="button"
@@ -173,8 +174,8 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
             ) : (
           <>
             <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 bg-[#FAFAFB]">
-              {/* Per-Vendor Grouped Items with ₹1,500 Minimum Enforcement */}
-              {b2bEval.groups.map((group) => (
+              {/* Per-Shipment Grouped Items with ₹1,500 Minimum Enforcement */}
+              {b2bEval.groups.map((group, groupIdx) => (
                 <div
                   key={group.vendorId}
                   className={`rounded-2xl border overflow-hidden bg-white shadow-2xs ${
@@ -183,7 +184,7 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                       : 'border-amber-300'
                   }`}
                 >
-                  {/* Vendor Sub-Order Header */}
+                  {/* Fulfillment Hub Header */}
                   <div
                     className={`px-3 py-2 flex items-center justify-between text-xs border-b ${
                       group.meetsMinimum
@@ -194,10 +195,12 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                     <div className="flex items-center gap-1.5 min-w-0">
                       <Store className="w-3.5 h-3.5 text-[#E85D1A] shrink-0" />
                       <span className="font-mono font-black text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-white">
-                        {group.vendorCode}
+                        HUB-{groupIdx + 1}
                       </span>
                       <span className="font-extrabold text-neutral-900 truncate">
-                        {group.vendorName}
+                        {b2bEval.groups.length > 1
+                          ? `Hardware House Fulfillment Hub #${groupIdx + 1}`
+                          : 'Hardware House Fulfillment Hub'}
                       </span>
                     </div>
                     <div className="text-right shrink-0">
@@ -210,13 +213,14 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                     </div>
                   </div>
 
-                  {/* Vendor Minimum Status Banner */}
+                  {/* Shipment Minimum Status Banner */}
                   {!group.meetsMinimum ? (
                     <div className="px-3 py-2 bg-amber-100/80 text-amber-950 text-[11px] font-bold flex items-center gap-1.5">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
                       <span>
-                        Add ₹{group.shortfallAmount.toLocaleString('en-IN')} more from{' '}
-                        {group.vendorName} to meet the ₹1,500 minimum B2B order.
+                        Add ₹{group.shortfallAmount.toLocaleString('en-IN')} more
+                        to Shipment #{groupIdx + 1} to meet the ₹1,500 minimum B2B
+                        order.
                       </span>
                     </div>
                   ) : (
@@ -364,8 +368,8 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                     {b2bEval.firstShortfallGroup.shortfallAmount.toLocaleString(
                       'en-IN'
                     )}{' '}
-                    more from {b2bEval.firstShortfallGroup.vendorName} to meet the
-                    ₹1,500 minimum B2B order.
+                    more to your shipment group to meet the ₹1,500 minimum B2B
+                    order.
                   </span>
                 </div>
               )}
@@ -388,7 +392,8 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                 <div className="flex justify-between text-neutral-600">
                   <span className="flex items-center gap-1">
                     <Truck className="w-3.5 h-3.5 text-neutral-400" />
-                    Delivery Charge ({b2bEval.groups.length} Vendor Sub-Orders)
+                    Delivery Charge ({b2bEval.groups.length}{' '}
+                    {b2bEval.groups.length === 1 ? 'Shipment' : 'Shipments'})
                   </span>
                   <span className="font-semibold text-neutral-900">
                     {formatRupees(b2bEval.totalDeliveryCharge)}
@@ -430,7 +435,7 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                 <span>
                   {b2bEval.allVendorsMeetMin
                     ? 'Proceed to Checkout →'
-                    : 'Meet ₹1,500 Vendor Min'}
+                    : 'Meet ₹1,500 Min Order'}
                 </span>
               </button>
             </div>

@@ -249,8 +249,9 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                                     {sub.subOrderId}
                                   </span>
                                   <span className="block text-[10.5px] font-mono text-slate-600">
-                                    Invoice: {subSnap.invoiceNumber} · [
-                                    {sub.vendorCode}] {sub.vendorName}
+                                    Invoice: {subSnap.invoiceNumber} · Shipment #
+                                    {sIdx + 1} · Fulfilled by{' '}
+                                    {settings.storeName || 'Hardware House'}
                                   </span>
                                 </div>
                                 <button
@@ -270,8 +271,10 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                               </div>
                               <OrderTrackingTimeline
                                 status={sub.status}
-                                awbCode={sub.awbCode}
-                                logisticsPartner={sub.logisticsPartner}
+                                awbCode={sub.awbNumber || sub.awbCode}
+                                logisticsPartner={
+                                  sub.courierName || sub.logisticsPartner
+                                }
                                 rejectionNote={sub.videoRejectionNote}
                                 compact
                               />
@@ -293,9 +296,8 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                               {item.qty || item.quantity}
                             </p>
                             <p className="text-[11px] text-neutral-500 truncate">
-                              {item.variantLabel || item.unit} · [
-                              {item.vendorCode || 'V001'}]{' '}
-                              {item.vendorName || settings.storeName}
+                              {item.variantLabel || item.unit} · Fulfilled by{' '}
+                              {settings.storeName || 'Hardware House'}
                             </p>
                           </div>
                           <span className="font-bold text-neutral-900 tabular-nums shrink-0">

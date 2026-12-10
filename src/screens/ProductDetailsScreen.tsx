@@ -54,7 +54,7 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
         id: `${product.id}-default`,
         label: product.unit,
         unit: product.unit,
-        brand: product.vendorName || settings.storeName,
+        brand: settings.storeName || 'Hardware House',
         price: product.price,
         mrp: product.mrp,
         stock: product.stock || 50,
@@ -347,14 +347,20 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
             {product.name}
           </h2>
 
-          {/* Vendor & Brand / SKU Attribution */}
+          {/* Marketplace Attribution & SKU (Strict Vendor Privacy) */}
           <p className="mt-1.5 text-[12.5px] text-neutral-500">
-            Sold by:{' '}
+            Fulfilled by{' '}
             <span className="font-semibold text-neutral-800">
-              {product.vendorName || settings.storeName}
+              {settings.storeName || 'Hardware House'}
             </span>
-            <span aria-hidden="true"> · </span>
-            <span>Brand: {selectedVariant.brand}</span>
+            {selectedVariant.brand &&
+              selectedVariant.brand.trim().toLowerCase() !==
+                (product.vendorName || '').trim().toLowerCase() && (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span>Brand: {selectedVariant.brand}</span>
+                </>
+              )}
             <span aria-hidden="true"> · </span>
             <span className="tabular-nums">SKU: {selectedVariant.sku}</span>
           </p>
@@ -440,7 +446,12 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
                         )}
                       </div>
                       <p className="text-[11.5px] text-neutral-500 truncate mt-0.5">
-                        {variant.brand} · {variant.unit} ·{' '}
+                        {variant.brand &&
+                        variant.brand.trim().toLowerCase() !==
+                          (product.vendorName || '').trim().toLowerCase()
+                          ? `${variant.brand} · `
+                          : ''}
+                        {variant.unit} ·{' '}
                         <span
                           className={
                             variant.stock > 0

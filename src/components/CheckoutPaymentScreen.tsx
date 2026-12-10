@@ -287,7 +287,7 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
     if (!b2bEval.allVendorsMeetMin && b2bEval.firstShortfallGroup) {
       const g = b2bEval.firstShortfallGroup;
       onShowToast(
-        `Add ₹${g.shortfallAmount.toLocaleString('en-IN')} more from ${g.vendorName} to meet the ₹1,500 minimum B2B order.`,
+        `Add ₹${g.shortfallAmount.toLocaleString('en-IN')} more to your shipment group to meet the ₹1,500 minimum B2B order.`,
         'error'
       );
       return false;
@@ -466,8 +466,7 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
               {b2bEval.firstShortfallGroup.shortfallAmount.toLocaleString(
                 'en-IN'
               )}{' '}
-              more from {b2bEval.firstShortfallGroup.vendorName} to meet the
-              ₹1,500 minimum B2B order.
+              more to your shipment group to meet the ₹1,500 minimum B2B order.
             </span>
           </div>
         )}

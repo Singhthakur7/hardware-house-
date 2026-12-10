@@ -53,6 +53,11 @@ export type ApprovalStatus = 'approved' | 'pending' | 'rejected';
 
 export type VendorStatus = 'pending' | 'approved' | 'blocked';
 
+export type VendorDispatchMode =
+  | 'hub_pickup'
+  | 'courier_label'
+  | 'self_transport';
+
 export interface Vendor {
   id: string;
   vendorId: string;
@@ -70,6 +75,7 @@ export interface Vendor {
   password: string;
   commissionPercent: number;
   customCommissionPercent?: number | null;
+  dispatchMode?: VendorDispatchMode | null;
   isActive: boolean;
   createdAt: string;
 }
@@ -110,6 +116,7 @@ export interface Product {
   description: string;
   specifications: ProductSpec[];
   variants: ProductVariant[];
+  hsnCode?: string;
   imageUrl?: string;
   images?: string[];
   artworkKey: ArtworkKey;
@@ -132,6 +139,7 @@ export interface CartItem {
   unit?: string;
   brand?: string;
   sku?: string;
+  hsnCode?: string;
   unitPrice?: number;
   mrp?: number;
   vendorId: string;
@@ -212,6 +220,8 @@ export interface OrderItemSnapshot {
   unit: string;
   brand?: string;
   sku?: string;
+  hsnCode?: string;
+  hsn_code?: string;
   vendorId: string;
   vendorCode?: string;
   vendorName: string;
@@ -257,6 +267,7 @@ export interface InvoiceSnapshot {
   platformName: string;
   platformLogoUrl?: string;
   platformLocation: string;
+  platformAddress?: string;
   platformSupportPhone: string;
   // Sold By (Vendor) Snapshot
   vendorDetails: {
@@ -340,7 +351,9 @@ export interface VendorSubOrder {
   shippingLabelUnlocked: boolean;
   logisticsPartner?: string;
   courierPartner?: string;
+  courierName?: string;
   awbCode?: string;
+  awbNumber?: string;
   awbTrackingNumber?: string;
   dispatchedAt?: string;
   deliveredAt?: string;
@@ -387,6 +400,8 @@ export interface Order {
   advanceUpiRef?: string;
   status: OrderStatus;
   orderStatus: OrderStatus;
+  courierName?: string;
+  awbNumber?: string;
   commissionRate?: number;
   adminCommissionAmount?: number;
   vendorNetPayout?: number;
@@ -485,7 +500,10 @@ export interface StoreSettings {
   whatsappNumber: string;
   displayPhone: string;
   supportPhone: string;
+  platformSupportPhone?: string;
   address: string;
+  platformAddress?: string;
+  defaultDispatchMode?: VendorDispatchMode;
   adminPin: string;
   adminPassword?: string;
   freeDeliveryThreshold: number;

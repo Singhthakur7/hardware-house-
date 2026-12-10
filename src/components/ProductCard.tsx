@@ -139,9 +139,9 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           {product.name}
         </h3>
         <p className="mt-0.5 text-[10.5px] font-medium text-neutral-500 truncate">
-          Sold by:{' '}
+          Fulfilled by{' '}
           <span className="text-neutral-700 font-semibold">
-            {product.vendorName || 'Hardware House'}
+            Hardware House
           </span>
         </p>
         <div className="mt-1 flex items-center justify-between gap-1 text-[11px] text-neutral-500">

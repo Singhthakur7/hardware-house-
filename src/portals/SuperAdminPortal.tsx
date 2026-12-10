@@ -55,6 +55,7 @@ import {
   SubOrderStatus,
   ThemeSettings,
   Vendor,
+  VendorDispatchMode,
   VendorPayout,
   VendorPayoutMode,
   VendorSubOrder,
@@ -91,6 +92,13 @@ import {
   resolveEffectiveCommissionRate,
   RTO_REASON_PRESETS,
 } from '../services/commissionService';
+import {
+  DISPATCH_MODE_LIST,
+  DISPATCH_MODE_META,
+  getPlatformAddress,
+  getPlatformSupportPhone,
+  resolveVendorDispatchMode,
+} from '../services/dispatchPrivacyService';
 import {
   buildMasterOrderCombinedSnapshot,
   ensureSubOrderInvoiceSnapshot,
@@ -197,6 +205,12 @@ interface SuperAdminPortalProps {
     cleanedCount: number;
     retentionDays: number;
   }>;
+  onUpdateOrderCourier?: (params: {
+    masterOrderId: string;
+    subOrderId?: string;
+    courierName: string;
+    awbNumber: string;
+  }) => Promise<void>;
   onSaveSettings: (settings: StoreSettings) => Promise<void>;
   onSeedStarterCatalog?: () => Promise<void>;
   onShowToast: (text: string, type?: 'success' | 'info' | 'error') => void;
@@ -278,6 +292,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   onRestockMasterOrder,
   onRecordPayout,
   onCleanExpiredVideos,
+  onUpdateOrderCourier,
   onSaveSettings,
   onShowToast,
 }) => {
@@ -340,6 +355,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [vCommission, setVCommission] = useState(
     String(settings.defaultCommissionPercent || 10)
   );
+  const [vDispatchMode, setVDispatchMode] = useState<'' | VendorDispatchMode>(
+    ''
+  );
   const [resetPwVendor, setResetPwVendor] = useState<Vendor | null>(null);
   const [newResetPw, setNewResetPw] = useState('');
   const [confirmDeleteVendor, setConfirmDeleteVendor] =
@@ -358,6 +376,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [pTitle, setPTitle] = useState('');
   const [pCategory, setPCategory] = useState(categories[0]?.id || 'fasteners');
   const [pSubCategory, setPSubCategory] = useState('');
+  const [pHsnCode, setPHsnCode] = useState('');
   const [pMoq, setPMoq] = useState('1');
   const [pImages, setPImages] = useState<string[]>([]);
   const [pArtworkKey, setPArtworkKey] = useState<ArtworkKey>('drywall-screw');
@@ -368,12 +387,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [confirmDeleteProduct, setConfirmDeleteProduct] =
     useState<Product | null>(null);
 
-  // --- Orders Filter & RTO Prompt State ---
+  // --- Orders Filter, Courier/AWB & RTO Prompt State ---
   const [orderVendorFilter, setOrderVendorFilter] = useState('all');
   const [orderStatusFilter, setOrderStatusFilter] = useState<
     'all' | 'rto' | OrderStatus
   >('all');
   const [orderSearch, setOrderSearch] = useState('');
+  const [courierDrafts, setCourierDrafts] = useState<
+    Record<string, { courierName: string; awbNumber: string }>
+  >({});
+  const [savingCourierKey, setSavingCourierKey] = useState<string | null>(null);
   const [rtoPromptTarget, setRtoPromptTarget] = useState<
     | { kind: 'master'; orderId: string; nextStatus: OrderStatus }
     | {
@@ -448,9 +471,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   );
   const [isUploadingLogo, setIsUploadingLogo] = useState(false);
   const [sSupportPhone, setSSupportPhone] = useState(
-    settings.supportPhone || settings.displayPhone
+    getPlatformSupportPhone(settings)
   );
-  const [sLocation, setSLocation] = useState(settings.location);
+  const [sLocation, setSLocation] = useState(getPlatformAddress(settings));
+  const [sDefaultDispatchMode, setSDefaultDispatchMode] =
+    useState<VendorDispatchMode>(settings.defaultDispatchMode || 'hub_pickup');
   const [sAdminPassword, setSAdminPassword] = useState(
     settings.adminPassword || SUPER_ADMIN_CONFIG.password
   );
@@ -468,7 +493,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   useEffect(() => {
     setSStoreName(settings.storeName);
     setSLogoUrl(settings.themeSettings?.logoUrl || '');
-    setSSupportPhone(settings.supportPhone || settings.displayPhone);
+    setSSupportPhone(getPlatformSupportPhone(settings));
+    setSLocation(getPlatformAddress(settings));
+    setSDefaultDispatchMode(settings.defaultDispatchMode || 'hub_pickup');
     setSPrimaryColor(settings.themeSettings?.primaryColor || '#F97316');
     setSSecondaryColor(settings.themeSettings?.secondaryColor || '#1E293B');
     setSAccentColor(settings.themeSettings?.accentColor || '#EA580C');
@@ -915,6 +942,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setVLoginId(nextCode);
     setVPassword(generateStrongPassword());
     setVCommission(String(settings.defaultCommissionPercent ?? 10));
+    setVDispatchMode('');
     setVendorModalOpen(true);
   };
 
@@ -936,6 +964,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         ? String(vendor.customCommissionPercent)
         : ''
     );
+    setVDispatchMode(vendor.dispatchMode || '');
     setVendorModalOpen(true);
   };
 
@@ -985,6 +1014,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       password: cleanedPw,
       commissionPercent: commNum,
       customCommissionPercent,
+      dispatchMode: vDispatchMode || null,
       isActive: editingVendor ? editingVendor.isActive : true,
       createdAt: editingVendor?.createdAt || new Date().toISOString(),
     };
@@ -1038,6 +1068,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setPTitle('');
     setPCategory(categories[0]?.id || 'fasteners');
     setPSubCategory(categories[0]?.subCategories[0] || 'General');
+    setPHsnCode('');
     setPMoq('1');
     setPImages([]);
     setPArtworkKey('drywall-screw');
@@ -1065,6 +1096,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setPTitle(p.name);
     setPCategory(p.categoryId);
     setPSubCategory(p.subCategory);
+    setPHsnCode(p.hsnCode || '');
     setPMoq(String(p.moq));
     const existingGallery =
       Array.isArray(p.images) && p.images.length > 0
@@ -1194,6 +1226,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         'Quality hardware product available on Hardware House.',
       specifications: editingProduct?.specifications || [],
       variants: cleanVariants,
+      hsnCode: pHsnCode.trim().toUpperCase(),
       imageUrl: cleanImg,
       images: sanitizedGallery,
       artworkKey: pArtworkKey,
@@ -1250,13 +1283,21 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     const gstPct = Math.max(0, Math.min(28, Number(gstPercentSetting) || 18));
     const retDays = Number(videoRetentionDays) || 15;
 
+    const cleanPhone = sSupportPhone.trim() || '+91 7830831124';
+    const cleanAddress =
+      sLocation.trim() || 'Railway Road, Dadri, Greater Noida, UP - 203207';
+
     await onSaveSettings({
       ...settings,
       storeName: sStoreName.trim() || 'Hardware House',
-      supportPhone: sSupportPhone.trim() || '+91 7830831124',
-      displayPhone: sSupportPhone.trim() || '+91 7830831124',
+      supportPhone: cleanPhone,
+      displayPhone: cleanPhone,
+      platformSupportPhone: cleanPhone,
       whatsappNumber: waAdminNumber.replace(/\D/g, '') || '917830831124',
-      location: sLocation.trim() || 'Dadri, Greater Noida',
+      location: cleanAddress,
+      address: cleanAddress,
+      platformAddress: cleanAddress,
+      defaultDispatchMode: sDefaultDispatchMode,
       enableGST: gstEnabledSetting,
       gstPercent: gstPct,
       videoAutoDeleteDays: retDays,
@@ -1274,7 +1315,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       themeSettings: nextTheme,
     });
     onShowToast(
-      'Platform Settings, Video Retention, GST & 3-Color Theme saved live!',
+      'Platform Settings, Dispatch Privacy Mode, GST & Theme saved live!',
       'success'
     );
   };
@@ -2678,6 +2719,108 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                     )}
                                   </div>
                                 </div>
+                                {onUpdateOrderCourier && (
+                                  <div className="pt-2 border-t border-neutral-800/80 flex flex-wrap items-center gap-2">
+                                    <span className="text-[10px] font-bold uppercase text-neutral-400 inline-flex items-center gap-1">
+                                      <Truck className="w-3 h-3 text-sky-400" />
+                                      Courier / AWB:
+                                    </span>
+                                    <input
+                                      type="text"
+                                      value={
+                                        courierDrafts[sub.subOrderId]
+                                          ?.courierName ??
+                                        sub.courierName ??
+                                        sub.logisticsPartner ??
+                                        ''
+                                      }
+                                      onChange={(e) =>
+                                        setCourierDrafts((prev) => ({
+                                          ...prev,
+                                          [sub.subOrderId]: {
+                                            courierName: e.target.value,
+                                            awbNumber:
+                                              prev[sub.subOrderId]?.awbNumber ??
+                                              sub.awbNumber ??
+                                              sub.awbCode ??
+                                              '',
+                                          },
+                                        }))
+                                      }
+                                      placeholder="Courier Name (e.g. Delhivery)"
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] text-white w-44"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={
+                                        courierDrafts[sub.subOrderId]
+                                          ?.awbNumber ??
+                                        sub.awbNumber ??
+                                        sub.awbCode ??
+                                        ''
+                                      }
+                                      onChange={(e) =>
+                                        setCourierDrafts((prev) => ({
+                                          ...prev,
+                                          [sub.subOrderId]: {
+                                            courierName:
+                                              prev[sub.subOrderId]
+                                                ?.courierName ??
+                                              sub.courierName ??
+                                              sub.logisticsPartner ??
+                                              '',
+                                            awbNumber: e.target.value,
+                                          },
+                                        }))
+                                      }
+                                      placeholder="AWB / Tracking No."
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-mono text-white w-44"
+                                    />
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        savingCourierKey === sub.subOrderId
+                                      }
+                                      onClick={async () => {
+                                        const draft = courierDrafts[
+                                          sub.subOrderId
+                                        ] || {
+                                          courierName:
+                                            sub.courierName ||
+                                            sub.logisticsPartner ||
+                                            '',
+                                          awbNumber:
+                                            sub.awbNumber || sub.awbCode || '',
+                                        };
+                                        setSavingCourierKey(sub.subOrderId);
+                                        try {
+                                          await onUpdateOrderCourier({
+                                            masterOrderId: order.orderId,
+                                            subOrderId: sub.subOrderId,
+                                            courierName: draft.courierName,
+                                            awbNumber: draft.awbNumber,
+                                          });
+                                          onShowToast(
+                                            `Saved Courier & AWB for ${sub.subOrderId}`,
+                                            'success'
+                                          );
+                                        } catch {
+                                          onShowToast(
+                                            'Could not save Courier / AWB details.',
+                                            'error'
+                                          );
+                                        } finally {
+                                          setSavingCourierKey(null);
+                                        }
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white text-[11px] font-bold"
+                                    >
+                                      {savingCourierKey === sub.subOrderId
+                                        ? 'Saving...'
+                                        : 'Save AWB'}
+                                    </button>
+                                  </div>
+                                )}
                                 {sub.videoAutoCleaned && (
                                   <p className="text-[11px] text-neutral-400">
                                     Packing video auto-cleaned after retention
@@ -2805,6 +2948,25 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-orange-950/90 text-orange-300 border border-orange-800/70 inline-flex items-center gap-1">
                                   <Percent className="w-2.5 h-2.5" />
                                   {comm.rate}% Comm.
+                                </span>
+                              );
+                            })()}
+                            {(() => {
+                              const resolvedMode = resolveVendorDispatchMode(
+                                v,
+                                settings
+                              );
+                              const meta = DISPATCH_MODE_META[resolvedMode];
+                              const isCustom = Boolean(v.dispatchMode);
+                              return (
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border inline-flex items-center gap-1 ${meta.badgeClass}`}
+                                  title={meta.description}
+                                >
+                                  <ShieldCheck className="w-2.5 h-2.5" />
+                                  {isCustom
+                                    ? meta.shortLabel
+                                    : `Global · ${meta.shortLabel}`}
                                 </span>
                               );
                             })()}
@@ -3465,6 +3627,69 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   </button>
                 </div>
               </div>
+              {/* 3-Mode Vendor Dispatch & Privacy System */}
+              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
+                <div>
+                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
+                    <ShieldCheck className="w-5 h-5 text-violet-400" />
+                    <span>Vendor Dispatch &amp; Buyer Privacy Mode</span>
+                  </h2>
+                  <p className="text-xs text-neutral-400 mt-0.5">
+                    Control what buyer details vendors can see on orders and
+                    dispatch slips. Can be overridden per vendor in the Vendors
+                    tab.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1.5">
+                    Default Vendor Dispatch &amp; Privacy Mode
+                  </label>
+                  <select
+                    value={sDefaultDispatchMode}
+                    onChange={(e) =>
+                      setSDefaultDispatchMode(
+                        e.target.value as VendorDispatchMode
+                      )
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-bold text-white"
+                  >
+                    {DISPATCH_MODE_LIST.map((m) => (
+                      <option key={m.value} value={m.value}>
+                        {m.fullLabel}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-[11px] text-neutral-400 mt-1.5 leading-relaxed">
+                    {DISPATCH_MODE_META[sDefaultDispatchMode].description}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {DISPATCH_MODE_LIST.map((m) => {
+                    const selected = sDefaultDispatchMode === m.value;
+                    return (
+                      <button
+                        key={m.value}
+                        type="button"
+                        onClick={() => setSDefaultDispatchMode(m.value)}
+                        className={`p-2.5 rounded-xl border text-left transition ${
+                          selected
+                            ? 'bg-neutral-800 border-[#E85D1A] text-white'
+                            : 'bg-neutral-950 border-neutral-800 text-neutral-400 hover:border-neutral-700'
+                        }`}
+                      >
+                        <p className="text-[11px] font-extrabold leading-tight">
+                          {m.shortLabel}
+                        </p>
+                        <p className="text-[10px] text-neutral-400 mt-1 leading-snug">
+                          {m.slipTitle}
+                        </p>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Right Column: Live 3-Color Theme & Branding Manager */}
@@ -3472,18 +3697,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <div>
                 <h2 className="text-base font-extrabold text-white flex items-center gap-2">
                   <Palette className="w-5 h-5 text-[#E85D1A]" />
-                  <span>3-Color Theme &amp; Store Branding Manager</span>
+                  <span>Platform Identity, Contact &amp; 3-Color Theme</span>
                 </h2>
                 <p className="text-xs text-neutral-400 mt-0.5">
-                  Customize Primary, Secondary, and Accent colors along with
-                  Store Name &amp; Brand Logo. Updates the entire app live.
+                  Platform Address &amp; Support Phone appear on Customer Bills,
+                  Return-To Shipping Labels, and masked vendor contacts.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
-                    Store Name
+                    Platform / Store Name
                   </label>
                   <input
                     type="text"
@@ -3495,14 +3720,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
-                    Support Phone
+                    Platform Support Phone
                   </label>
                   <input
                     type="text"
                     required
                     value={sSupportPhone}
                     onChange={(e) => setSSupportPhone(e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                    placeholder="+91 7830831124"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
                   />
                 </div>
               </div>
@@ -3510,13 +3736,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
-                    Store Location
+                    Platform Address (Hub &amp; Customer Bills)
                   </label>
                   <input
                     type="text"
                     required
                     value={sLocation}
                     onChange={(e) => setSLocation(e.target.value)}
+                    placeholder="Railway Road, Dadri, Greater Noida, UP - 203207"
                     className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
                   />
                 </div>
@@ -4098,6 +4325,39 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   />
                 </div>
                 <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Dispatch &amp; Privacy Mode
+                  </label>
+                  <select
+                    value={vDispatchMode}
+                    onChange={(e) =>
+                      setVDispatchMode(
+                        e.target.value as '' | VendorDispatchMode
+                      )
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white"
+                  >
+                    <option value="">
+                      Use Global Default (
+                      {
+                        DISPATCH_MODE_META[
+                          settings.defaultDispatchMode || 'hub_pickup'
+                        ].shortLabel
+                      }
+                      )
+                    </option>
+                    <option value="hub_pickup">
+                      Mode 1: Hub Pickup (Full Privacy)
+                    </option>
+                    <option value="courier_label">
+                      Mode 2: Courier Label Mode
+                    </option>
+                    <option value="self_transport">
+                      Mode 3: Self-Transport (Hide Phone Only)
+                    </option>
+                  </select>
+                </div>
+                <div>
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs font-semibold text-neutral-300">
                       Vendor Password *
@@ -4279,7 +4539,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Category
@@ -4295,6 +4555,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                       </option>
                     ))}
                   </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    HSN Code
+                  </label>
+                  <input
+                    type="text"
+                    value={pHsnCode}
+                    onChange={(e) => setPHsnCode(e.target.value.toUpperCase())}
+                    placeholder="e.g. 83024110"
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                  />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
@@ -4513,6 +4785,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           subOrder={selectedShippingLabel.subOrder}
           masterOrder={selectedShippingLabel.masterOrder}
           settings={settings}
+          isSuperAdmin={true}
           onClose={() => setSelectedShippingLabel(null)}
         />
       )}

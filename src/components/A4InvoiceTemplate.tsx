@@ -92,27 +92,26 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
 
       {/* 2. 2-Column Party & Order Metadata Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 border-b-2 border-slate-900 divide-y sm:divide-y-0 sm:divide-x-2 divide-slate-900 text-xs">
-        {/* Left Box: Sold By (Vendor) */}
+        {/* Left Box: Sold By (Hardware House ONLY — Strict Vendor Privacy) */}
         <div className="p-3 space-y-1 bg-white">
           <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">
-            Sold By (Authorized Vendor)
+            Sold By
           </p>
-          <p className="text-xs sm:text-[13px] font-black text-slate-950">
-            {snapshot.vendorDetails.shopName}{' '}
-            <span className="inline-block font-mono text-[11px] px-1.5 py-0.5 rounded bg-slate-900 text-white ml-1">
-              {snapshot.vendorDetails.vendorCode}
-            </span>
+          <p className="text-xs sm:text-[13px] font-black text-slate-950 uppercase">
+            {snapshot.platformName || 'Hardware House'} — B2B Hardware Marketplace
           </p>
           <p className="text-[11.5px] text-slate-700 leading-snug">
-            Pickup Address: {snapshot.vendorDetails.address}
+            Address:{' '}
+            {snapshot.platformAddress ||
+              snapshot.platformLocation ||
+              'Railway Road, Dadri, Greater Noida, UP - 203207'}
           </p>
           <p className="text-[11px] font-mono font-bold text-slate-800">
-            Pickup PIN: {snapshot.vendorDetails.pickupPincode} · Ph: +
-            {snapshot.vendorDetails.phone.replace(/^\+/, '')}
+            Support: {snapshot.platformSupportPhone || '+91 7830831124'}
           </p>
-          {gstOn && snapshot.vendorDetails.gstin && (
+          {gstOn && snapshot.gstState.gstinNumber && (
             <p className="text-[11px] font-mono font-black text-slate-950 pt-0.5">
-              GSTIN: {snapshot.vendorDetails.gstin}
+              GSTIN: {snapshot.gstState.gstinNumber}
             </p>
           )}
         </div>
@@ -192,71 +191,86 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
         <table className="w-full border-collapse text-left text-[11px]">
           <thead>
             <tr className="bg-slate-100 border-b border-slate-900 text-[10px] font-black uppercase tracking-wider text-slate-800">
-              <th className="py-2 px-2.5 w-8">Sr.</th>
+              <th className="py-2 px-2.5 w-8">Sr</th>
               <th className="py-2 px-2.5">
-                Product &amp; Variant Description (Size/Brand/SKU)
+                Product &amp; Variant Description
               </th>
-              {gstOn && <th className="py-2 px-2 text-center">HSN</th>}
+              <th className="py-2 px-2 text-center">HSN</th>
               <th className="py-2 px-2 text-right">Qty</th>
-              <th className="py-2 px-2 text-right">Rate</th>
+              <th className="py-2 px-2 text-right">
+                {gstOn ? 'Rate' : 'Unit Price'}
+              </th>
               {gstOn && (
                 <>
                   <th className="py-2 px-2 text-right">CGST</th>
                   <th className="py-2 px-2 text-right">SGST</th>
                 </>
               )}
-              <th className="py-2 px-2.5 text-right">Total</th>
+              <th className="py-2 px-2.5 text-right">Line Total</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
-            {snapshot.items.map((item) => (
-              <tr key={`${item.srNo}-${item.productId}`} className="bg-white">
-                <td className="py-2.5 px-2.5 font-mono font-bold text-slate-700 align-top">
-                  {item.srNo}
-                </td>
-                <td className="py-2.5 px-2.5 align-top">
-                  <p className="font-extrabold text-slate-950 leading-snug">
-                    {item.productName}
-                  </p>
-                  <p className="text-[10.5px] font-semibold text-slate-600 mt-0.5">
-                    Variant: <strong className="text-slate-900">{item.variantLabel}</strong> · Brand: {item.brand}
-                  </p>
-                  <p className="text-[10px] font-mono text-slate-500">
-                    SKU: {item.sku}
-                  </p>
-                </td>
-                {gstOn && (
-                  <td className="py-2.5 px-2 text-center font-mono text-slate-700 align-top">
-                    {item.hsnCode}
+            {snapshot.items.map((item) => {
+              const safeBrand =
+                item.brand &&
+                snapshot.vendorDetails?.shopName &&
+                item.brand.trim().toLowerCase() ===
+                  snapshot.vendorDetails.shopName.trim().toLowerCase()
+                  ? 'Hardware House'
+                  : item.brand || 'Hardware House';
+              const displayHsn = (item.hsnCode || '').trim() || '-';
+
+              return (
+                <tr key={`${item.srNo}-${item.productId}`} className="bg-white">
+                  <td className="py-2.5 px-2.5 font-mono font-bold text-slate-700 align-top">
+                    {item.srNo}
                   </td>
-                )}
-                <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-900 align-top whitespace-nowrap">
-                  {item.qty}
-                </td>
-                <td className="py-2.5 px-2 text-right font-mono text-slate-800 align-top whitespace-nowrap">
-                  {formatRupees(item.unitRate)}
-                </td>
-                {gstOn && (
-                  <>
-                    <td className="py-2.5 px-2 text-right font-mono text-slate-700 align-top whitespace-nowrap">
-                      {formatRupees(item.cgstAmount)}
-                      <span className="block text-[9px] text-slate-500">
-                        ({item.cgstPercent}%)
-                      </span>
-                    </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-slate-700 align-top whitespace-nowrap">
-                      {formatRupees(item.sgstAmount)}
-                      <span className="block text-[9px] text-slate-500">
-                        ({item.sgstPercent}%)
-                      </span>
-                    </td>
-                  </>
-                )}
-                <td className="py-2.5 px-2.5 text-right font-mono font-black text-slate-950 align-top whitespace-nowrap">
-                  {formatRupees(gstOn ? item.lineTotal : item.taxableValue)}
-                </td>
-              </tr>
-            ))}
+                  <td className="py-2.5 px-2.5 align-top">
+                    <p className="font-extrabold text-slate-950 leading-snug">
+                      {item.productName}
+                    </p>
+                    <p className="text-[10.5px] font-semibold text-slate-600 mt-0.5">
+                      Variant:{' '}
+                      <strong className="text-slate-900">
+                        {item.variantLabel}
+                      </strong>{' '}
+                      · Brand: {safeBrand}
+                    </p>
+                    <p className="text-[10px] font-mono text-slate-500">
+                      SKU: {item.sku}
+                    </p>
+                  </td>
+                  <td className="py-2.5 px-2 text-center font-mono text-slate-700 align-top whitespace-nowrap">
+                    {displayHsn}
+                  </td>
+                  <td className="py-2.5 px-2 text-right font-mono font-bold text-slate-900 align-top whitespace-nowrap">
+                    {item.qty}
+                  </td>
+                  <td className="py-2.5 px-2 text-right font-mono text-slate-800 align-top whitespace-nowrap">
+                    {formatRupees(item.unitRate)}
+                  </td>
+                  {gstOn && (
+                    <>
+                      <td className="py-2.5 px-2 text-right font-mono text-slate-700 align-top whitespace-nowrap">
+                        {formatRupees(item.cgstAmount)}
+                        <span className="block text-[9px] text-slate-500">
+                          ({item.cgstPercent}%)
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-2 text-right font-mono text-slate-700 align-top whitespace-nowrap">
+                        {formatRupees(item.sgstAmount)}
+                        <span className="block text-[9px] text-slate-500">
+                          ({item.sgstPercent}%)
+                        </span>
+                      </td>
+                    </>
+                  )}
+                  <td className="py-2.5 px-2.5 text-right font-mono font-black text-slate-950 align-top whitespace-nowrap">
+                    {formatRupees(gstOn ? item.lineTotal : item.taxableValue)}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -354,12 +368,9 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
 
           <div className="sm:text-right space-y-1">
             <p className="font-black text-slate-950 text-[11px]">
-              For {snapshot.vendorDetails.shopName}
+              For {snapshot.platformName || 'Hardware House'}
             </p>
-            <p className="text-[10px] italic text-slate-500">
-              (via {snapshot.platformName} B2B Marketplace)
-            </p>
-            <p className="pt-2 font-bold text-slate-800 uppercase tracking-wider text-[10px]">
+            <p className="pt-3 font-bold text-slate-800 uppercase tracking-wider text-[10px]">
               Authorized Signatory
             </p>
           </div>

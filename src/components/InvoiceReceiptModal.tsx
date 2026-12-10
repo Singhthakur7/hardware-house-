@@ -52,8 +52,8 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
       );
       return {
         id: sub.subOrderId,
-        label: `${snap.invoiceNumber} · [${sub.vendorCode}]`,
-        vendorName: sub.vendorName,
+        label: `Shipment #${idx + 1} · ${snap.invoiceNumber}`,
+        vendorName: 'Hardware House',
         subOrder: sub,
         snapshot: snap,
       };
@@ -111,7 +111,7 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
         generateInvoicePDF(tab.snapshot);
       });
       onShowToast?.(
-        `Downloaded ${vendorInvoiceTabs.length} Vendor Invoice PDF(s)!`,
+        `Downloaded ${vendorInvoiceTabs.length} Invoice PDF(s)!`,
         'success'
       );
     } catch {
@@ -170,7 +170,7 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
                 <p className="text-[11px] text-emerald-800 truncate">
                   Master Order {order.id} ·{' '}
                   {vendorInvoiceTabs.length > 1
-                    ? `${vendorInvoiceTabs.length} Separate Vendor Invoices Ready`
+                    ? `${vendorInvoiceTabs.length} Shipment Invoices Ready`
                     : `Invoice ${activeSnapshot.invoiceNumber} Ready`}
                 </p>
               </div>
@@ -185,14 +185,14 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
             </button>
           </div>
 
-          {/* Multi-Vendor Invoice Switcher Tabs (shown when order has sub-orders and not restricted to a single vendor) */}
+          {/* Multi-Shipment Invoice Switcher Tabs */}
           {!vendorOnlyMode && vendorInvoiceTabs.length > 1 && (
             <div className="bg-white border border-neutral-200 rounded-2xl p-2.5 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
                   <Layers className="w-3.5 h-3.5 text-[#E85D1A]" />
                   <span>
-                    Select Vendor Invoice or Combined Summary ({vendorInvoiceTabs.length} Vendors)
+                    Select Shipment Invoice or Combined Summary ({vendorInvoiceTabs.length} Shipments)
                   </span>
                 </span>
                 <button
@@ -271,7 +271,7 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
                 className="flex-1 h-[38px] rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 transition"
               >
                 <Download className="w-3.5 h-3.5 text-[#E85D1A]" />
-                <span>Download All ({vendorInvoiceTabs.length}) Vendor PDFs</span>
+                <span>Download All ({vendorInvoiceTabs.length}) PDFs</span>
               </button>
             )}
             <button

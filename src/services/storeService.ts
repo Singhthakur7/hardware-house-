@@ -234,6 +234,7 @@ export const storeService = {
                   unit: c.unit,
                   brand: c.brand,
                   sku: c.sku,
+                  hsnCode: c.hsnCode,
                   unitPrice: c.unitPrice,
                   mrp: c.mrp,
                   vendorId: c.vendorId || '',
@@ -371,7 +372,7 @@ export function buildProductInquiryMessage(
     ``,
     `*Product:* ${product.name}`,
     variantLine,
-    `*Vendor:* ${product.vendorName || settings.storeName} (${product.vendorCode || 'V001'})`,
+    `*Fulfilled By:* ${settings.storeName || 'Hardware House'}`,
     `*Price:* ₹${price} / ${unit}`,
     `*Quantity:* ${count} units (MOQ: ${product.moq})`,
     `*Approx Total:* ₹${(price * count).toLocaleString('en-IN')}`,
@@ -389,14 +390,14 @@ export function buildOrderWhatsAppMessage(
   const itemLines = order.items
     .map(
       (item, idx) =>
-        `${idx + 1}. ${item.productName || item.name} (${item.variantLabel || item.unit}) [${item.vendorCode || 'V001'} · ${item.vendorName || settings.storeName}] x ${item.qty} @ ₹${item.unitPrice} = ₹${item.total.toLocaleString('en-IN')}`
+        `${idx + 1}. ${item.productName || item.name} (${item.variantLabel || item.unit}) x ${item.qty} @ ₹${item.unitPrice} = ₹${item.total.toLocaleString('en-IN')}`
     )
     .join('\n');
 
   const subOrderLines = (order.subOrders || [])
     .map(
-      (sub) =>
-        `• *${sub.subOrderId}* (${sub.vendorName}): ₹${sub.grandTotal.toLocaleString('en-IN')} | COD Balance: ₹${sub.codBalanceToCollect.toLocaleString('en-IN')}`
+      (sub, idx) =>
+        `• *Shipment #${idx + 1} (${sub.subOrderId})*: ₹${sub.grandTotal.toLocaleString('en-IN')} | COD Balance: ₹${sub.codBalanceToCollect.toLocaleString('en-IN')}`
     )
     .join('\n');
 

@@ -17,7 +17,6 @@ import {
   PhoneCall,
   Plus,
   Printer,
-  Receipt,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -58,7 +57,6 @@ import {
 } from '../lib/notifications';
 import {
   buildTelUrl,
-  buildVendorSubOrderWhatsAppAlert,
   buildWhatsAppUrl,
   formatRupees,
   openExternalSafe,
@@ -68,8 +66,14 @@ import {
   RTO_REASON_PRESETS,
 } from '../services/commissionService';
 import {
+  DISPATCH_MODE_META,
+  extractCityStatePincode,
+  getPlatformSupportPhone,
+  resolveVendorDispatchMode,
+} from '../services/dispatchPrivacyService';
+import {
   ensureSubOrderInvoiceSnapshot,
-  generateInvoicePDF,
+  generateVendorDispatchSlipPDF,
 } from '../services/invoiceService';
 import {
   BrandLogo,
@@ -78,7 +82,6 @@ import {
 } from '../components/HardwareArtwork';
 import { OrderTrackingTimeline } from '../components/OrderTrackingTimeline';
 import { ShippingLabelModal } from '../components/ShippingLabelModal';
-import { InvoiceReceiptModal } from '../components/InvoiceReceiptModal';
 import { VendorEarningsTab } from '../components/VendorEarningsTab';
 import { MultiImageUploader } from '../components/MultiImageUploader';
 
@@ -203,10 +206,6 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     subOrder: VendorSubOrder;
     masterOrder: Order;
   } | null>(null);
-  const [invoiceTarget, setInvoiceTarget] = useState<{
-    subOrder: VendorSubOrder;
-    masterOrder: Order;
-  } | null>(null);
 
   // Product Form Modal with Dynamic Multi-Variants
   const [productModalOpen, setProductModalOpen] = useState(false);
@@ -214,6 +213,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   const [pTitle, setPTitle] = useState('');
   const [pCategory, setPCategory] = useState(categories[0]?.id || 'fasteners');
   const [pSubCategory, setPSubCategory] = useState('');
+  const [pHsnCode, setPHsnCode] = useState('');
   const [pMoq, setPMoq] = useState('1');
   const [pImages, setPImages] = useState<string[]>([]);
   const [pArtworkKey, setPArtworkKey] = useState<ArtworkKey>('drywall-screw');
@@ -241,6 +241,13 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
       ) || null
     );
   }, [vendors, loggedInVendorId]);
+
+  const activeDispatchMode = useMemo(
+    () => resolveVendorDispatchMode(activeVendor, settings),
+    [activeVendor, settings]
+  );
+  const activeDispatchMeta = DISPATCH_MODE_META[activeDispatchMode];
+  const platformSupportPhone = getPlatformSupportPhone(settings);
 
   useEffect(() => {
     if (activeVendor) {
@@ -511,6 +518,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     setPTitle('');
     setPCategory(categories[0]?.id || 'fasteners');
     setPSubCategory(categories[0]?.subCategories[0] || 'General');
+    setPHsnCode('');
     setPMoq('1');
     setPImages([]);
     setPArtworkKey('drywall-screw');
@@ -536,6 +544,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     setPTitle(product.name);
     setPCategory(product.categoryId);
     setPSubCategory(product.subCategory);
+    setPHsnCode(product.hsnCode || '');
     setPMoq(String(product.moq));
     const existingGallery =
       Array.isArray(product.images) && product.images.length > 0
@@ -662,9 +671,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         deliveryText: editingProduct?.deliveryText || 'Est. delivery in 2–4 days',
         description:
           pDescription.trim() ||
-          `Wholesale hardware product supplied by [${activeVendor.vendorCode}] ${activeVendor.shopName}.`,
+          'Quality wholesale hardware product listed on Hardware House.',
         specifications: editingProduct?.specifications || [],
         variants: cleanVariants,
+        hsnCode: pHsnCode.trim().toUpperCase(),
         imageUrl: cleanImg,
         images: sanitizedGallery,
         artworkKey: pArtworkKey,
@@ -1121,11 +1131,69 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-neutral-600 mt-1">
-                          Buyer: <strong>{masterOrder.customerName}</strong> (+91{' '}
-                          {masterOrder.customerPhone}) · Delivery:{' '}
-                          {masterOrder.customerAddress}
-                        </p>
+                        {/* Mode-Enforced Buyer Privacy & Routing Display */}
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border ${activeDispatchMeta.lightBadgeClass}`}
+                          >
+                            {activeDispatchMeta.shortLabel}
+                          </span>
+                          {activeDispatchMode === 'hub_pickup' && (
+                            <span className="text-xs font-bold text-violet-900 bg-violet-50 border border-violet-200 px-2.5 py-0.5 rounded-lg">
+                              Dispatch To: Hardware House Pickup Hub · Support:{' '}
+                              {platformSupportPhone}
+                            </span>
+                          )}
+                        </div>
+
+                        {activeDispatchMode === 'courier_label' && (
+                          <div className="mt-1.5 text-xs text-neutral-700 space-y-0.5">
+                            <p>
+                              Buyer: <strong>{masterOrder.customerName}</strong> ·{' '}
+                              <span className="font-semibold">
+                                {extractCityStatePincode(
+                                  masterOrder.customerAddress,
+                                  masterOrder.customerPincode
+                                )}
+                              </span>{' '}
+                              ·{' '}
+                              <span className="font-mono font-bold text-sky-800">
+                                Support: {platformSupportPhone}
+                              </span>
+                            </p>
+                            <p className="text-[11px] text-slate-600">
+                              Courier:{' '}
+                              <strong>
+                                {subOrder.courierName ||
+                                  subOrder.logisticsPartner ||
+                                  masterOrder.courierName ||
+                                  'Pending Assignment'}
+                              </strong>{' '}
+                              · AWB:{' '}
+                              <span className="font-mono font-bold text-slate-900">
+                                {subOrder.awbNumber ||
+                                  subOrder.awbCode ||
+                                  masterOrder.awbNumber ||
+                                  'Pending AWB'}
+                              </span>
+                            </p>
+                          </div>
+                        )}
+
+                        {activeDispatchMode === 'self_transport' && (
+                          <div className="mt-1.5 text-xs text-neutral-700 space-y-0.5">
+                            <p>
+                              Buyer: <strong>{masterOrder.customerName}</strong> ·
+                              Delivery: {masterOrder.customerAddress}
+                            </p>
+                            <p className="text-[11px] font-bold text-amber-800">
+                              Buyer Contact (Via Platform):{' '}
+                              <span className="font-mono">
+                                {platformSupportPhone}
+                              </span>
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       <div className="sm:text-right shrink-0">
@@ -1136,8 +1204,9 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           </strong>
                         </p>
                         <p className="text-xs font-extrabold text-[#E85D1A]">
-                          COD Balance to Collect:{' '}
-                          {formatRupees(subOrder.codBalanceToCollect)}
+                          {(subOrder.codBalanceToCollect ?? 0) <= 0
+                            ? 'Prepaid Order (₹0 COD)'
+                            : `COD Balance: ${formatRupees(subOrder.codBalanceToCollect)}`}
                         </p>
                       </div>
                     </div>
@@ -1145,13 +1214,15 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                     {/* Live 6-Step Tracking Timeline */}
                     <OrderTrackingTimeline
                       status={subOrder.status}
-                      awbCode={subOrder.awbCode}
-                      logisticsPartner={subOrder.logisticsPartner}
+                      awbCode={subOrder.awbNumber || subOrder.awbCode}
+                      logisticsPartner={
+                        subOrder.courierName || subOrder.logisticsPartner
+                      }
                       rejectionNote={subOrder.videoRejectionNote}
                       rtoReason={subOrder.rtoReason}
                     />
 
-                    {/* Strictly ONLY this vendor's items */}
+                    {/* Strictly ONLY this vendor's items with HSN */}
                     <div className="bg-neutral-50 border border-neutral-200/80 rounded-xl divide-y divide-neutral-200/60">
                       {subOrder.items.map((item, idx) => (
                         <div
@@ -1163,8 +1234,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               {idx + 1}. {item.productName}
                             </p>
                             <p className="text-[11px] text-neutral-500">
-                              Variant: {item.variantLabel || item.unit}{' '}
-                              {item.sku ? `· SKU: ${item.sku}` : ''}
+                              Variant: {item.variantLabel || item.unit} · HSN:{' '}
+                              <span className="font-mono font-semibold text-neutral-700">
+                                {(item.hsnCode || item.hsn_code || '').trim() ||
+                                  '-'}
+                              </span>
+                              {item.sku ? ` · SKU: ${item.sku}` : ''}
                             </p>
                           </div>
                           <div className="text-right shrink-0">
@@ -1278,16 +1353,21 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       )}
                     </div>
 
-                    {/* Step 2: Always-Unlocked Vendor Invoice (PDF) vs Locked Shipping Label */}
+                    {/* Step 2: Mode-Enforced Vendor Dispatch Slip PDF & Video-Locked Label */}
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        {/* ALWAYS UNLOCKED IMMEDIATELY: Vendor Invoice PDF */}
+                        {/* Mode-specific Vendor PDF Button (strictly enforces Mode 1 / 2 / 3 privacy) */}
                         <button
                           type="button"
                           onClick={() => {
-                            generateInvoicePDF(vendorInvoiceSnap);
+                            generateVendorDispatchSlipPDF({
+                              mode: activeDispatchMode,
+                              subOrder,
+                              masterOrder,
+                              settings,
+                            });
                             onShowToast(
-                              `Downloaded ${vendorInvoiceSnap.invoiceNumber} PDF!`,
+                              `Downloaded ${activeDispatchMeta.slipTitle} (${subOrder.subOrderId})!`,
                               'success'
                             );
                           }}
@@ -1295,22 +1375,11 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         >
                           <Download className="w-3.5 h-3.5 text-amber-400" />
                           <span>
-                            Download Invoice (PDF) · {vendorInvoiceSnap.invoiceNumber}
+                            Download {activeDispatchMeta.slipTitle} (PDF)
                           </span>
                         </button>
 
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setInvoiceTarget({ subOrder, masterOrder })
-                          }
-                          className="h-10 px-3 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Receipt className="w-3.5 h-3.5 text-[#E85D1A]" />
-                          <span>View A4 Invoice</span>
-                        </button>
-
-                        {/* SEPARATE SHIPPING LABEL: Remains LOCKED until Packing Video is approved by Super Admin */}
+                        {/* SEPARATE DISPATCH / SHIPPING LABEL PREVIEW: Remains LOCKED until Packing Video is approved by Super Admin */}
                         {isLabelUnlocked ? (
                           <button
                             type="button"
@@ -1320,13 +1389,13 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                             className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-2 shadow-sm cursor-pointer"
                           >
                             <Printer className="w-4 h-4" />
-                            <span>Print / Download Shipping Label</span>
+                            <span>Preview / Print {activeDispatchMeta.slipTitle}</span>
                           </button>
                         ) : (
                           <div className="h-10 px-3.5 rounded-xl bg-neutral-100 border border-neutral-200 text-neutral-500 text-xs font-bold inline-flex items-center gap-2">
                             <Lock className="w-3.5 h-3.5 text-amber-600" />
                             <span>
-                              Shipping Label Locked (Requires Admin Video Approval)
+                              Dispatch Label Locked (Requires Admin Video Approval)
                             </span>
                           </div>
                         )}
@@ -1334,22 +1403,36 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const msg = buildVendorSubOrderWhatsAppAlert(
-                              subOrder,
-                              masterOrder,
-                              settings
-                            );
+                            const itemSummary = subOrder.items
+                              .map(
+                                (it, idx) =>
+                                  `${idx + 1}. ${it.productName} (${it.variantLabel || it.unit}) [HSN: ${(it.hsnCode || it.hsn_code || '').trim() || '-'}] x ${it.qty}`
+                              )
+                              .join('\n');
+                            const routingLine =
+                              activeDispatchMode === 'hub_pickup'
+                                ? `Dispatch To: Hardware House Pickup Hub | Support: ${platformSupportPhone}`
+                                : activeDispatchMode === 'courier_label'
+                                ? `Buyer: ${masterOrder.customerName} (${extractCityStatePincode(masterOrder.customerAddress, masterOrder.customerPincode)}) | Support: ${platformSupportPhone} | Courier: ${subOrder.courierName || subOrder.logisticsPartner || 'Assigned by Hub'} | AWB: ${subOrder.awbNumber || subOrder.awbCode || 'Pending'}`
+                                : `Deliver To: ${masterOrder.customerName}, ${masterOrder.customerAddress} | Buyer Contact (Via Platform): ${platformSupportPhone}`;
+                            const safeMsg = [
+                              `📦 *DISPATCH ORDER — ${subOrder.subOrderId}*`,
+                              `*Mode:* ${activeDispatchMeta.shortLabel}`,
+                              routingLine,
+                              `----------------`,
+                              itemSummary,
+                            ].join('\n');
                             openExternalSafe(
                               buildWhatsAppUrl(
                                 activeVendor.whatsappNumber || activeVendor.phone,
-                                msg
+                                safeMsg
                               )
                             );
                           }}
                           className="h-10 px-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5"
                         >
                           <WhatsAppIcon className="w-3.5 h-3.5" />
-                          <span>WhatsApp Alert</span>
+                          <span>WhatsApp Summary</span>
                         </button>
                       </div>
 
@@ -1836,7 +1919,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-700 mb-1">
                     Category
@@ -1867,6 +1950,18 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                     value={pSubCategory}
                     onChange={(e) => setPSubCategory(e.target.value)}
                     className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                    HSN Code
+                  </label>
+                  <input
+                    type="text"
+                    value={pHsnCode}
+                    onChange={(e) => setPHsnCode(e.target.value.toUpperCase())}
+                    placeholder="e.g. 83024110"
+                    className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs font-mono"
                   />
                 </div>
               </div>
@@ -2098,24 +2193,14 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         </div>
       )}
 
-      {/* ==================== VENDOR A4 INVOICE PREVIEW & PDF MODAL ==================== */}
-      {invoiceTarget && (
-        <InvoiceReceiptModal
-          order={invoiceTarget.masterOrder}
-          settings={settings}
-          initialSubOrderId={invoiceTarget.subOrder.subOrderId}
-          vendorOnlyMode
-          onClose={() => setInvoiceTarget(null)}
-          onShowToast={onShowToast}
-        />
-      )}
-
-      {/* ==================== PRINTABLE SHIPPING LABEL MODAL ==================== */}
+      {/* ==================== MODE-ENFORCED DISPATCH / SHIPPING LABEL MODAL ==================== */}
       {labelTarget && (
         <ShippingLabelModal
           subOrder={labelTarget.subOrder}
           masterOrder={labelTarget.masterOrder}
           settings={settings}
+          dispatchMode={activeDispatchMode}
+          isSuperAdmin={false}
           onClose={() => setLabelTarget(null)}
         />
       )}

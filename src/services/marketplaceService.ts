@@ -27,6 +27,7 @@ import {
   ThemeSettings,
   UserProfile,
   Vendor,
+  VendorDispatchMode,
   VendorItemStatus,
   VendorPayout,
   VendorPayoutMode,
@@ -44,6 +45,7 @@ import {
   resolveEffectiveCommissionRate,
   roundCurrency,
 } from './commissionService';
+import { normalizeDispatchMode } from './dispatchPrivacyService';
 
 export interface MarketplaceSnapshot {
   vendors: Vendor[];
@@ -142,6 +144,7 @@ export function normalizeVendor(
     whatsapp_number?: string;
     pickup_pincode?: string;
     commission_percent?: number | string | null;
+    dispatch_mode?: string | null;
     created_at?: string;
   },
   fallbackCode?: string
@@ -176,6 +179,11 @@ export function normalizeVendor(
   const effectiveFallbackComm =
     customCommissionPercent !== null ? customCommissionPercent : 10;
 
+  const dispatchMode: VendorDispatchMode | null =
+    raw.dispatchMode !== undefined
+      ? normalizeDispatchMode(raw.dispatchMode)
+      : normalizeDispatchMode(raw.dispatch_mode);
+
   return {
     id: vendorId,
     vendorId,
@@ -194,6 +202,7 @@ export function normalizeVendor(
     password: raw.password || '',
     commissionPercent: effectiveFallbackComm,
     customCommissionPercent,
+    dispatchMode,
     isActive,
     createdAt: raw.createdAt || raw.created_at || new Date().toISOString(),
   };
@@ -218,6 +227,7 @@ interface StoredVariantRecord extends ProductVariant {
   artworkKey?: ArtworkKey;
   specifications?: ProductSpecification[];
   galleryImages?: string[];
+  hsnCode?: string;
 }
 
 export function normalizeProduct(
@@ -227,6 +237,7 @@ export function normalizeProduct(
     vendor_id?: string;
     vendor_code?: string;
     vendor_name?: string;
+    hsn_code?: string | null;
     image_url?: string;
     images?: unknown;
     is_active?: boolean;
@@ -345,6 +356,9 @@ export function normalizeProduct(
   }
 
   const cleanImage = sanitizedList[0] || '';
+  const cleanHsnCode = String(
+    raw.hsnCode ?? raw.hsn_code ?? firstVar?.hsnCode ?? ''
+  ).trim();
 
   return {
     id,
@@ -373,6 +387,7 @@ export function normalizeProduct(
       'Quality hardware supply listed on Hardware House Marketplace.',
     specifications: savedSpecs,
     variants,
+    hsnCode: cleanHsnCode,
     imageUrl: cleanImage,
     images: sanitizedList,
     artworkKey: inferArtworkKey(
@@ -824,14 +839,28 @@ function mapAppSettingsRowToStoreSettings(
       ? Math.max(0, Math.min(80, Number(row.default_commission_percent)))
       : INITIAL_SETTINGS.defaultCommissionPercent;
 
+  const platformSupportPhone =
+    String(row.platform_support_phone || '').trim() ||
+    contactPhone ||
+    '+91 7830831124';
+  const platformAddress =
+    String(row.platform_address || '').trim() ||
+    'Railway Road, Dadri, Greater Noida, UP - 203207';
+  const defaultDispatchMode: VendorDispatchMode =
+    normalizeDispatchMode(row.default_dispatch_mode as string | null) ||
+    'hub_pickup';
+
   const settings: StoreSettings = {
     ...INITIAL_SETTINGS,
     storeName: brandName,
-    location: 'Dadri, Greater Noida',
-    address: 'Railway Road, Dadri, Greater Noida, UP - 203207',
+    location: platformAddress,
+    address: platformAddress,
+    platformAddress,
     whatsappNumber: adminWhatsapp,
-    displayPhone: contactPhone,
-    supportPhone: contactPhone,
+    displayPhone: platformSupportPhone,
+    supportPhone: platformSupportPhone,
+    platformSupportPhone,
+    defaultDispatchMode,
     minOrderValue: minVendorOrder,
     advanceDeliveryMultiplier: advanceMultiplier,
     defaultCommissionPercent,
@@ -872,16 +901,27 @@ function mapStoreSettingsToAppSettingsRow(settings: StoreSettings) {
   const gst = settings.gstSettings || INITIAL_GST_SETTINGS;
   const logistics = settings.logisticsSettings || INITIAL_LOGISTICS_SETTINGS;
   const whatsapp = settings.whatsappSettings || INITIAL_WHATSAPP_SETTINGS;
+  const supportPhone =
+    settings.platformSupportPhone ||
+    theme.contactPhone ||
+    settings.displayPhone ||
+    settings.supportPhone ||
+    '+91 7830831124';
+  const platformAddress =
+    settings.platformAddress ||
+    settings.address ||
+    'Railway Road, Dadri, Greater Noida, UP - 203207';
+  const defaultDispatchMode: VendorDispatchMode =
+    normalizeDispatchMode(settings.defaultDispatchMode) || 'hub_pickup';
 
   return {
     id: 1,
     brand_name: theme.brandName || settings.storeName || 'Hardware House',
     logo_url: theme.logoUrl || '',
-    contact_phone:
-      theme.contactPhone ||
-      settings.displayPhone ||
-      settings.supportPhone ||
-      '+91 7830831124',
+    contact_phone: supportPhone,
+    platform_support_phone: supportPhone,
+    platform_address: platformAddress,
+    default_dispatch_mode: defaultDispatchMode,
     primary_color: theme.primaryColor || '#F97316',
     secondary_color: theme.secondaryColor || '#1E293B',
     accent_color: theme.accentColor || '#EA580C',
@@ -997,7 +1037,15 @@ function mapSubOrderRowToVendorSubOrder(
     videoAutoCleaned: Boolean(row.video_auto_cleaned ?? false),
     shippingLabelUnlocked: Boolean(row.shipping_label_unlocked ?? false),
     logisticsPartner: (row.courier_name as string) || 'Delhivery B2B Surface',
-    awbCode: (row.tracking_number as string) || undefined,
+    courierName: (row.courier_name as string) || '',
+    awbCode:
+      (row.awb_number as string) ||
+      (row.tracking_number as string) ||
+      undefined,
+    awbNumber:
+      (row.awb_number as string) ||
+      (row.tracking_number as string) ||
+      '',
     deliveredAt: (row.delivered_at as string) || undefined,
     commissionRate:
       row.commission_rate !== undefined && row.commission_rate !== null
@@ -1118,6 +1166,16 @@ function mapMasterAndSubOrdersToOrder(
       totalAmount: grandTotal,
       status: (masterRow.status as OrderStatus) || 'Pending',
       orderStatus: (masterRow.status as OrderStatus) || 'Pending',
+      courierName:
+        (masterRow.courier_name as string) ||
+        subOrders[0]?.courierName ||
+        subOrders[0]?.logisticsPartner ||
+        '',
+      awbNumber:
+        (masterRow.awb_number as string) ||
+        subOrders[0]?.awbNumber ||
+        subOrders[0]?.awbCode ||
+        '',
       commissionRate:
         masterRow.commission_rate !== undefined &&
         masterRow.commission_rate !== null
@@ -1371,6 +1429,7 @@ export const marketplaceService = {
       pickup_pincode: vendor.pickupPincode || '203207',
       gstin: vendor.gstin || '',
       commission_percent: commValue,
+      dispatch_mode: normalizeDispatchMode(vendor.dispatchMode),
       status,
     };
 
@@ -1385,7 +1444,11 @@ export const marketplaceService = {
       .single();
 
     if (error && isMissingColumnOrSchemaError(error)) {
-      const { commission_percent: _ignored, ...fallbackPayload } = payload;
+      const {
+        commission_percent: _ignored,
+        dispatch_mode: _dm,
+        ...fallbackPayload
+      } = payload;
       const retry = await supabase
         .from('vendors')
         .upsert(fallbackPayload)
@@ -1423,6 +1486,9 @@ export const marketplaceService = {
         Math.min(80, Number(patch.commissionPercent))
       );
     }
+    if (patch.dispatchMode !== undefined) {
+      dbPatch.dispatch_mode = normalizeDispatchMode(patch.dispatchMode);
+    }
     if (patch.status !== undefined) {
       dbPatch.status = patch.status;
     } else if (patch.isActive !== undefined) {
@@ -1434,8 +1500,16 @@ export const marketplaceService = {
       .update(dbPatch)
       .eq('id', vendorId);
 
-    if (error && isMissingColumnOrSchemaError(error) && 'commission_percent' in dbPatch) {
-      const { commission_percent: _ignored, ...fallbackPatch } = dbPatch;
+    if (
+      error &&
+      isMissingColumnOrSchemaError(error) &&
+      ('commission_percent' in dbPatch || 'dispatch_mode' in dbPatch)
+    ) {
+      const {
+        commission_percent: _ignored,
+        dispatch_mode: _dm,
+        ...fallbackPatch
+      } = dbPatch;
       if (Object.keys(fallbackPatch).length > 0) {
         const retry = await supabase
           .from('vendors')
@@ -1482,6 +1556,7 @@ export const marketplaceService = {
         artworkKey: norm.artworkKey,
         specifications: idx === 0 ? norm.specifications : undefined,
         galleryImages: idx === 0 ? gallery : undefined,
+        hsnCode: idx === 0 ? norm.hsnCode || '' : undefined,
       })
     );
 
@@ -1492,6 +1567,7 @@ export const marketplaceService = {
       name: norm.name,
       category: norm.categoryId || norm.category,
       description: norm.description || '',
+      hsn_code: norm.hsnCode || '',
       image_url: primaryImg,
       images: gallery,
       variants: enrichedVariants,
@@ -1504,7 +1580,11 @@ export const marketplaceService = {
 
     let { error } = await supabase.from('products').upsert(dbPayload);
     if (error && isMissingColumnOrSchemaError(error)) {
-      const { images: _ignored, ...fallbackPayload } = dbPayload;
+      const {
+        images: _ignored,
+        hsn_code: _hsn,
+        ...fallbackPayload
+      } = dbPayload;
       const retry = await supabase.from('products').upsert(fallbackPayload);
       error = retry.error;
     }
@@ -1539,6 +1619,7 @@ export const marketplaceService = {
         artworkKey: merged.artworkKey,
         specifications: idx === 0 ? merged.specifications : undefined,
         galleryImages: idx === 0 ? gallery : undefined,
+        hsnCode: idx === 0 ? merged.hsnCode || '' : undefined,
       })
     );
 
@@ -1546,6 +1627,7 @@ export const marketplaceService = {
       name: merged.name,
       category: merged.categoryId || merged.category,
       description: merged.description || '',
+      hsn_code: merged.hsnCode || '',
       image_url: primaryImg,
       images: gallery,
       variants: enrichedVariants,
@@ -1558,7 +1640,11 @@ export const marketplaceService = {
       .eq('id', productId);
 
     if (error && isMissingColumnOrSchemaError(error)) {
-      const { images: _ignored, ...fallbackPatch } = dbPatch;
+      const {
+        images: _ignored,
+        hsn_code: _hsn,
+        ...fallbackPatch
+      } = dbPatch;
       const retry = await supabase
         .from('products')
         .update(fallbackPatch)
@@ -1749,20 +1835,38 @@ export const marketplaceService = {
       ? `${paymentMethodChoice}${advanceUpiRef ? ` · ${advanceUpiRef}` : ''}`
       : advanceUpiRef || '';
 
-    // Fetch products catalog for category-wise commission lookup
-    const { data: productRows } = await supabase
-      .from('products')
-      .select('id, category, vendor_id');
+    // Fetch products catalog for category-wise commission & HSN lookup
+    const { data: productRows } = await supabase.from('products').select('*');
     const catalogLite: Product[] = Array.isArray(productRows)
       ? productRows.map((pr) =>
           normalizeProduct(pr as Record<string, unknown>)
         )
       : [];
+    const hsnByProductId = new Map<string, string>();
+    catalogLite.forEach((p) => {
+      if (p.hsnCode) {
+        hsnByProductId.set(p.id, p.hsnCode);
+      }
+    });
+
+    const enrichedItems: OrderItem[] = items.map((it) => {
+      const resolvedHsn = (
+        it.hsnCode ||
+        it.hsn_code ||
+        hsnByProductId.get(it.productId) ||
+        ''
+      ).trim();
+      return {
+        ...it,
+        hsnCode: resolvedHsn,
+        hsn_code: resolvedHsn,
+      };
+    });
 
     // 3. Build split vendor sub-orders with immutable invoice snapshots + commission fields
     const subOrders = buildSubOrdersForMasterOrder(
       nextMasterOrderId,
-      items,
+      enrichedItems,
       vendors,
       baseDeliveryPerVendor,
       gstEnabled,
@@ -1829,7 +1933,7 @@ export const marketplaceService = {
         paymentMethod: cleanPaymentMode,
         paymentMethodChoice,
         advanceUpiRef: combinedPaymentRef || advanceUpiRef,
-        items,
+        items: enrichedItems,
         subOrders,
         subtotal,
         deliveryCharge: totalDeliveryCharge,
@@ -2544,6 +2648,9 @@ export const marketplaceService = {
       const {
         default_commission_percent: _dc,
         category_commissions: _cc,
+        platform_support_phone: _psp,
+        platform_address: _pa,
+        default_dispatch_mode: _ddm,
         ...fallbackRow
       } = rowPayload;
       const retry = await supabase
@@ -2555,6 +2662,78 @@ export const marketplaceService = {
     if (error) {
       throw new Error('Could not save platform settings.');
     }
+    triggerLiveRefresh();
+  },
+
+  async updateOrderCourierDetails(params: {
+    masterOrderId: string;
+    subOrderId?: string;
+    courierName: string;
+    awbNumber: string;
+  }): Promise<void> {
+    const cleanCourier = params.courierName.trim();
+    const cleanAwb = params.awbNumber.trim();
+
+    // Update target sub_order(s)
+    if (params.subOrderId) {
+      const subPatch: Record<string, unknown> = {
+        courier_name: cleanCourier,
+        tracking_number: cleanAwb,
+        awb_number: cleanAwb,
+      };
+      let { error } = await supabase
+        .from('sub_orders')
+        .update(subPatch)
+        .eq('sub_order_id', params.subOrderId);
+
+      if (error && isMissingColumnOrSchemaError(error)) {
+        const { awb_number: _awb, ...fallbackSub } = subPatch;
+        const retry = await supabase
+          .from('sub_orders')
+          .update(fallbackSub)
+          .eq('sub_order_id', params.subOrderId);
+        error = retry.error;
+      }
+      if (error) {
+        throw new Error('Could not update courier and AWB details.');
+      }
+    } else {
+      const subPatch: Record<string, unknown> = {
+        courier_name: cleanCourier,
+        tracking_number: cleanAwb,
+        awb_number: cleanAwb,
+      };
+      let { error } = await supabase
+        .from('sub_orders')
+        .update(subPatch)
+        .eq('master_order_id', params.masterOrderId);
+
+      if (error && isMissingColumnOrSchemaError(error)) {
+        const { awb_number: _awb, ...fallbackSub } = subPatch;
+        const retry = await supabase
+          .from('sub_orders')
+          .update(fallbackSub)
+          .eq('master_order_id', params.masterOrderId);
+        error = retry.error;
+      }
+      if (error) {
+        throw new Error('Could not update courier and AWB details.');
+      }
+    }
+
+    // Best-effort sync to master_orders (safe if columns not yet migrated)
+    const masterPatch: Record<string, unknown> = {
+      courier_name: cleanCourier,
+      awb_number: cleanAwb,
+    };
+    const { error: mErr } = await supabase
+      .from('master_orders')
+      .update(masterPatch)
+      .eq('master_order_id', params.masterOrderId);
+    if (mErr && !isMissingColumnOrSchemaError(mErr)) {
+      console.warn('Could not sync courier details on master order:', mErr.message);
+    }
+
     triggerLiveRefresh();
   },
 
