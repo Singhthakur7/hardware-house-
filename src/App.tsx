@@ -145,6 +145,7 @@ export default function App() {
     vendors: store.vendors || [],
     products: store.products,
     orders: store.orders,
+    payouts: [],
     settings: store.settings,
     themeSettings: store.themeSettings,
     isLiveFirebase: marketplaceService.isLiveFirebase(),
@@ -1060,6 +1061,7 @@ export default function App() {
           vendors={liveVendors}
           products={liveAllProducts}
           orders={liveOrders}
+          payouts={mvSnapshot.payouts}
           categories={store.categories}
           settings={liveSettings}
           isLiveFirebase={mvSnapshot.isLiveFirebase}
@@ -1077,8 +1079,8 @@ export default function App() {
             marketplaceService.updateProduct(id, patch)
           }
           onDeleteProduct={(id) => marketplaceService.deleteProduct(id)}
-          onUpdateOrderStatus={(id, status) =>
-            marketplaceService.updateOrderStatus(id, status)
+          onUpdateOrderStatus={(id, status, rtoReason) =>
+            marketplaceService.updateOrderStatus(id, status, rtoReason)
           }
           onApproveSubOrderVideo={async (masterId, subId) => {
             await marketplaceService.approveSubOrderVideo(masterId, subId);
@@ -1117,11 +1119,12 @@ export default function App() {
               holdForClaim
             );
           }}
-          onUpdateSubOrderStatus={async (masterId, subId, status) => {
+          onUpdateSubOrderStatus={async (masterId, subId, status, rtoReason) => {
             await marketplaceService.updateSubOrderStatus(
               masterId,
               subId,
-              status
+              status,
+              rtoReason
             );
             if (
               status === 'Ready for Dispatch' ||
@@ -1140,6 +1143,15 @@ export default function App() {
                 triggerOrderStatusPushAlert(customerPhone, subId, status);
               }
             }
+          }}
+          onRestockSubOrder={(masterId, subId) =>
+            marketplaceService.restockRtoSubOrder(masterId, subId)
+          }
+          onRestockMasterOrder={(masterId) =>
+            marketplaceService.restockRtoMasterOrder(masterId)
+          }
+          onRecordPayout={async (input) => {
+            await marketplaceService.recordVendorPayout(input);
           }}
           onCleanExpiredVideos={() =>
             marketplaceService.cleanExpiredPackingVideosNow()
@@ -1160,6 +1172,7 @@ export default function App() {
           vendors={liveVendors}
           products={liveAllProducts}
           orders={liveOrders}
+          payouts={mvSnapshot.payouts}
           categories={store.categories}
           settings={liveSettings}
           onBackToStore={() => navigateToPortal('storefront')}
@@ -1198,11 +1211,12 @@ export default function App() {
               subId
             );
           }}
-          onUpdateSubOrderStatus={async (masterId, subId, status) => {
+          onUpdateSubOrderStatus={async (masterId, subId, status, rtoReason) => {
             await marketplaceService.updateSubOrderStatus(
               masterId,
               subId,
-              status
+              status,
+              rtoReason
             );
             if (
               status === 'Ready for Dispatch' ||
@@ -1222,6 +1236,9 @@ export default function App() {
               }
             }
           }}
+          onRestockSubOrder={(masterId, subId) =>
+            marketplaceService.restockRtoSubOrder(masterId, subId)
+          }
           onUpdateVendorOrderStatus={(order, vendorId, status) =>
             marketplaceService.updateVendorOrderItemsStatus(
               order,

@@ -15,6 +15,7 @@ interface OrderTrackingTimelineProps {
   awbCode?: string;
   logisticsPartner?: string;
   rejectionNote?: string;
+  rtoReason?: string;
   compact?: boolean;
 }
 
@@ -64,9 +65,12 @@ function getCompletedStepIndex(status: SubOrderStatus): number {
     case 'Pending Video Approval':
     case 'Video Rejected':
       return 1;
+    case 'Packed':
     case 'Ready for Dispatch':
       return 3; // Admin Approved (2) + Ready to Dispatch (3)
     case 'In Transit':
+    case 'RTO Initiated':
+    case 'RTO Received':
       return 4;
     case 'Delivered':
       return 5;
@@ -80,10 +84,13 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
   awbCode,
   logisticsPartner,
   rejectionNote,
+  rtoReason,
   compact = false,
 }) => {
   const activeIdx = getCompletedStepIndex(status);
   const isRejected = status === 'Video Rejected';
+  const isRto = status === 'RTO Initiated' || status === 'RTO Received';
+  const isCancelled = status === 'Cancelled';
 
   return (
     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
@@ -105,6 +112,33 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
           <div>
             <p className="font-extrabold">Packing Video Rejected — Re-Upload Required</p>
             {rejectionNote && <p className="text-[11px] mt-0.5">{rejectionNote}</p>}
+          </div>
+        </div>
+      )}
+
+      {isRto && (
+        <div className="mb-2.5 px-2.5 py-2 rounded-lg bg-orange-50 border border-orange-300 flex items-start gap-2 text-xs text-orange-900">
+          <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-extrabold">
+              {status === 'RTO Received'
+                ? 'RTO Received at Origin Warehouse'
+                : 'Return to Origin (RTO) Initiated'}
+            </p>
+            {rtoReason && (
+              <p className="text-[11px] text-orange-800 mt-0.5">
+                Reason: {rtoReason}
+              </p>
+            )}
+          </div>
+        </div>
+      )}
+
+      {isCancelled && (
+        <div className="mb-2.5 px-2.5 py-2 rounded-lg bg-rose-50 border border-rose-200 flex items-start gap-2 text-xs text-rose-800">
+          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <div>
+            <p className="font-extrabold">Order Cancelled — Payout Voided</p>
           </div>
         </div>
       )}

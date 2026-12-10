@@ -69,6 +69,7 @@ export interface Vendor {
   loginId: string;
   password: string;
   commissionPercent: number;
+  customCommissionPercent?: number | null;
   isActive: boolean;
   createdAt: string;
 }
@@ -142,9 +143,12 @@ export interface CartItem {
 export type OrderStatus =
   | 'Pending'
   | 'Confirmed'
+  | 'Packed'
   | 'Shipped'
   | 'Delivered'
-  | 'Cancelled';
+  | 'Cancelled'
+  | 'RTO Initiated'
+  | 'RTO Received';
 
 export type VendorItemStatus =
   | 'pending'
@@ -157,10 +161,28 @@ export type SubOrderStatus =
   | 'New Order'
   | 'Pending Video Approval'
   | 'Video Rejected'
+  | 'Packed'
   | 'Ready for Dispatch'
   | 'In Transit'
   | 'Delivered'
-  | 'Cancelled';
+  | 'Cancelled'
+  | 'RTO Initiated'
+  | 'RTO Received';
+
+export type VendorPayoutMode = 'UPI' | 'Bank Transfer' | 'Cash';
+
+export interface VendorPayout {
+  id: string;
+  vendorId: string;
+  vendorCode: string;
+  vendorName: string;
+  amount: number;
+  paymentMode: VendorPayoutMode;
+  transactionRef: string;
+  payoutDate: string;
+  notes?: string;
+  createdAt: string;
+}
 
 export type PaymentMode =
   | 'Partial COD'
@@ -322,6 +344,11 @@ export interface VendorSubOrder {
   awbTrackingNumber?: string;
   dispatchedAt?: string;
   deliveredAt?: string;
+  commissionRate?: number;
+  adminCommissionAmount?: number;
+  vendorNetPayout?: number;
+  rtoReason?: string;
+  isRestocked?: boolean;
   createdAt: string;
 }
 
@@ -360,6 +387,11 @@ export interface Order {
   advanceUpiRef?: string;
   status: OrderStatus;
   orderStatus: OrderStatus;
+  commissionRate?: number;
+  adminCommissionAmount?: number;
+  vendorNetPayout?: number;
+  rtoReason?: string;
+  isRestocked?: boolean;
 }
 
 export interface WalletTransaction {
@@ -461,6 +493,7 @@ export interface StoreSettings {
   advanceDeliveryMultiplier?: number;
   requireProductApproval: boolean;
   defaultCommissionPercent: number;
+  categoryCommissions?: Record<string, number>;
   announcementBanner: string;
   minVendorOrderAmount?: number; // default 1500
   minOrderValue?: number; // default 1500

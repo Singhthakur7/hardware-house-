@@ -28,6 +28,8 @@ import {
   UserProfile,
   Vendor,
   VendorItemStatus,
+  VendorPayout,
+  VendorPayoutMode,
   VendorStatus,
   VendorSubOrder,
 } from '../types/store';
@@ -37,15 +39,32 @@ import {
   ensureSubOrderInvoiceSnapshot,
   formatVendorInvoiceNumber,
 } from './invoiceService';
+import {
+  isZeroCommissionStatus,
+  resolveEffectiveCommissionRate,
+  roundCurrency,
+} from './commissionService';
 
 export interface MarketplaceSnapshot {
   vendors: Vendor[];
   products: Product[];
   orders: Order[];
+  payouts: VendorPayout[];
   settings: StoreSettings;
   themeSettings: ThemeSettings;
   isLiveFirebase: boolean;
   firebaseHasProducts: boolean;
+}
+
+function isMissingColumnOrSchemaError(error: { code?: string; message?: string } | null): boolean {
+  if (!error) return false;
+  const msg = (error.message || '').toLowerCase();
+  return (
+    error.code === 'PGRST204' ||
+    error.code === '42703' ||
+    msg.includes('column') ||
+    msg.includes('schema cache')
+  );
 }
 
 const UUID_REGEX =
@@ -122,6 +141,7 @@ export function normalizeVendor(
     owner_name?: string;
     whatsapp_number?: string;
     pickup_pincode?: string;
+    commission_percent?: number | string | null;
     created_at?: string;
   },
   fallbackCode?: string
@@ -140,6 +160,22 @@ export function normalizeVendor(
   const phone = raw.phone || '';
   const address = raw.address || raw.city || 'Dadri, Greater Noida';
 
+  const rawDbComm = raw.commission_percent;
+  const hasExplicitDbComm =
+    rawDbComm !== undefined && rawDbComm !== null && String(rawDbComm).trim() !== '';
+  const parsedDbComm = hasExplicitDbComm ? Number(rawDbComm) : undefined;
+  const customCommissionPercent: number | null =
+    raw.customCommissionPercent !== undefined
+      ? raw.customCommissionPercent
+      : parsedDbComm !== undefined && !Number.isNaN(parsedDbComm)
+      ? Math.max(0, Math.min(80, parsedDbComm))
+      : typeof raw.commissionPercent === 'number' && !Number.isNaN(raw.commissionPercent)
+      ? Math.max(0, Math.min(80, raw.commissionPercent))
+      : null;
+
+  const effectiveFallbackComm =
+    customCommissionPercent !== null ? customCommissionPercent : 10;
+
   return {
     id: vendorId,
     vendorId,
@@ -156,8 +192,8 @@ export function normalizeVendor(
     status,
     loginId: raw.loginId || phone || vendorCode,
     password: raw.password || '',
-    commissionPercent:
-      typeof raw.commissionPercent === 'number' ? raw.commissionPercent : 10,
+    commissionPercent: effectiveFallbackComm,
+    customCommissionPercent,
     isActive,
     createdAt: raw.createdAt || raw.created_at || new Date().toISOString(),
   };
@@ -181,6 +217,7 @@ interface StoredVariantRecord extends ProductVariant {
   subCategory?: string;
   artworkKey?: ArtworkKey;
   specifications?: ProductSpecification[];
+  galleryImages?: string[];
 }
 
 export function normalizeProduct(
@@ -191,6 +228,7 @@ export function normalizeProduct(
     vendor_code?: string;
     vendor_name?: string;
     image_url?: string;
+    images?: unknown;
     is_active?: boolean;
     created_at?: string;
     variants?: StoredVariantRecord[];
@@ -280,9 +318,33 @@ export function normalizeProduct(
     raw.inStock !== undefined
       ? Boolean(raw.inStock) && computedStock > 0
       : computedStock > 0;
-  const cleanImage = sanitizeImageUrl(
-    raw.imageUrl || raw.image_url || raw.images?.[0]
-  );
+  const rawImagesArray = Array.isArray(raw.images)
+    ? (raw.images as unknown[])
+    : Array.isArray(firstVar?.galleryImages)
+    ? (firstVar.galleryImages as unknown[])
+    : [];
+
+  const sanitizedList: string[] = [];
+  rawImagesArray.forEach((entry) => {
+    const cleaned = sanitizeImageUrl(typeof entry === 'string' ? entry : '');
+    if (cleaned && !sanitizedList.includes(cleaned) && sanitizedList.length < 6) {
+      sanitizedList.push(cleaned);
+    }
+  });
+
+  const primaryInputImage = sanitizeImageUrl(raw.imageUrl || raw.image_url);
+  if (primaryInputImage) {
+    const existingIdx = sanitizedList.indexOf(primaryInputImage);
+    if (existingIdx > 0) {
+      sanitizedList.splice(existingIdx, 1);
+      sanitizedList.unshift(primaryInputImage);
+    } else if (existingIdx === -1) {
+      sanitizedList.unshift(primaryInputImage);
+      if (sanitizedList.length > 6) sanitizedList.length = 6;
+    }
+  }
+
+  const cleanImage = sanitizedList[0] || '';
 
   return {
     id,
@@ -312,7 +374,7 @@ export function normalizeProduct(
     specifications: savedSpecs,
     variants,
     imageUrl: cleanImage,
-    images: cleanImage ? [cleanImage] : [],
+    images: sanitizedList,
     artworkKey: inferArtworkKey(
       categoryId,
       raw.artworkKey || firstVar?.artworkKey
@@ -354,8 +416,12 @@ export function buildSubOrdersForMasterOrder(
   settings: StoreSettings = INITIAL_SETTINGS,
   advanceUpiRef?: string,
   paymentMode?: string,
-  paymentMethodChoice?: string
+  paymentMethodChoice?: string,
+  productsCatalog: Product[] = []
 ): VendorSubOrder[] {
+  const productsMap = new Map<string, Product>();
+  productsCatalog.forEach((p) => productsMap.set(p.id, p));
+
   const vendorGroups = new Map<string, OrderItem[]>();
   items.forEach((item) => {
     const vId = item.vendorId || IN_HOUSE_VENDOR_ID;
@@ -417,6 +483,23 @@ export function buildSubOrdersForMasterOrder(
     const estimatedWeightKg = Math.max(
       1.5,
       Number((totalItemQty * 0.45).toFixed(1))
+    );
+
+    // Priority Commission Calculation: Vendor-specific % > Category % > Global %
+    const firstProd = groupItems[0]?.productId
+      ? productsMap.get(groupItems[0].productId)
+      : undefined;
+    const resolvedComm = resolveEffectiveCommissionRate({
+      vendor: vendorObj,
+      categoryId: firstProd?.categoryId || firstProd?.category,
+      settings,
+    });
+    const commissionRate = resolvedComm.rate;
+    const adminCommissionAmount = roundCurrency(
+      (grandTotal * commissionRate) / 100
+    );
+    const vendorNetPayout = roundCurrency(
+      Math.max(0, grandTotal - adminCommissionAmount)
     );
 
     const mappedItems = groupItems.map((it) => ({ ...it, vendorCode }));
@@ -481,6 +564,11 @@ export function buildSubOrdersForMasterOrder(
       videoAutoCleaned: false,
       shippingLabelUnlocked: false,
       logisticsPartner,
+      commissionRate,
+      adminCommissionAmount,
+      vendorNetPayout,
+      rtoReason: '',
+      isRestocked: false,
       createdAt: createdIso,
     });
 
@@ -658,6 +746,11 @@ export function normalizeOrder(
     totalAmount: grandTotal,
     status: orderStatus,
     orderStatus,
+    commissionRate: raw.commissionRate,
+    adminCommissionAmount: raw.adminCommissionAmount,
+    vendorNetPayout: raw.vendorNetPayout,
+    rtoReason: raw.rtoReason || '',
+    isRestocked: Boolean(raw.isRestocked ?? false),
   };
 
   baseNormalized.masterInvoiceSnapshot =
@@ -710,6 +803,27 @@ function mapAppSettingsRowToStoreSettings(
     contactPhone.replace(/[^0-9]/g, '') ||
     '917830831124';
 
+  const rawCategoryComm =
+    row.category_commissions &&
+    typeof row.category_commissions === 'object' &&
+    !Array.isArray(row.category_commissions)
+      ? (row.category_commissions as Record<string, unknown>)
+      : {};
+  const categoryCommissions: Record<string, number> = {};
+  Object.entries(rawCategoryComm).forEach(([k, v]) => {
+    const n = Number(v);
+    if (!Number.isNaN(n) && n >= 0 && n <= 80) {
+      categoryCommissions[k] = n;
+    }
+  });
+
+  const defaultCommissionPercent =
+    row.default_commission_percent !== undefined &&
+    row.default_commission_percent !== null &&
+    !Number.isNaN(Number(row.default_commission_percent))
+      ? Math.max(0, Math.min(80, Number(row.default_commission_percent)))
+      : INITIAL_SETTINGS.defaultCommissionPercent;
+
   const settings: StoreSettings = {
     ...INITIAL_SETTINGS,
     storeName: brandName,
@@ -720,6 +834,8 @@ function mapAppSettingsRowToStoreSettings(
     supportPhone: contactPhone,
     minOrderValue: minVendorOrder,
     advanceDeliveryMultiplier: advanceMultiplier,
+    defaultCommissionPercent,
+    categoryCommissions,
     enableGST: gstEnabled,
     gstPercent,
     adminPassword: (row.admin_password as string) || 'Admin@2026',
@@ -776,6 +892,11 @@ function mapStoreSettingsToAppSettingsRow(settings: StoreSettings) {
     default_delivery_charge: Number(
       logistics.baseDeliveryChargePerVendor || 150
     ),
+    default_commission_percent: Math.max(
+      0,
+      Math.min(80, Number(settings.defaultCommissionPercent ?? 10))
+    ),
+    category_commissions: settings.categoryCommissions || {},
     gst_enabled: Boolean(gst.enableGst ?? settings.enableGST),
     gstin: gst.gstinNumber || '09AABCH2026H1Z5',
     gst_percent: Number(gst.defaultGstPercent ?? settings.gstPercent ?? 18),
@@ -878,7 +999,43 @@ function mapSubOrderRowToVendorSubOrder(
     logisticsPartner: (row.courier_name as string) || 'Delhivery B2B Surface',
     awbCode: (row.tracking_number as string) || undefined,
     deliveredAt: (row.delivered_at as string) || undefined,
+    commissionRate:
+      row.commission_rate !== undefined && row.commission_rate !== null
+        ? Number(row.commission_rate)
+        : undefined,
+    adminCommissionAmount:
+      row.admin_commission_amount !== undefined &&
+      row.admin_commission_amount !== null
+        ? Number(row.admin_commission_amount)
+        : undefined,
+    vendorNetPayout:
+      row.vendor_net_payout !== undefined && row.vendor_net_payout !== null
+        ? Number(row.vendor_net_payout)
+        : undefined,
+    rtoReason: (row.rto_reason as string) || '',
+    isRestocked: Boolean(row.is_restocked ?? false),
     createdAt: (row.created_at as string) || new Date().toISOString(),
+  };
+}
+
+function mapVendorPayoutRow(row: Record<string, unknown>): VendorPayout {
+  const modeRaw = String(row.payment_mode || 'UPI');
+  const paymentMode: VendorPayoutMode =
+    modeRaw === 'Bank Transfer' || modeRaw === 'Cash' ? modeRaw : 'UPI';
+
+  return {
+    id: String(row.id || ''),
+    vendorId: String(row.vendor_id || ''),
+    vendorCode: String(row.vendor_code || '').toUpperCase(),
+    vendorName: String(row.vendor_name || 'Vendor'),
+    amount: Number(row.amount || 0),
+    paymentMode,
+    transactionRef: String(row.transaction_ref || ''),
+    payoutDate:
+      String(row.payout_date || '').slice(0, 10) ||
+      new Date().toISOString().slice(0, 10),
+    notes: String(row.notes || ''),
+    createdAt: String(row.created_at || new Date().toISOString()),
   };
 }
 
@@ -961,6 +1118,23 @@ function mapMasterAndSubOrdersToOrder(
       totalAmount: grandTotal,
       status: (masterRow.status as OrderStatus) || 'Pending',
       orderStatus: (masterRow.status as OrderStatus) || 'Pending',
+      commissionRate:
+        masterRow.commission_rate !== undefined &&
+        masterRow.commission_rate !== null
+          ? Number(masterRow.commission_rate)
+          : undefined,
+      adminCommissionAmount:
+        masterRow.admin_commission_amount !== undefined &&
+        masterRow.admin_commission_amount !== null
+          ? Number(masterRow.admin_commission_amount)
+          : undefined,
+      vendorNetPayout:
+        masterRow.vendor_net_payout !== undefined &&
+        masterRow.vendor_net_payout !== null
+          ? Number(masterRow.vendor_net_payout)
+          : undefined,
+      rtoReason: (masterRow.rto_reason as string) || '',
+      isRestocked: Boolean(masterRow.is_restocked ?? false),
     },
     settings
   );
@@ -971,6 +1145,10 @@ function deriveMasterOrderStatusFromSubOrders(
   fallback: OrderStatus
 ): OrderStatus {
   if (!subOrders || subOrders.length === 0) return fallback;
+  if (subOrders.every((s) => s.status === 'RTO Received')) return 'RTO Received';
+  if (subOrders.some((s) => s.status === 'RTO Received')) return 'RTO Received';
+  if (subOrders.some((s) => s.status === 'RTO Initiated')) return 'RTO Initiated';
+  if (subOrders.every((s) => s.status === 'Cancelled')) return 'Cancelled';
   if (subOrders.every((s) => s.status === 'Delivered')) return 'Delivered';
   if (
     subOrders.some(
@@ -978,6 +1156,9 @@ function deriveMasterOrderStatusFromSubOrders(
     )
   ) {
     return 'Shipped';
+  }
+  if (subOrders.some((s) => s.status === 'Packed')) {
+    return 'Packed';
   }
   if (subOrders.some((s) => s.status === 'Ready for Dispatch')) {
     return 'Confirmed';
@@ -1001,6 +1182,7 @@ export const marketplaceService = {
           productsRes,
           masterOrdersRes,
           subOrdersRes,
+          payoutsRes,
         ] = await Promise.all([
           supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
           supabase
@@ -1019,6 +1201,10 @@ export const marketplaceService = {
             .from('sub_orders')
             .select('*')
             .order('created_at', { ascending: true }),
+          supabase
+            .from('vendor_payouts')
+            .select('*')
+            .order('payout_date', { ascending: false }),
         ]);
 
         if (!isMounted) return;
@@ -1080,10 +1266,18 @@ export const marketplaceService = {
           );
         });
 
+        const payouts: VendorPayout[] =
+          !payoutsRes.error && Array.isArray(payoutsRes.data)
+            ? (payoutsRes.data as Array<Record<string, unknown>>).map(
+                mapVendorPayoutRow
+              )
+            : [];
+
         callback({
           vendors,
           products,
           orders,
+          payouts,
           settings: { ...settings, themeSettings },
           themeSettings,
           isLiveFirebase: true,
@@ -1124,6 +1318,11 @@ export const marketplaceService = {
         { event: '*', schema: 'public', table: 'sub_orders' },
         () => fetchAllLive()
       )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'vendor_payouts' },
+        () => fetchAllLive()
+      )
       .subscribe();
 
     return () => {
@@ -1153,6 +1352,14 @@ export const marketplaceService = {
     const status: VendorStatus =
       vendor.status || (vendor.isActive === false ? 'blocked' : 'approved');
 
+    const commValue =
+      vendor.customCommissionPercent !== undefined
+        ? vendor.customCommissionPercent
+        : typeof vendor.commissionPercent === 'number' &&
+          !Number.isNaN(vendor.commissionPercent)
+        ? Math.max(0, Math.min(80, vendor.commissionPercent))
+        : null;
+
     const payload: Record<string, unknown> = {
       vendor_code: autoCode,
       shop_name: vendor.shopName.trim(),
@@ -1163,6 +1370,7 @@ export const marketplaceService = {
       address: vendor.address || vendor.city || 'Dadri, Greater Noida',
       pickup_pincode: vendor.pickupPincode || '203207',
       gstin: vendor.gstin || '',
+      commission_percent: commValue,
       status,
     };
 
@@ -1170,11 +1378,22 @@ export const marketplaceService = {
       payload.id = vendor.id;
     }
 
-    const { data, error } = await supabase
+    let { data, error } = await supabase
       .from('vendors')
       .upsert(payload)
       .select('*')
       .single();
+
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const { commission_percent: _ignored, ...fallbackPayload } = payload;
+      const retry = await supabase
+        .from('vendors')
+        .upsert(fallbackPayload)
+        .select('*')
+        .single();
+      data = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       throw new Error('Could not save vendor profile. Please check all fields.');
@@ -1196,16 +1415,37 @@ export const marketplaceService = {
     if (patch.pickupPincode !== undefined)
       dbPatch.pickup_pincode = patch.pickupPincode;
     if (patch.gstin !== undefined) dbPatch.gstin = patch.gstin;
+    if (patch.customCommissionPercent !== undefined) {
+      dbPatch.commission_percent = patch.customCommissionPercent;
+    } else if (patch.commissionPercent !== undefined) {
+      dbPatch.commission_percent = Math.max(
+        0,
+        Math.min(80, Number(patch.commissionPercent))
+      );
+    }
     if (patch.status !== undefined) {
       dbPatch.status = patch.status;
     } else if (patch.isActive !== undefined) {
       dbPatch.status = patch.isActive ? 'approved' : 'blocked';
     }
 
-    const { error } = await supabase
+    let { error } = await supabase
       .from('vendors')
       .update(dbPatch)
       .eq('id', vendorId);
+
+    if (error && isMissingColumnOrSchemaError(error) && 'commission_percent' in dbPatch) {
+      const { commission_percent: _ignored, ...fallbackPatch } = dbPatch;
+      if (Object.keys(fallbackPatch).length > 0) {
+        const retry = await supabase
+          .from('vendors')
+          .update(fallbackPatch)
+          .eq('id', vendorId);
+        error = retry.error;
+      } else {
+        error = null;
+      }
+    }
 
     if (error) {
       throw new Error('Could not update vendor status.');
@@ -1231,6 +1471,9 @@ export const marketplaceService = {
       throw new Error('Please select a valid registered vendor for this product.');
     }
 
+    const gallery = Array.isArray(norm.images) ? norm.images.slice(0, 6) : [];
+    const primaryImg = gallery[0] || norm.imageUrl || '';
+
     const enrichedVariants: StoredVariantRecord[] = norm.variants.map(
       (v, idx) => ({
         ...v,
@@ -1238,6 +1481,7 @@ export const marketplaceService = {
         subCategory: norm.subCategory,
         artworkKey: norm.artworkKey,
         specifications: idx === 0 ? norm.specifications : undefined,
+        galleryImages: idx === 0 ? gallery : undefined,
       })
     );
 
@@ -1248,7 +1492,8 @@ export const marketplaceService = {
       name: norm.name,
       category: norm.categoryId || norm.category,
       description: norm.description || '',
-      image_url: norm.imageUrl || '',
+      image_url: primaryImg,
+      images: gallery,
       variants: enrichedVariants,
       is_active: Boolean(norm.isActive),
     };
@@ -1257,7 +1502,12 @@ export const marketplaceService = {
       dbPayload.id = norm.id;
     }
 
-    const { error } = await supabase.from('products').upsert(dbPayload);
+    let { error } = await supabase.from('products').upsert(dbPayload);
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const { images: _ignored, ...fallbackPayload } = dbPayload;
+      const retry = await supabase.from('products').upsert(fallbackPayload);
+      error = retry.error;
+    }
     if (error) {
       throw new Error('Could not save product listing.');
     }
@@ -1278,6 +1528,8 @@ export const marketplaceService = {
 
     const current = normalizeProduct(existingRow as Record<string, unknown>);
     const merged = normalizeProduct({ ...current, ...patch, id: productId });
+    const gallery = Array.isArray(merged.images) ? merged.images.slice(0, 6) : [];
+    const primaryImg = gallery[0] || merged.imageUrl || '';
 
     const enrichedVariants: StoredVariantRecord[] = merged.variants.map(
       (v, idx) => ({
@@ -1286,6 +1538,7 @@ export const marketplaceService = {
         subCategory: merged.subCategory,
         artworkKey: merged.artworkKey,
         specifications: idx === 0 ? merged.specifications : undefined,
+        galleryImages: idx === 0 ? gallery : undefined,
       })
     );
 
@@ -1293,15 +1546,25 @@ export const marketplaceService = {
       name: merged.name,
       category: merged.categoryId || merged.category,
       description: merged.description || '',
-      image_url: merged.imageUrl || '',
+      image_url: primaryImg,
+      images: gallery,
       variants: enrichedVariants,
       is_active: Boolean(merged.isActive),
     };
 
-    const { error } = await supabase
+    let { error } = await supabase
       .from('products')
       .update(dbPatch)
       .eq('id', productId);
+
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const { images: _ignored, ...fallbackPatch } = dbPatch;
+      const retry = await supabase
+        .from('products')
+        .update(fallbackPatch)
+        .eq('id', productId);
+      error = retry.error;
+    }
 
     if (error) {
       throw new Error('Could not update product details.');
@@ -1486,7 +1749,17 @@ export const marketplaceService = {
       ? `${paymentMethodChoice}${advanceUpiRef ? ` · ${advanceUpiRef}` : ''}`
       : advanceUpiRef || '';
 
-    // 3. Build split vendor sub-orders with immutable invoice snapshots
+    // Fetch products catalog for category-wise commission lookup
+    const { data: productRows } = await supabase
+      .from('products')
+      .select('id, category, vendor_id');
+    const catalogLite: Product[] = Array.isArray(productRows)
+      ? productRows.map((pr) =>
+          normalizeProduct(pr as Record<string, unknown>)
+        )
+      : [];
+
+    // 3. Build split vendor sub-orders with immutable invoice snapshots + commission fields
     const subOrders = buildSubOrdersForMasterOrder(
       nextMasterOrderId,
       items,
@@ -1505,7 +1778,8 @@ export const marketplaceService = {
       settings,
       combinedPaymentRef || advanceUpiRef,
       cleanPaymentMode,
-      paymentMethodChoice
+      paymentMethodChoice,
+      catalogLite
     );
 
     const subtotal = subOrders.reduce((s, sub) => s + sub.subtotal, 0);
@@ -1522,6 +1796,17 @@ export const marketplaceService = {
     const codBalancePayable = fullPrepaid
       ? 0
       : Math.max(0, grandTotal - advancePaidOnline);
+
+    const masterAdminCommission = roundCurrency(
+      subOrders.reduce((s, sub) => s + Number(sub.adminCommissionAmount || 0), 0)
+    );
+    const masterVendorNetPayout = roundCurrency(
+      subOrders.reduce((s, sub) => s + Number(sub.vendorNetPayout || 0), 0)
+    );
+    const masterAvgCommissionRate =
+      grandTotal > 0
+        ? roundCurrency((masterAdminCommission / grandTotal) * 100)
+        : Number(settings.defaultCommissionPercent ?? 10);
 
     const draftOrder: Order = normalizeOrder(
       {
@@ -1559,6 +1844,11 @@ export const marketplaceService = {
         totalAmount: grandTotal,
         status: 'Pending',
         orderStatus: 'Pending',
+        commissionRate: masterAvgCommissionRate,
+        adminCommissionAmount: masterAdminCommission,
+        vendorNetPayout: masterVendorNetPayout,
+        rtoReason: '',
+        isRestocked: false,
       },
       settings
     );
@@ -1582,13 +1872,36 @@ export const marketplaceService = {
       advance_payment_ref: combinedPaymentRef,
       status: 'Pending',
       invoice_snapshot: draftOrder.masterInvoiceSnapshot || {},
+      commission_rate: masterAvgCommissionRate,
+      admin_commission_amount: masterAdminCommission,
+      vendor_net_payout: masterVendorNetPayout,
+      rto_reason: '',
+      is_restocked: false,
     };
 
-    const { data: insertedMaster, error: masterErr } = await supabase
+    let { data: insertedMaster, error: masterErr } = await supabase
       .from('master_orders')
       .insert(masterPayload)
       .select('*')
       .single();
+
+    if (masterErr && isMissingColumnOrSchemaError(masterErr)) {
+      const {
+        commission_rate: _cr,
+        admin_commission_amount: _ac,
+        vendor_net_payout: _vp,
+        rto_reason: _rr,
+        is_restocked: _ir,
+        ...fallbackMasterPayload
+      } = masterPayload;
+      const retry = await supabase
+        .from('master_orders')
+        .insert(fallbackMasterPayload)
+        .select('*')
+        .single();
+      insertedMaster = retry.data;
+      masterErr = retry.error;
+    }
 
     if (masterErr || !insertedMaster) {
       throw new Error('Could not place master order. Please try again.');
@@ -1622,11 +1935,33 @@ export const marketplaceService = {
       courier_name: sub.logisticsPartner || courierPartner,
       tracking_number: '',
       invoice_snapshot: sub.invoiceSnapshot || {},
+      commission_rate: sub.commissionRate ?? 10,
+      admin_commission_amount: sub.adminCommissionAmount ?? 0,
+      vendor_net_payout: sub.vendorNetPayout ?? sub.grandTotal,
+      rto_reason: '',
+      is_restocked: false,
     }));
 
-    const { error: subErr } = await supabase
+    let { error: subErr } = await supabase
       .from('sub_orders')
       .insert(subPayloads);
+
+    if (subErr && isMissingColumnOrSchemaError(subErr)) {
+      const fallbackSubPayloads = subPayloads.map(
+        ({
+          commission_rate: _cr,
+          admin_commission_amount: _ac,
+          vendor_net_payout: _vp,
+          rto_reason: _rr,
+          is_restocked: _ir,
+          ...rest
+        }) => rest
+      );
+      const retry = await supabase
+        .from('sub_orders')
+        .insert(fallbackSubPayloads);
+      subErr = retry.error;
+    }
 
     if (subErr) {
       throw new Error('Could not create vendor sub-orders.');
@@ -1662,11 +1997,57 @@ export const marketplaceService = {
     triggerLiveRefresh();
   },
 
-  async updateOrderStatus(orderId: string, status: OrderStatus): Promise<void> {
-    await supabase
+  async updateOrderStatus(
+    orderId: string,
+    status: OrderStatus,
+    rtoReason?: string
+  ): Promise<void> {
+    const patch: Record<string, unknown> = { status };
+    if (rtoReason !== undefined) {
+      patch.rto_reason = rtoReason.trim();
+    }
+
+    const zeroOut = isZeroCommissionStatus(status);
+    if (zeroOut) {
+      patch.admin_commission_amount = 0;
+      patch.vendor_net_payout = 0;
+    }
+
+    let { error } = await supabase
       .from('master_orders')
-      .update({ status })
+      .update(patch)
       .eq('master_order_id', orderId);
+
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const retry = await supabase
+        .from('master_orders')
+        .update({ status })
+        .eq('master_order_id', orderId);
+      error = retry.error;
+    }
+
+    // Propagate Cancelled / RTO statuses to child sub_orders so commission/payouts stay 100% synced
+    if (zeroOut) {
+      const subPatch: Record<string, unknown> = {
+        status: status as SubOrderStatus,
+        admin_commission_amount: 0,
+        vendor_net_payout: 0,
+      };
+      if (rtoReason !== undefined) {
+        subPatch.rto_reason = rtoReason.trim();
+      }
+      const { error: subErr } = await supabase
+        .from('sub_orders')
+        .update(subPatch)
+        .eq('master_order_id', orderId);
+      if (subErr && isMissingColumnOrSchemaError(subErr)) {
+        await supabase
+          .from('sub_orders')
+          .update({ status: status as SubOrderStatus })
+          .eq('master_order_id', orderId);
+      }
+    }
+
     triggerLiveRefresh();
   },
 
@@ -1792,7 +2173,8 @@ export const marketplaceService = {
   async updateSubOrderStatus(
     masterOrderId: string,
     subOrderId: string,
-    nextStatus: SubOrderStatus
+    nextStatus: SubOrderStatus,
+    rtoReason?: string
   ): Promise<void> {
     const patch: Record<string, unknown> = {
       status: nextStatus,
@@ -1800,17 +2182,220 @@ export const marketplaceService = {
     if (nextStatus === 'Delivered') {
       patch.delivered_at = new Date().toISOString();
     }
+    if (rtoReason !== undefined) {
+      patch.rto_reason = rtoReason.trim();
+    }
 
-    const { error } = await supabase
+    if (isZeroCommissionStatus(nextStatus)) {
+      patch.admin_commission_amount = 0;
+      patch.vendor_net_payout = 0;
+    } else {
+      // Restore commission amounts if moving back from RTO/Cancelled to an active status
+      const { data: existingSub } = await supabase
+        .from('sub_orders')
+        .select('grand_total, commission_rate')
+        .eq('sub_order_id', subOrderId)
+        .maybeSingle();
+      if (existingSub) {
+        const gt = Number((existingSub as { grand_total?: number }).grand_total || 0);
+        const cr = Number(
+          (existingSub as { commission_rate?: number }).commission_rate ?? 10
+        );
+        const commAmt = roundCurrency((gt * cr) / 100);
+        patch.admin_commission_amount = commAmt;
+        patch.vendor_net_payout = roundCurrency(Math.max(0, gt - commAmt));
+      }
+    }
+
+    let { error } = await supabase
       .from('sub_orders')
       .update(patch)
       .eq('sub_order_id', subOrderId);
+
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const minimalPatch: Record<string, unknown> = { status: nextStatus };
+      if (nextStatus === 'Delivered') {
+        minimalPatch.delivered_at = new Date().toISOString();
+      }
+      const retry = await supabase
+        .from('sub_orders')
+        .update(minimalPatch)
+        .eq('sub_order_id', subOrderId);
+      error = retry.error;
+    }
 
     if (error) {
       throw new Error('Could not update sub-order status.');
     }
     await this.syncParentMasterOrderStatus(masterOrderId);
     triggerLiveRefresh();
+  },
+
+  async restockRtoSubOrder(
+    masterOrderId: string,
+    subOrderId: string
+  ): Promise<{ restockedUnits: number; alreadyRestocked: boolean }> {
+    const { data: subRow, error: fetchErr } = await supabase
+      .from('sub_orders')
+      .select('*')
+      .eq('sub_order_id', subOrderId)
+      .maybeSingle();
+
+    if (fetchErr || !subRow) {
+      throw new Error('Could not locate sub-order for restocking.');
+    }
+
+    const rowObj = subRow as Record<string, unknown>;
+    if (Boolean(rowObj.is_restocked)) {
+      return { restockedUnits: 0, alreadyRestocked: true };
+    }
+
+    const items = Array.isArray(rowObj.items)
+      ? (rowObj.items as OrderItem[])
+      : [];
+    let restockedUnits = 0;
+
+    for (const item of items) {
+      const qtyToAdd = Math.max(0, Number(item.qty ?? item.quantity ?? 0));
+      if (!item.productId || qtyToAdd <= 0) continue;
+
+      const { data: prodRow } = await supabase
+        .from('products')
+        .select('*')
+        .eq('id', item.productId)
+        .maybeSingle();
+
+      if (!prodRow) continue;
+
+      const rawVariants: StoredVariantRecord[] = Array.isArray(
+        (prodRow as { variants?: unknown }).variants
+      )
+        ? ((prodRow as { variants: StoredVariantRecord[] }).variants)
+        : [];
+
+      if (rawVariants.length === 0) continue;
+
+      let matchedIndex = rawVariants.findIndex(
+        (v) =>
+          (item.variantId && v.id === item.variantId) ||
+          (item.sku && v.sku === item.sku) ||
+          (item.variantLabel && v.label === item.variantLabel)
+      );
+      if (matchedIndex === -1) matchedIndex = 0;
+
+      const updatedVariants = rawVariants.map((v, idx) =>
+        idx === matchedIndex
+          ? { ...v, stock: Math.max(0, Number(v.stock || 0)) + qtyToAdd }
+          : v
+      );
+
+      await supabase
+        .from('products')
+        .update({ variants: updatedVariants })
+        .eq('id', item.productId);
+
+      restockedUnits += qtyToAdd;
+    }
+
+    const { error: markErr } = await supabase
+      .from('sub_orders')
+      .update({ is_restocked: true })
+      .eq('sub_order_id', subOrderId);
+
+    if (markErr && !isMissingColumnOrSchemaError(markErr)) {
+      throw new Error('Inventory updated, but could not mark restocked flag.');
+    }
+
+    // Also update master order is_restocked if all sub-orders are now restocked
+    const { data: siblings } = await supabase
+      .from('sub_orders')
+      .select('is_restocked')
+      .eq('master_order_id', masterOrderId);
+
+    if (
+      Array.isArray(siblings) &&
+      siblings.length > 0 &&
+      siblings.every((s) => Boolean((s as { is_restocked?: boolean }).is_restocked))
+    ) {
+      await supabase
+        .from('master_orders')
+        .update({ is_restocked: true })
+        .eq('master_order_id', masterOrderId);
+    }
+
+    triggerLiveRefresh();
+    return { restockedUnits, alreadyRestocked: false };
+  },
+
+  async restockRtoMasterOrder(
+    masterOrderId: string
+  ): Promise<{ restockedUnits: number; alreadyRestocked: boolean }> {
+    const { data: subRows } = await supabase
+      .from('sub_orders')
+      .select('sub_order_id, is_restocked')
+      .eq('master_order_id', masterOrderId);
+
+    if (!Array.isArray(subRows) || subRows.length === 0) {
+      return { restockedUnits: 0, alreadyRestocked: true };
+    }
+
+    let totalUnits = 0;
+    let anyRestocked = false;
+    for (const sr of subRows) {
+      const subId = String((sr as { sub_order_id?: string }).sub_order_id || '');
+      if (!subId || Boolean((sr as { is_restocked?: boolean }).is_restocked)) {
+        continue;
+      }
+      const res = await this.restockRtoSubOrder(masterOrderId, subId);
+      totalUnits += res.restockedUnits;
+      if (!res.alreadyRestocked) anyRestocked = true;
+    }
+
+    await supabase
+      .from('master_orders')
+      .update({ is_restocked: true })
+      .eq('master_order_id', masterOrderId);
+
+    triggerLiveRefresh();
+    return { restockedUnits: totalUnits, alreadyRestocked: !anyRestocked };
+  },
+
+  // --- VENDOR PAYOUTS LEDGER (`vendor_payouts`) ---
+  async recordVendorPayout(input: {
+    vendorId: string;
+    vendorCode: string;
+    vendorName: string;
+    amount: number;
+    paymentMode: VendorPayoutMode;
+    transactionRef: string;
+    payoutDate: string;
+    notes?: string;
+  }): Promise<VendorPayout> {
+    const payload = {
+      vendor_id: input.vendorId,
+      vendor_code: input.vendorCode,
+      vendor_name: input.vendorName,
+      amount: roundCurrency(input.amount),
+      payment_mode: input.paymentMode,
+      transaction_ref: input.transactionRef.trim(),
+      payout_date: input.payoutDate || new Date().toISOString().slice(0, 10),
+      notes: (input.notes || '').trim(),
+    };
+
+    const { data, error } = await supabase
+      .from('vendor_payouts')
+      .insert(payload)
+      .select('*')
+      .single();
+
+    if (error || !data) {
+      throw new Error(
+        'Could not record payout settlement. Please verify payout ledger setup.'
+      );
+    }
+
+    triggerLiveRefresh();
+    return mapVendorPayoutRow(data as Record<string, unknown>);
   },
 
   async updateVendorOrderItemsStatus(
@@ -1951,9 +2536,21 @@ export const marketplaceService = {
     };
 
     const rowPayload = mapStoreSettingsToAppSettingsRow(merged);
-    const { error } = await supabase
+    let { error } = await supabase
       .from('app_settings')
       .upsert(rowPayload, { onConflict: 'id' });
+
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const {
+        default_commission_percent: _dc,
+        category_commissions: _cc,
+        ...fallbackRow
+      } = rowPayload;
+      const retry = await supabase
+        .from('app_settings')
+        .upsert(fallbackRow, { onConflict: 'id' });
+      error = retry.error;
+    }
 
     if (error) {
       throw new Error('Could not save platform settings.');

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  BadgeIndianRupee,
   Ban,
   Bell,
   BellRing,
@@ -22,10 +23,12 @@ import {
   Megaphone,
   Package,
   Palette,
+  Percent,
   Plus,
   Printer,
   Receipt,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Shield,
@@ -52,6 +55,8 @@ import {
   SubOrderStatus,
   ThemeSettings,
   Vendor,
+  VendorPayout,
+  VendorPayoutMode,
   VendorSubOrder,
 } from '../types/store';
 import {
@@ -82,6 +87,11 @@ import {
 } from '../services/storeService';
 import { getNextVendorCode } from '../services/marketplaceService';
 import {
+  isRtoStatus,
+  resolveEffectiveCommissionRate,
+  RTO_REASON_PRESETS,
+} from '../services/commissionService';
+import {
   buildMasterOrderCombinedSnapshot,
   ensureSubOrderInvoiceSnapshot,
   generateInvoicePDF,
@@ -94,11 +104,14 @@ import {
 import { OrderTrackingTimeline } from '../components/OrderTrackingTimeline';
 import { ShippingLabelModal } from '../components/ShippingLabelModal';
 import { InvoiceReceiptModal } from '../components/InvoiceReceiptModal';
+import { CommissionPayoutsTab } from '../components/CommissionPayoutsTab';
+import { MultiImageUploader } from '../components/MultiImageUploader';
 
 type SuperTab =
   | 'dashboard'
   | 'video-queue'
   | 'orders'
+  | 'commissions'
   | 'vendors'
   | 'products'
   | 'notifications'
@@ -126,6 +139,7 @@ interface SuperAdminPortalProps {
   vendors: Vendor[];
   products: Product[];
   orders: Order[];
+  payouts?: VendorPayout[];
   categories: Category[];
   settings: StoreSettings;
   isLiveFirebase: boolean;
@@ -137,7 +151,11 @@ interface SuperAdminPortalProps {
   onSaveProduct: (product: Product) => Promise<void>;
   onUpdateProduct: (productId: string, patch: Partial<Product>) => Promise<void>;
   onDeleteProduct: (productId: string) => Promise<void>;
-  onUpdateOrderStatus: (orderId: string, status: OrderStatus) => Promise<void>;
+  onUpdateOrderStatus: (
+    orderId: string,
+    status: OrderStatus,
+    rtoReason?: string
+  ) => Promise<void>;
   onApproveSubOrderVideo?: (
     masterOrderId: string,
     subOrderId: string
@@ -155,8 +173,26 @@ interface SuperAdminPortalProps {
   onUpdateSubOrderStatus?: (
     masterOrderId: string,
     subOrderId: string,
-    nextStatus: SubOrderStatus
+    nextStatus: SubOrderStatus,
+    rtoReason?: string
   ) => Promise<void>;
+  onRestockSubOrder?: (
+    masterOrderId: string,
+    subOrderId: string
+  ) => Promise<{ restockedUnits: number; alreadyRestocked: boolean }>;
+  onRestockMasterOrder?: (
+    masterOrderId: string
+  ) => Promise<{ restockedUnits: number; alreadyRestocked: boolean }>;
+  onRecordPayout?: (input: {
+    vendorId: string;
+    vendorCode: string;
+    vendorName: string;
+    amount: number;
+    paymentMode: VendorPayoutMode;
+    transactionRef: string;
+    payoutDate: string;
+    notes?: string;
+  }) => Promise<void>;
   onCleanExpiredVideos?: () => Promise<{
     cleanedCount: number;
     retentionDays: number;
@@ -169,9 +205,25 @@ interface SuperAdminPortalProps {
 const ORDER_STATUSES: OrderStatus[] = [
   'Pending',
   'Confirmed',
+  'Packed',
   'Shipped',
   'Delivered',
   'Cancelled',
+  'RTO Initiated',
+  'RTO Received',
+];
+
+const SUB_ORDER_STATUSES: SubOrderStatus[] = [
+  'New Order',
+  'Pending Video Approval',
+  'Video Rejected',
+  'Packed',
+  'Ready for Dispatch',
+  'In Transit',
+  'Delivered',
+  'Cancelled',
+  'RTO Initiated',
+  'RTO Received',
 ];
 
 const ARTWORK_OPTIONS: { key: ArtworkKey; label: string }[] = [
@@ -208,6 +260,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   vendors,
   products,
   orders,
+  payouts = [],
   categories,
   settings,
   onBackToStore,
@@ -221,6 +274,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   onRejectSubOrderVideo,
   onToggleSubOrderClaimHold,
   onUpdateSubOrderStatus,
+  onRestockSubOrder,
+  onRestockMasterOrder,
+  onRecordPayout,
   onCleanExpiredVideos,
   onSaveSettings,
   onShowToast,
@@ -303,22 +359,36 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [pCategory, setPCategory] = useState(categories[0]?.id || 'fasteners');
   const [pSubCategory, setPSubCategory] = useState('');
   const [pMoq, setPMoq] = useState('1');
-  const [pImageUrl, setPImageUrl] = useState('');
+  const [pImages, setPImages] = useState<string[]>([]);
   const [pArtworkKey, setPArtworkKey] = useState<ArtworkKey>('drywall-screw');
   const [pDescription, setPDescription] = useState('');
   const [pApproval, setPApproval] = useState<ApprovalStatus>('approved');
   const [pIsActive, setPIsActive] = useState(true);
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
-  const [isUploadingProductPhoto, setIsUploadingProductPhoto] = useState(false);
   const [confirmDeleteProduct, setConfirmDeleteProduct] =
     useState<Product | null>(null);
 
-  // --- Orders Filter State ---
+  // --- Orders Filter & RTO Prompt State ---
   const [orderVendorFilter, setOrderVendorFilter] = useState('all');
   const [orderStatusFilter, setOrderStatusFilter] = useState<
-    'all' | OrderStatus
+    'all' | 'rto' | OrderStatus
   >('all');
   const [orderSearch, setOrderSearch] = useState('');
+  const [rtoPromptTarget, setRtoPromptTarget] = useState<
+    | { kind: 'master'; orderId: string; nextStatus: OrderStatus }
+    | {
+        kind: 'sub';
+        masterOrderId: string;
+        subOrderId: string;
+        nextStatus: SubOrderStatus;
+      }
+    | null
+  >(null);
+  const [rtoReasonPreset, setRtoReasonPreset] = useState<string>(
+    RTO_REASON_PRESETS[0]
+  );
+  const [rtoCustomReason, setRtoCustomReason] = useState('');
+  const [restockingKey, setRestockingKey] = useState<string | null>(null);
 
   // --- Logistics Partner Setup State ---
   const [logPartnerName, setLogPartnerName] = useState(
@@ -751,11 +821,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     prodApprovalFilter,
   ]);
 
+  const rtoOrdersCount = useMemo(() => {
+    return orders.filter(
+      (o) =>
+        isRtoStatus(o.orderStatus) ||
+        (o.subOrders || []).some((s) => isRtoStatus(s.status))
+    ).length;
+  }, [orders]);
+
   // --- Filtered Orders ---
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
     return orders.filter((o) => {
-      if (
+      if (orderStatusFilter === 'rto') {
+        const hasRto =
+          isRtoStatus(o.orderStatus) ||
+          (o.subOrders || []).some((s) => isRtoStatus(s.status));
+        if (!hasRto) return false;
+      } else if (
         orderStatusFilter !== 'all' &&
         o.orderStatus !== orderStatusFilter
       ) {
@@ -777,6 +860,46 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     });
   }, [orders, orderStatusFilter, orderVendorFilter, orderSearch]);
 
+  const handleConfirmRtoStatus = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rtoPromptTarget) return;
+    const finalReason =
+      rtoReasonPreset === 'Other'
+        ? rtoCustomReason.trim() || 'Other'
+        : rtoCustomReason.trim()
+        ? `${rtoReasonPreset} — ${rtoCustomReason.trim()}`
+        : rtoReasonPreset;
+
+    try {
+      if (rtoPromptTarget.kind === 'master') {
+        await onUpdateOrderStatus(
+          rtoPromptTarget.orderId,
+          rtoPromptTarget.nextStatus,
+          finalReason
+        );
+        onShowToast(
+          `Order ${rtoPromptTarget.orderId} marked ${rtoPromptTarget.nextStatus}`,
+          'success'
+        );
+      } else if (onUpdateSubOrderStatus) {
+        await onUpdateSubOrderStatus(
+          rtoPromptTarget.masterOrderId,
+          rtoPromptTarget.subOrderId,
+          rtoPromptTarget.nextStatus,
+          finalReason
+        );
+        onShowToast(
+          `Sub-Order ${rtoPromptTarget.subOrderId} marked ${rtoPromptTarget.nextStatus}`,
+          'success'
+        );
+      }
+      setRtoPromptTarget(null);
+      setRtoCustomReason('');
+    } catch {
+      onShowToast('Could not update RTO status.', 'error');
+    }
+  };
+
   // --- Vendor Modal Openers ---
   const openCreateVendor = () => {
     const nextCode = getNextVendorCode(vendors);
@@ -791,7 +914,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setVGstin('');
     setVLoginId(nextCode);
     setVPassword(generateStrongPassword());
-    setVCommission(String(settings.defaultCommissionPercent || 10));
+    setVCommission(String(settings.defaultCommissionPercent ?? 10));
     setVendorModalOpen(true);
   };
 
@@ -807,7 +930,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setVGstin(vendor.gstin || '');
     setVLoginId(vendor.loginId || vendor.phone);
     setVPassword(vendor.password);
-    setVCommission(String(vendor.commissionPercent));
+    setVCommission(
+      vendor.customCommissionPercent !== undefined &&
+        vendor.customCommissionPercent !== null
+        ? String(vendor.customCommissionPercent)
+        : ''
+    );
     setVendorModalOpen(true);
   };
 
@@ -816,7 +944,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     const cleanedShop = vShopName.trim();
     const cleanedOwner = vOwnerName.trim();
     const cleanedPw = vPassword.trim();
-    const commNum = Math.max(0, Math.min(80, Number(vCommission) || 0));
+    const trimmedComm = vCommission.trim();
+    const customCommissionPercent =
+      trimmedComm === ''
+        ? null
+        : Math.max(0, Math.min(80, Number(trimmedComm) || 0));
+    const commNum =
+      customCommissionPercent !== null
+        ? customCommissionPercent
+        : settings.defaultCommissionPercent ?? 10;
 
     if (!cleanedShop || !cleanedOwner || !cleanedPw) {
       onShowToast('Please fill all required vendor fields', 'error');
@@ -848,6 +984,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       loginId: vLoginId.trim() || phoneDigits,
       password: cleanedPw,
       commissionPercent: commNum,
+      customCommissionPercent,
       isActive: editingVendor ? editingVendor.isActive : true,
       createdAt: editingVendor?.createdAt || new Date().toISOString(),
     };
@@ -902,7 +1039,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setPCategory(categories[0]?.id || 'fasteners');
     setPSubCategory(categories[0]?.subCategories[0] || 'General');
     setPMoq('1');
-    setPImageUrl('');
+    setPImages([]);
     setPArtworkKey('drywall-screw');
     setPDescription('');
     setPApproval('approved');
@@ -929,7 +1066,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setPCategory(p.categoryId);
     setPSubCategory(p.subCategory);
     setPMoq(String(p.moq));
-    setPImageUrl(p.imageUrl || '');
+    const existingGallery =
+      Array.isArray(p.images) && p.images.length > 0
+        ? p.images.filter(Boolean).slice(0, 6)
+        : p.imageUrl
+        ? [p.imageUrl]
+        : [];
+    setPImages(existingGallery);
     setPArtworkKey(p.artworkKey);
     setPDescription(p.description);
     setPApproval(p.approvalStatus);
@@ -951,31 +1094,6 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           ]
     );
     setProductModalOpen(true);
-  };
-
-  const handleProductPhotoUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      onShowToast('Please choose an image under 5 MB', 'error');
-      return;
-    }
-
-    setIsUploadingProductPhoto(true);
-    try {
-      const publicUrl = await uploadImageToSupabaseStorage(file, 'products');
-      setPImageUrl(publicUrl);
-      onShowToast('Product photo uploaded', 'success');
-    } catch (err) {
-      const msg =
-        err instanceof Error ? err.message : 'Could not upload product photo.';
-      onShowToast(msg, 'error');
-    } finally {
-      setIsUploadingProductPhoto(false);
-    }
   };
 
   const handleBrandLogoUpload = async (
@@ -1043,7 +1161,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     const primary = cleanVariants[0];
     const totalStock = cleanVariants.reduce((s, v) => s + v.stock, 0);
     const productId = editingProduct ? editingProduct.id : '';
-    const cleanImg = sanitizeImageUrl(pImageUrl);
+    const sanitizedGallery = pImages
+      .map((u) => sanitizeImageUrl(u))
+      .filter((u): u is string => Boolean(u))
+      .slice(0, 6);
+    const cleanImg = sanitizedGallery[0] || '';
 
     const payload: Product = {
       id: productId,
@@ -1073,7 +1195,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       specifications: editingProduct?.specifications || [],
       variants: cleanVariants,
       imageUrl: cleanImg,
-      images: cleanImg ? [cleanImg] : [],
+      images: sanitizedGallery,
       artworkKey: pArtworkKey,
       popular: true,
       createdAt: editingProduct?.createdAt || new Date().toISOString(),
@@ -1399,6 +1521,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 id: 'orders',
                 label: `All Master Orders (${orders.length})`,
                 Icon: ShoppingBag,
+              },
+              {
+                id: 'commissions',
+                label: 'Commission & Payouts',
+                Icon: BadgeIndianRupee,
               },
               {
                 id: 'vendors',
@@ -2099,9 +2226,36 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </div>
         )}
 
-        {/* ==================== TAB 3: ALL MASTER ORDERS & SUB-ORDERS ==================== */}
+        {/* ==================== TAB 3: ALL MASTER ORDERS, SUB-ORDERS & RTO ==================== */}
         {activeTab === 'orders' && (
           <div className="space-y-4">
+            {/* Quick Orders vs RTO Filter Bar */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setOrderStatusFilter('all')}
+                className={`h-9 px-3.5 rounded-xl text-xs font-bold transition ${
+                  orderStatusFilter === 'all'
+                    ? 'bg-white text-neutral-950'
+                    : 'bg-neutral-900 border border-neutral-800 text-neutral-300 hover:text-white'
+                }`}
+              >
+                All Orders ({orders.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrderStatusFilter('rto')}
+                className={`h-9 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
+                  orderStatusFilter === 'rto'
+                    ? 'bg-orange-600 text-white shadow-md shadow-orange-600/25'
+                    : 'bg-orange-950/60 border border-orange-800/70 text-orange-300 hover:bg-orange-950'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>RTO Orders ({rtoOrdersCount})</span>
+              </button>
+            </div>
+
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 flex-1">
                 <div className="relative">
@@ -2129,11 +2283,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 <select
                   value={orderStatusFilter}
                   onChange={(e) =>
-                    setOrderStatusFilter(e.target.value as 'all' | OrderStatus)
+                    setOrderStatusFilter(
+                      e.target.value as 'all' | 'rto' | OrderStatus
+                    )
                   }
                   className="h-10 px-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white"
                 >
                   <option value="all">Order Status: All</option>
+                  <option value="rto">RTO Orders Only</option>
                   {ORDER_STATUSES.map((s) => (
                     <option key={s} value={s}>
                       {s}
@@ -2155,7 +2312,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             {filteredOrders.length === 0 ? (
               <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-10 text-center">
                 <p className="text-sm font-semibold text-neutral-400">
-                  No orders yet.
+                  {orderStatusFilter === 'rto'
+                    ? 'No RTO orders found.'
+                    : 'No orders yet.'}
                 </p>
               </div>
             ) : (
@@ -2166,11 +2325,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   const cod =
                     order.remainingCodBalance ??
                     Math.max(0, order.grandTotal - adv);
+                  const masterIsRto = isRtoStatus(order.orderStatus);
 
                   return (
                     <div
                       key={order.orderId}
-                      className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3"
+                      className={`bg-neutral-900 border rounded-2xl p-4 space-y-3 ${
+                        masterIsRto
+                          ? 'border-orange-700/70'
+                          : 'border-neutral-800'
+                      }`}
                     >
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                         <div>
@@ -2178,6 +2342,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             <span className="text-sm font-mono font-extrabold text-white">
                               {order.orderId}
                             </span>
+                            {masterIsRto && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-gradient-to-r from-red-600 to-orange-600 text-white inline-flex items-center gap-1">
+                                <RotateCcw className="w-2.5 h-2.5" />
+                                {order.orderStatus}
+                              </span>
+                            )}
                             <span className="text-xs text-neutral-400">
                               {order.createdAt}
                             </span>
@@ -2189,6 +2359,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             <strong>{order.customerName}</strong> · +91{' '}
                             {order.phone} · {order.address}
                           </p>
+                          {order.rtoReason && (
+                            <p className="text-[11px] text-orange-300 font-semibold mt-1">
+                              RTO Reason: {order.rtoReason}
+                            </p>
+                          )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2">
@@ -2238,6 +2413,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             value={order.orderStatus}
                             onChange={async (e) => {
                               const next = e.target.value as OrderStatus;
+                              if (isRtoStatus(next)) {
+                                setRtoReasonPreset(RTO_REASON_PRESETS[0]);
+                                setRtoCustomReason(order.rtoReason || '');
+                                setRtoPromptTarget({
+                                  kind: 'master',
+                                  orderId: order.orderId,
+                                  nextStatus: next,
+                                });
+                                return;
+                              }
                               await onUpdateOrderStatus(order.orderId, next);
                               onShowToast(
                                 `Master Order ${order.orderId} marked ${next}`,
@@ -2252,6 +2437,52 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               </option>
                             ))}
                           </select>
+
+                          {order.orderStatus === 'RTO Received' &&
+                            onRestockMasterOrder && (
+                              <button
+                                type="button"
+                                disabled={
+                                  Boolean(order.isRestocked) ||
+                                  restockingKey === order.orderId
+                                }
+                                onClick={async () => {
+                                  setRestockingKey(order.orderId);
+                                  try {
+                                    const res = await onRestockMasterOrder(
+                                      order.orderId
+                                    );
+                                    onShowToast(
+                                      res.alreadyRestocked
+                                        ? `Order ${order.orderId} is already restocked.`
+                                        : `Restocked ${res.restockedUnits} unit(s) back to inventory!`,
+                                      'success'
+                                    );
+                                  } catch {
+                                    onShowToast(
+                                      'Could not restock inventory.',
+                                      'error'
+                                    );
+                                  } finally {
+                                    setRestockingKey(null);
+                                  }
+                                }}
+                                className={`h-9 px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 ${
+                                  order.isRestocked
+                                    ? 'bg-emerald-950 text-emerald-300 border border-emerald-800 cursor-default'
+                                    : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                }`}
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>
+                                  {order.isRestocked
+                                    ? 'Inventory Restocked ✓'
+                                    : restockingKey === order.orderId
+                                    ? 'Restocking...'
+                                    : 'Restock Inventory'}
+                                </span>
+                              </button>
+                            )}
                         </div>
                       </div>
 
@@ -2265,10 +2496,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               settings,
                               subIdx + 1
                             );
+                            const subIsRto = isRtoStatus(sub.status);
                             return (
                               <div
                                 key={sub.subOrderId}
-                                className="bg-neutral-950 border border-neutral-800 rounded-xl p-3 space-y-2"
+                                className={`bg-neutral-950 border rounded-xl p-3 space-y-2 ${
+                                  subIsRto
+                                    ? 'border-orange-700/70'
+                                    : 'border-neutral-800'
+                                }`}
                               >
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <div>
@@ -2281,12 +2517,104 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                     <span className="text-xs font-bold text-white ml-2">
                                       [{sub.vendorCode}] {sub.vendorName}
                                     </span>
+                                    {subIsRto && (
+                                      <span className="ml-2 px-1.5 py-0.5 rounded bg-orange-600 text-white text-[10px] font-black uppercase">
+                                        {sub.status}
+                                      </span>
+                                    )}
                                   </div>
                                   <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-xs font-bold text-neutral-300">
                                       Sub-Total: {formatRupees(sub.grandTotal)} |
                                       COD: {formatRupees(sub.codBalanceToCollect)}
                                     </span>
+                                    {onUpdateSubOrderStatus && (
+                                      <select
+                                        value={sub.status}
+                                        onChange={async (e) => {
+                                          const next = e.target
+                                            .value as SubOrderStatus;
+                                          if (isRtoStatus(next)) {
+                                            setRtoReasonPreset(
+                                              RTO_REASON_PRESETS[0]
+                                            );
+                                            setRtoCustomReason(
+                                              sub.rtoReason || ''
+                                            );
+                                            setRtoPromptTarget({
+                                              kind: 'sub',
+                                              masterOrderId: order.orderId,
+                                              subOrderId: sub.subOrderId,
+                                              nextStatus: next,
+                                            });
+                                            return;
+                                          }
+                                          await onUpdateSubOrderStatus(
+                                            order.orderId,
+                                            sub.subOrderId,
+                                            next
+                                          );
+                                          onShowToast(
+                                            `Sub-Order ${sub.subOrderId} marked ${next}`,
+                                            'success'
+                                          );
+                                        }}
+                                        className="h-7 px-2 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-bold text-white"
+                                      >
+                                        {SUB_ORDER_STATUSES.map((st) => (
+                                          <option key={st} value={st}>
+                                            {st}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    )}
+                                    {sub.status === 'RTO Received' &&
+                                      onRestockSubOrder && (
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            Boolean(sub.isRestocked) ||
+                                            restockingKey === sub.subOrderId
+                                          }
+                                          onClick={async () => {
+                                            setRestockingKey(sub.subOrderId);
+                                            try {
+                                              const res =
+                                                await onRestockSubOrder(
+                                                  order.orderId,
+                                                  sub.subOrderId
+                                                );
+                                              onShowToast(
+                                                res.alreadyRestocked
+                                                  ? `Sub-Order ${sub.subOrderId} already restocked.`
+                                                  : `Restocked ${res.restockedUnits} unit(s) for ${sub.subOrderId}!`,
+                                                'success'
+                                              );
+                                            } catch {
+                                              onShowToast(
+                                                'Could not restock sub-order items.',
+                                                'error'
+                                              );
+                                            } finally {
+                                              setRestockingKey(null);
+                                            }
+                                          }}
+                                          className={`h-7 px-2.5 rounded-lg text-[11px] font-extrabold inline-flex items-center gap-1 ${
+                                            sub.isRestocked
+                                              ? 'bg-emerald-950 text-emerald-300 border border-emerald-800 cursor-default'
+                                              : 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                                          }`}
+                                        >
+                                          <RotateCcw className="w-3 h-3" />
+                                          <span>
+                                            {sub.isRestocked
+                                              ? 'Restocked ✓'
+                                              : restockingKey === sub.subOrderId
+                                              ? 'Restocking...'
+                                              : 'Restock Inventory'}
+                                          </span>
+                                        </button>
+                                      )}
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -2361,6 +2689,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                   awbCode={sub.awbCode}
                                   logisticsPartner={sub.logisticsPartner}
                                   rejectionNote={sub.videoRejectionNote}
+                                  rtoReason={sub.rtoReason}
                                   compact
                                 />
                               </div>
@@ -2374,6 +2703,26 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               </div>
             )}
           </div>
+        )}
+
+        {/* ==================== TAB 3B: COMMISSION & VENDOR PAYOUTS LEDGER ==================== */}
+        {activeTab === 'commissions' && (
+          <CommissionPayoutsTab
+            vendors={vendors}
+            orders={orders}
+            products={products}
+            categories={categories}
+            payouts={payouts}
+            settings={settings}
+            onSaveSettings={onSaveSettings}
+            onRecordPayout={async (input) => {
+              if (!onRecordPayout) {
+                throw new Error('Payout recording is not configured.');
+              }
+              await onRecordPayout(input);
+            }}
+            onShowToast={onShowToast}
+          />
         )}
 
         {/* ==================== TAB 4: VENDOR MANAGEMENT (V001, V002...) ==================== */}
@@ -2447,6 +2796,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             >
                               {v.isActive ? 'Approved & Active' : 'Suspended'}
                             </span>
+                            {(() => {
+                              const comm = resolveEffectiveCommissionRate({
+                                vendor: v,
+                                settings,
+                              });
+                              return (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-orange-950/90 text-orange-300 border border-orange-800/70 inline-flex items-center gap-1">
+                                  <Percent className="w-2.5 h-2.5" />
+                                  {comm.rate}% Comm.
+                                </span>
+                              );
+                            })()}
                           </div>
                           <p className="text-xs text-neutral-400 mt-1">
                             Owner:{' '}
@@ -3699,7 +4060,31 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Commission Rate (%)
+                  </label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      min={0}
+                      max={80}
+                      step="0.1"
+                      value={vCommission}
+                      onChange={(e) => setVCommission(e.target.value)}
+                      placeholder={`Default (${settings.defaultCommissionPercent ?? 10}%)`}
+                      className="w-full h-10 pl-3 pr-8 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-bold text-amber-400"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-neutral-500">
+                      %
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-neutral-500 mt-1">
+                    Supports decimals (e.g. 5.5). Leave blank to inherit
+                    Category / Global %.
+                  </p>
+                </div>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Vendor GSTIN (Optional)
@@ -3894,7 +4279,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Category
@@ -3913,38 +4298,31 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
-                    Product Photo
+                    Fallback Icon
                   </label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="url"
-                      value={pImageUrl}
-                      onChange={(e) => setPImageUrl(e.target.value)}
-                      placeholder="Photo URL or Upload"
-                      className="flex-1 h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
-                    />
-                    <label
-                      className={`h-10 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-bold text-white inline-flex items-center gap-1.5 cursor-pointer shrink-0 ${
-                        isUploadingProductPhoto
-                          ? 'opacity-60 pointer-events-none'
-                          : ''
-                      }`}
-                    >
-                      <ImagePlus className="w-3.5 h-3.5 text-[#E85D1A]" />
-                      <span>
-                        {isUploadingProductPhoto ? 'Uploading...' : 'Upload'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        disabled={isUploadingProductPhoto}
-                        onChange={handleProductPhotoUpload}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
+                  <select
+                    value={pArtworkKey}
+                    onChange={(e) =>
+                      setPArtworkKey(e.target.value as ArtworkKey)
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                  >
+                    {ARTWORK_OPTIONS.map((a) => (
+                      <option key={a.key} value={a.key}>
+                        {a.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
+
+              <MultiImageUploader
+                images={pImages}
+                onChange={setPImages}
+                maxImages={6}
+                variant="dark"
+                onNotify={onShowToast}
+              />
 
               {/* Variants Editor */}
               <div className="bg-neutral-950 border border-neutral-800 rounded-xl p-3.5 space-y-2.5">
@@ -4069,7 +4447,6 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isUploadingProductPhoto}
                   className="h-10 px-5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-60 text-xs font-bold text-white"
                 >
                   Save Product
@@ -4138,6 +4515,80 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           settings={settings}
           onClose={() => setSelectedShippingLabel(null)}
         />
+      )}
+
+      {/* ==================== RTO REASON MODAL ==================== */}
+      {rtoPromptTarget && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-neutral-900 border border-orange-700/60 rounded-2xl overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-orange-400" />
+                  <span>Mark {rtoPromptTarget.nextStatus}</span>
+                </h3>
+                <p className="text-[11px] text-neutral-400 mt-0.5">
+                  {rtoPromptTarget.kind === 'master'
+                    ? `Master Order ${rtoPromptTarget.orderId}`
+                    : `Sub-Order ${rtoPromptTarget.subOrderId}`}{' '}
+                  · Commission &amp; payout will automatically be set to ₹0.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRtoPromptTarget(null)}
+                className="w-8 h-8 rounded-lg bg-neutral-800 text-neutral-400 hover:text-white flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleConfirmRtoStatus} className="p-5 space-y-3.5">
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  RTO Reason (Optional)
+                </label>
+                <select
+                  value={rtoReasonPreset}
+                  onChange={(e) => setRtoReasonPreset(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                >
+                  {RTO_REASON_PRESETS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Additional Note / Custom Reason
+                </label>
+                <input
+                  type="text"
+                  value={rtoCustomReason}
+                  onChange={(e) => setRtoCustomReason(e.target.value)}
+                  placeholder="Optional courier remarks or details..."
+                  className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                />
+              </div>
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRtoPromptTarget(null)}
+                  className="h-9 px-4 rounded-xl bg-neutral-800 text-xs font-semibold text-neutral-300"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="h-9 px-4 rounded-xl bg-orange-600 hover:bg-orange-500 text-xs font-extrabold text-white"
+                >
+                  Confirm {rtoPromptTarget.nextStatus}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );

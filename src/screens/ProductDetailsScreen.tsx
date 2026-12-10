@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BadgeCheck,
+  ChevronLeft,
   ChevronRight,
   Heart,
   Minus,
@@ -78,10 +79,63 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
   );
   const [showAllSpecs, setShowAllSpecs] = useState(true);
 
+  const galleryImages = useMemo(() => {
+    const list: string[] = [];
+    if (Array.isArray(product.images)) {
+      product.images.forEach((img) => {
+        if (img && !list.includes(img)) list.push(img);
+      });
+    }
+    if (product.imageUrl && !list.includes(product.imageUrl)) {
+      list.unshift(product.imageUrl);
+    }
+    return list.slice(0, 6);
+  }, [product.images, product.imageUrl]);
+
+  const [activeImageIdx, setActiveImageIdx] = useState(0);
+  const touchStartXRef = useRef<number | null>(null);
+
   useEffect(() => {
     setSelectedVariantId(variants[0].id);
     setShowAllSpecs(true);
+    setActiveImageIdx(0);
   }, [product.id, variants]);
+
+  useEffect(() => {
+    if (activeImageIdx >= galleryImages.length && galleryImages.length > 0) {
+      setActiveImageIdx(0);
+    }
+  }, [activeImageIdx, galleryImages.length]);
+
+  const handlePrevImage = () => {
+    if (galleryImages.length <= 1) return;
+    setActiveImageIdx((prev) =>
+      prev === 0 ? galleryImages.length - 1 : prev - 1
+    );
+  };
+
+  const handleNextImage = () => {
+    if (galleryImages.length <= 1) return;
+    setActiveImageIdx((prev) =>
+      prev === galleryImages.length - 1 ? 0 : prev + 1
+    );
+  };
+
+  const handleGalleryTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    touchStartXRef.current = e.touches[0]?.clientX ?? null;
+  };
+
+  const handleGalleryTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (touchStartXRef.current === null || galleryImages.length <= 1) return;
+    const endX = e.changedTouches[0]?.clientX ?? touchStartXRef.current;
+    const deltaX = endX - touchStartXRef.current;
+    touchStartXRef.current = null;
+    if (deltaX <= -35) {
+      handleNextImage();
+    } else if (deltaX >= 35) {
+      handlePrevImage();
+    }
+  };
 
   useEffect(() => {
     setQuantity(
@@ -189,24 +243,101 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
 
       {/* Scrollable Content */}
       <div className="flex-1 overflow-y-auto no-scrollbar pb-6">
-        {/* Product Image Viewer */}
-        <div className="px-4 pt-3 pb-2">
-          <div className="relative w-full h-[215px] rounded-2xl bg-[#F5F6F8] border border-neutral-100 p-4 flex items-center justify-center overflow-hidden">
+        {/* Product Swipeable Image Gallery */}
+        <div className="px-4 pt-3 pb-2 space-y-2.5">
+          <div
+            onTouchStart={handleGalleryTouchStart}
+            onTouchEnd={handleGalleryTouchEnd}
+            className="relative w-full h-[230px] rounded-2xl bg-[#F5F6F8] border border-neutral-100 p-4 flex items-center justify-center overflow-hidden select-none"
+          >
             <ProductImage
-              imageUrl={product.imageUrl}
+              imageUrl={galleryImages[activeImageIdx] || product.imageUrl}
               artworkKey={product.artworkKey}
-              alt={product.name}
-              className="w-full h-full object-contain"
+              alt={`${product.name} - Photo ${activeImageIdx + 1}`}
+              className="w-full h-full object-contain transition-opacity duration-200"
             />
+
             {discount > 0 && (
               <span className="absolute top-3 left-3 bg-[#FACC15] text-neutral-950 text-[11px] font-extrabold px-2.5 py-1 rounded-lg shadow-xs">
                 {discount}% Off
               </span>
             )}
+
+            {galleryImages.length > 1 && (
+              <>
+                <span className="absolute top-3 right-3 bg-neutral-900/75 text-white text-[11px] font-bold px-2.5 py-0.5 rounded-full tabular-nums">
+                  {activeImageIdx + 1} / {galleryImages.length}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={handlePrevImage}
+                  aria-label="Previous photo"
+                  className="absolute left-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 hover:bg-white border border-neutral-200 text-neutral-800 flex items-center justify-center shadow-xs active:scale-95 transition"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={handleNextImage}
+                  aria-label="Next photo"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 w-8 h-8 rounded-full bg-white/90 hover:bg-white border border-neutral-200 text-neutral-800 flex items-center justify-center shadow-xs active:scale-95 transition"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+              </>
+            )}
+
             <span className="absolute bottom-2.5 right-3 text-[11px] font-semibold text-neutral-500 bg-white/90 px-2.5 py-1 rounded-md border border-neutral-200/70">
               {selectedVariant.unit}
             </span>
+
+            {galleryImages.length > 1 && (
+              <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex items-center gap-1.5 bg-white/85 px-2.5 py-1 rounded-full border border-neutral-200/70">
+                {galleryImages.map((_, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => setActiveImageIdx(idx)}
+                    aria-label={`View photo ${idx + 1}`}
+                    className={`h-1.5 rounded-full transition-all ${
+                      idx === activeImageIdx
+                        ? 'w-4 bg-[#E85D1A]'
+                        : 'w-1.5 bg-neutral-300 hover:bg-neutral-400'
+                    }`}
+                  />
+                ))}
+              </div>
+            )}
           </div>
+
+          {/* Clickable Thumbnail Strip */}
+          {galleryImages.length > 1 && (
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+              {galleryImages.map((imgUrl, idx) => {
+                const isSelected = idx === activeImageIdx;
+                return (
+                  <button
+                    key={`${imgUrl}-${idx}`}
+                    type="button"
+                    onClick={() => setActiveImageIdx(idx)}
+                    aria-label={`Select product image ${idx + 1}`}
+                    className={`w-14 h-14 rounded-xl bg-[#F5F6F8] p-1 shrink-0 border-2 overflow-hidden transition ${
+                      isSelected
+                        ? 'border-[#E85D1A] ring-2 ring-orange-500/20'
+                        : 'border-neutral-200 opacity-75 hover:opacity-100'
+                    }`}
+                  >
+                    <img
+                      src={imgUrl}
+                      alt={`${product.name} thumbnail ${idx + 1}`}
+                      className="w-full h-full object-contain"
+                    />
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Main Purchase Info (Pixel-matched to screenshot 1) */}

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  BadgeIndianRupee,
   BellRing,
   CheckCircle2,
   Download,
@@ -9,7 +10,6 @@ import {
   Eye,
   EyeOff,
   FileVideo,
-  ImagePlus,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -18,6 +18,7 @@ import {
   Plus,
   Printer,
   Receipt,
+  RotateCcw,
   Search,
   ShieldAlert,
   ShoppingBag,
@@ -39,10 +40,10 @@ import {
   SubOrderStatus,
   Vendor,
   VendorItemStatus,
+  VendorPayout,
   VendorSubOrder,
 } from '../types/store';
 import { SESSION_KEYS, sanitizeImageUrl } from '../config';
-import { uploadImageToSupabaseStorage } from '../lib/supabaseClient';
 import {
   MAX_PACKING_VIDEO_BYTES,
   MAX_PACKING_VIDEO_MB,
@@ -63,6 +64,10 @@ import {
   openExternalSafe,
 } from '../services/storeService';
 import {
+  isRtoStatus,
+  RTO_REASON_PRESETS,
+} from '../services/commissionService';
+import {
   ensureSubOrderInvoiceSnapshot,
   generateInvoicePDF,
 } from '../services/invoiceService';
@@ -74,13 +79,16 @@ import {
 import { OrderTrackingTimeline } from '../components/OrderTrackingTimeline';
 import { ShippingLabelModal } from '../components/ShippingLabelModal';
 import { InvoiceReceiptModal } from '../components/InvoiceReceiptModal';
+import { VendorEarningsTab } from '../components/VendorEarningsTab';
+import { MultiImageUploader } from '../components/MultiImageUploader';
 
-type VendorTab = 'overview' | 'orders' | 'products' | 'profile';
+type VendorTab = 'overview' | 'orders' | 'earnings' | 'products' | 'profile';
 
 interface VendorAdminPortalProps {
   vendors: Vendor[];
   products: Product[];
   orders: Order[];
+  payouts?: VendorPayout[];
   categories: Category[];
   settings: StoreSettings;
   onBackToStore: () => void;
@@ -98,8 +106,13 @@ interface VendorAdminPortalProps {
   onUpdateSubOrderStatus?: (
     masterOrderId: string,
     subOrderId: string,
-    nextStatus: SubOrderStatus
+    nextStatus: SubOrderStatus,
+    rtoReason?: string
   ) => Promise<void>;
+  onRestockSubOrder?: (
+    masterOrderId: string,
+    subOrderId: string
+  ) => Promise<{ restockedUnits: number; alreadyRestocked: boolean }>;
   onUpdateVendorOrderStatus: (
     order: Order,
     vendorId: string,
@@ -140,6 +153,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   vendors,
   products,
   orders,
+  payouts = [],
   categories,
   settings,
   onBackToStore,
@@ -149,6 +163,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   onUpdateVendor,
   onUploadSubOrderVideo,
   onUpdateSubOrderStatus,
+  onRestockSubOrder,
   onShowToast,
 }) => {
   const [loggedInVendorId, setLoggedInVendorId] = useState<string | null>(() =>
@@ -161,14 +176,23 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
 
   const [activeTab, setActiveTab] = useState<VendorTab>('overview');
   const [productSearch, setProductSearch] = useState('');
+  const [orderListFilter, setOrderListFilter] = useState<'all' | 'rto'>('all');
+  const [rtoTarget, setRtoTarget] = useState<{
+    masterOrderId: string;
+    subOrderId: string;
+    nextStatus: SubOrderStatus;
+  } | null>(null);
+  const [rtoReasonPreset, setRtoReasonPreset] = useState<string>(
+    RTO_REASON_PRESETS[0]
+  );
+  const [rtoCustomReason, setRtoCustomReason] = useState('');
+  const [restockingSubId, setRestockingSubId] = useState<string | null>(null);
 
   // Video upload progress by subOrderId
   const [videoUploadingMap, setVideoUploadingMap] = useState<
     Record<string, number | undefined>
   >({});
 
-  // Product photo upload indicator
-  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [pushPerm, setPushPerm] = useState<PushPermissionStatus>(() =>
     getPushPermissionStatus()
@@ -191,7 +215,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   const [pCategory, setPCategory] = useState(categories[0]?.id || 'fasteners');
   const [pSubCategory, setPSubCategory] = useState('');
   const [pMoq, setPMoq] = useState('1');
-  const [pImageUrl, setPImageUrl] = useState('');
+  const [pImages, setPImages] = useState<string[]>([]);
   const [pArtworkKey, setPArtworkKey] = useState<ArtworkKey>('drywall-screw');
   const [pDescription, setPDescription] = useState('');
   const [pVariants, setPVariants] = useState<ProductVariant[]>([]);
@@ -488,7 +512,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     setPCategory(categories[0]?.id || 'fasteners');
     setPSubCategory(categories[0]?.subCategories[0] || 'General');
     setPMoq('1');
-    setPImageUrl('');
+    setPImages([]);
     setPArtworkKey('drywall-screw');
     setPDescription('');
     setPVariants([
@@ -513,7 +537,13 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     setPCategory(product.categoryId);
     setPSubCategory(product.subCategory);
     setPMoq(String(product.moq));
-    setPImageUrl(product.imageUrl || '');
+    const existingGallery =
+      Array.isArray(product.images) && product.images.length > 0
+        ? product.images.filter(Boolean).slice(0, 6)
+        : product.imageUrl
+        ? [product.imageUrl]
+        : [];
+    setPImages(existingGallery);
     setPArtworkKey(product.artworkKey);
     setPDescription(product.description);
     setPVariants(
@@ -567,33 +597,6 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     );
   };
 
-  const handleProductPhotoUpload = async (
-    e: React.ChangeEvent<HTMLInputElement>
-  ) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    if (file.size > 5 * 1024 * 1024) {
-      onShowToast('Please choose a product photo under 5 MB', 'error');
-      return;
-    }
-
-    setIsUploadingPhoto(true);
-    try {
-      const publicUrl = await uploadImageToSupabaseStorage(file, 'products');
-      setPImageUrl(publicUrl);
-      onShowToast('Product photo uploaded successfully', 'success');
-    } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Could not upload product photo.';
-      onShowToast(msg, 'error');
-    } finally {
-      setIsUploadingPhoto(false);
-    }
-  };
-
   const handleSaveOwnProduct = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeVendor) return;
@@ -628,7 +631,11 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
       const primary = cleanVariants[0];
       const totalStock = cleanVariants.reduce((s, v) => s + v.stock, 0);
       const moqNum = Math.max(1, Number(pMoq) || 1);
-      const cleanImg = sanitizeImageUrl(pImageUrl);
+      const sanitizedGallery = pImages
+        .map((u) => sanitizeImageUrl(u))
+        .filter((u): u is string => Boolean(u))
+        .slice(0, 6);
+      const cleanImg = sanitizedGallery[0] || '';
       const productId = editingProduct ? editingProduct.id : '';
 
       const payload: Product = {
@@ -659,7 +666,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         specifications: editingProduct?.specifications || [],
         variants: cleanVariants,
         imageUrl: cleanImg,
-        images: cleanImg ? [cleanImg] : [],
+        images: sanitizedGallery,
         artworkKey: pArtworkKey,
         popular: true,
         createdAt: editingProduct?.createdAt || new Date().toISOString(),
@@ -852,6 +859,11 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 Icon: ShoppingBag,
               },
               {
+                id: 'earnings',
+                label: 'Earnings & Commission',
+                Icon: BadgeIndianRupee,
+              },
+              {
                 id: 'products',
                 label: `My Products & Variants (${myProducts.length})`,
                 Icon: Package,
@@ -988,26 +1000,70 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
               </div>
             </div>
 
-            {mySubOrders.length === 0 ? (
+            {/* Orders vs RTO Orders Filter Bar */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setOrderListFilter('all')}
+                className={`h-9 px-3.5 rounded-xl text-xs font-bold transition ${
+                  orderListFilter === 'all'
+                    ? 'bg-slate-900 text-white'
+                    : 'bg-white border border-neutral-200 text-neutral-600 hover:text-neutral-900'
+                }`}
+              >
+                All Sub-Orders ({mySubOrders.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setOrderListFilter('rto')}
+                className={`h-9 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
+                  orderListFilter === 'rto'
+                    ? 'bg-orange-600 text-white shadow-sm'
+                    : 'bg-orange-50 border border-orange-200 text-orange-800 hover:bg-orange-100'
+                }`}
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>
+                  RTO Orders (
+                  {
+                    mySubOrders.filter(({ subOrder }) =>
+                      isRtoStatus(subOrder.status)
+                    ).length
+                  }
+                  )
+                </span>
+              </button>
+            </div>
+
+            {(() => {
+              const displayedSubOrders =
+                orderListFilter === 'rto'
+                  ? mySubOrders.filter(({ subOrder }) =>
+                      isRtoStatus(subOrder.status)
+                    )
+                  : mySubOrders;
+              return displayedSubOrders.length === 0 ? (
               <div className="bg-white border border-neutral-200/80 rounded-2xl p-10 text-center">
                 <ShoppingBag className="w-10 h-10 text-neutral-300 mx-auto mb-2" />
                 <h3 className="text-sm font-bold text-neutral-900">
-                  No orders yet for [{activeVendor.vendorCode}]
+                  {orderListFilter === 'rto'
+                    ? `No RTO orders for [${activeVendor.vendorCode}]`
+                    : `No orders yet for [${activeVendor.vendorCode}]`}
                 </h3>
                 <p className="mt-1 text-xs text-neutral-500">
-                  When a customer places a B2B order containing items from{' '}
-                  <strong>{activeVendor.shopName}</strong>, your split sub-order (
-                  <code>OD0001-HH0001-{activeVendor.vendorCode}</code>) will appear
-                  here.
+                  {orderListFilter === 'rto'
+                    ? 'Returned-to-origin orders will appear here with one-click inventory restocking.'
+                    : `When a customer places a B2B order containing items from ${activeVendor.shopName}, your split sub-order (OD0001-HH0001-${activeVendor.vendorCode}) will appear here.`}
                 </p>
               </div>
             ) : (
-              mySubOrders.map(({ masterOrder, subOrder }, subIdx) => {
+              displayedSubOrders.map(({ masterOrder, subOrder }, subIdx) => {
                 const isLabelUnlocked =
                   subOrder.shippingLabelUnlocked ||
                   subOrder.status === 'Ready for Dispatch' ||
                   subOrder.status === 'In Transit' ||
                   subOrder.status === 'Delivered';
+                const subIsRto = isRtoStatus(subOrder.status);
                 const vendorInvoiceSnap = ensureSubOrderInvoiceSnapshot(
                   subOrder,
                   masterOrder,
@@ -1019,7 +1075,9 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 return (
                   <div
                     key={subOrder.subOrderId}
-                    className="bg-white border border-neutral-200 rounded-2xl p-4 shadow-2xs space-y-4"
+                    className={`bg-white border rounded-2xl p-4 shadow-2xs space-y-4 ${
+                      subIsRto ? 'border-orange-300' : 'border-neutral-200'
+                    }`}
                   >
                     {/* Top Row: Sub-Order ID, Invoice Number & Status Badge */}
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 border-b border-neutral-100 pb-3">
@@ -1028,6 +1086,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           <span className="text-sm sm:text-base font-mono font-black text-slate-900">
                             {subOrder.subOrderId}
                           </span>
+                          {subIsRto && (
+                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-gradient-to-r from-red-600 to-orange-600 text-white inline-flex items-center gap-1">
+                              <RotateCcw className="w-2.5 h-2.5" />
+                              {subOrder.status}
+                            </span>
+                          )}
                           <span className="text-[11px] font-mono font-bold px-2 py-0.5 rounded bg-orange-50 text-[#E85D1A] border border-orange-200">
                             Invoice: {vendorInvoiceSnap.invoiceNumber}
                           </span>
@@ -1084,6 +1148,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       awbCode={subOrder.awbCode}
                       logisticsPartner={subOrder.logisticsPartner}
                       rejectionNote={subOrder.videoRejectionNote}
+                      rtoReason={subOrder.rtoReason}
                     />
 
                     {/* Strictly ONLY this vendor's items */}
@@ -1288,61 +1353,154 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         </button>
                       </div>
 
-                      {/* Dispatch Status Transitions (only unlocked after video approval) */}
-                      {isLabelUnlocked && onUpdateSubOrderStatus && (
-                        <div className="flex items-center gap-1.5">
+                      {/* Dispatch & RTO Status Transitions */}
+                      {onUpdateSubOrderStatus && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {isLabelUnlocked && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onUpdateSubOrderStatus(
+                                    masterOrder.id,
+                                    subOrder.subOrderId,
+                                    'In Transit'
+                                  );
+                                  onShowToast(
+                                    `Sub-Order ${subOrder.subOrderId} marked In Transit!`,
+                                    'success'
+                                  );
+                                }}
+                                className={`h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
+                                  subOrder.status === 'In Transit'
+                                    ? 'bg-indigo-600 text-white'
+                                    : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                                }`}
+                              >
+                                <Truck className="w-3.5 h-3.5" />
+                                <span>Mark In Transit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await onUpdateSubOrderStatus(
+                                    masterOrder.id,
+                                    subOrder.subOrderId,
+                                    'Delivered'
+                                  );
+                                  onShowToast(
+                                    `Sub-Order ${subOrder.subOrderId} marked Delivered!`,
+                                    'success'
+                                  );
+                                }}
+                                className={`h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
+                                  subOrder.status === 'Delivered'
+                                    ? 'bg-emerald-600 text-white'
+                                    : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                }`}
+                              >
+                                <CheckCircle2 className="w-3.5 h-3.5" />
+                                <span>Mark Delivered</span>
+                              </button>
+                            </>
+                          )}
+
                           <button
                             type="button"
-                            onClick={async () => {
-                              await onUpdateSubOrderStatus(
-                                masterOrder.id,
-                                subOrder.subOrderId,
-                                'In Transit'
-                              );
-                              onShowToast(
-                                `Sub-Order ${subOrder.subOrderId} marked In Transit!`,
-                                'success'
-                              );
+                            onClick={() => {
+                              setRtoReasonPreset(RTO_REASON_PRESETS[0]);
+                              setRtoCustomReason(subOrder.rtoReason || '');
+                              setRtoTarget({
+                                masterOrderId: masterOrder.id,
+                                subOrderId: subOrder.subOrderId,
+                                nextStatus:
+                                  subOrder.status === 'RTO Initiated'
+                                    ? 'RTO Received'
+                                    : 'RTO Initiated',
+                              });
                             }}
                             className={`h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
-                              subOrder.status === 'In Transit'
-                                ? 'bg-indigo-600 text-white'
-                                : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                              subIsRto
+                                ? 'bg-orange-600 text-white hover:bg-orange-700'
+                                : 'bg-orange-50 text-orange-800 border border-orange-200 hover:bg-orange-100'
                             }`}
                           >
-                            <Truck className="w-3.5 h-3.5" />
-                            <span>Mark In Transit</span>
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>
+                              {subOrder.status === 'RTO Initiated'
+                                ? 'Mark RTO Received'
+                                : subOrder.status === 'RTO Received'
+                                ? 'Update RTO Reason'
+                                : 'Mark RTO Initiated'}
+                            </span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await onUpdateSubOrderStatus(
-                                masterOrder.id,
-                                subOrder.subOrderId,
-                                'Delivered'
-                              );
-                              onShowToast(
-                                `Sub-Order ${subOrder.subOrderId} marked Delivered!`,
-                                'success'
-                              );
-                            }}
-                            className={`h-9 px-3 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 ${
-                              subOrder.status === 'Delivered'
-                                ? 'bg-emerald-600 text-white'
-                                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
-                            }`}
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" />
-                            <span>Mark Delivered</span>
-                          </button>
+
+                          {subOrder.status === 'RTO Received' &&
+                            onRestockSubOrder && (
+                              <button
+                                type="button"
+                                disabled={
+                                  Boolean(subOrder.isRestocked) ||
+                                  restockingSubId === subOrder.subOrderId
+                                }
+                                onClick={async () => {
+                                  setRestockingSubId(subOrder.subOrderId);
+                                  try {
+                                    const res = await onRestockSubOrder(
+                                      masterOrder.id,
+                                      subOrder.subOrderId
+                                    );
+                                    onShowToast(
+                                      res.alreadyRestocked
+                                        ? `Sub-Order ${subOrder.subOrderId} already restocked.`
+                                        : `Restocked ${res.restockedUnits} returned unit(s) into your stock!`,
+                                      'success'
+                                    );
+                                  } catch {
+                                    onShowToast(
+                                      'Could not restock returned inventory.',
+                                      'error'
+                                    );
+                                  } finally {
+                                    setRestockingSubId(null);
+                                  }
+                                }}
+                                className={`h-9 px-3 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 ${
+                                  subOrder.isRestocked
+                                    ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 cursor-default'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                }`}
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>
+                                  {subOrder.isRestocked
+                                    ? 'Inventory Restocked ✓'
+                                    : restockingSubId === subOrder.subOrderId
+                                    ? 'Restocking...'
+                                    : 'Restock Inventory'}
+                                </span>
+                              </button>
+                            )}
                         </div>
                       )}
                     </div>
                   </div>
                 );
               })
-            )}
+            );
+            })()}
           </div>
+        )}
+
+        {/* ==================== TAB 2B: EARNINGS & COMMISSION (ISOLATED) ==================== */}
+        {activeTab === 'earnings' && (
+          <VendorEarningsTab
+            activeVendor={activeVendor}
+            orders={orders}
+            products={products}
+            payouts={payouts}
+            settings={settings}
+          />
         )}
 
         {/* ==================== TAB 3: MY PRODUCTS & DYNAMIC VARIANT MANAGER ==================== */}
@@ -1837,56 +1995,32 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 </div>
               </div>
 
-              {/* Image URL / Live Cloud Photo Upload */}
-              <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200 flex items-center gap-3">
-                <div className="w-14 h-14 rounded-lg bg-white border border-neutral-200 p-1 shrink-0">
-                  <ProductImage
-                    imageUrl={pImageUrl}
-                    artworkKey={pArtworkKey}
-                    alt="Preview"
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-                <div className="flex-1 space-y-2">
-                  <input
-                    type="url"
-                    value={pImageUrl}
-                    onChange={(e) => setPImageUrl(e.target.value)}
-                    placeholder="Product Photo URL (or click Upload Photo below)"
-                    className="w-full h-8 px-2.5 rounded-lg bg-white border border-neutral-200 text-[11px]"
-                  />
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <label
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white border border-neutral-300 text-[11px] font-semibold text-neutral-700 cursor-pointer ${
-                        isUploadingPhoto ? 'opacity-60 pointer-events-none' : ''
-                      }`}
-                    >
-                      <ImagePlus className="w-3.5 h-3.5 text-[#E85D1A]" />
-                      <span>
-                        {isUploadingPhoto ? 'Uploading Photo...' : 'Upload Photo'}
-                      </span>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        disabled={isUploadingPhoto}
-                        onChange={handleProductPhotoUpload}
-                        className="hidden"
-                      />
-                    </label>
-                    <select
-                      value={pArtworkKey}
-                      onChange={(e) =>
-                        setPArtworkKey(e.target.value as ArtworkKey)
-                      }
-                      className="h-7 px-2 rounded-lg bg-white border border-neutral-300 text-[11px]"
-                    >
-                      {ARTWORK_OPTIONS.map((a) => (
-                        <option key={a.key} value={a.key}>
-                          Fallback Icon: {a.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+              {/* Multiple Product Photos (Up to 6 Images) */}
+              <div className="space-y-2.5">
+                <MultiImageUploader
+                  images={pImages}
+                  onChange={setPImages}
+                  maxImages={6}
+                  variant="light"
+                  onNotify={onShowToast}
+                />
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-semibold text-neutral-600">
+                    Fallback Icon (when no photo):
+                  </span>
+                  <select
+                    value={pArtworkKey}
+                    onChange={(e) =>
+                      setPArtworkKey(e.target.value as ArtworkKey)
+                    }
+                    className="h-8 px-2.5 rounded-lg bg-white border border-neutral-300 text-[11px]"
+                  >
+                    {ARTWORK_OPTIONS.map((a) => (
+                      <option key={a.key} value={a.key}>
+                        {a.label}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
@@ -1912,7 +2046,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 </button>
                 <button
                   type="submit"
-                  disabled={isSavingProduct || isUploadingPhoto}
+                  disabled={isSavingProduct}
                   className="h-10 px-5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-60 text-white text-xs font-bold"
                 >
                   {isSavingProduct
@@ -1984,6 +2118,131 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
           settings={settings}
           onClose={() => setLabelTarget(null)}
         />
+      )}
+
+      {/* ==================== VENDOR RTO STATUS & REASON MODAL ==================== */}
+      {rtoTarget && onUpdateSubOrderStatus && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-orange-200 rounded-2xl overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 border-b border-neutral-100 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                  <RotateCcw className="w-4 h-4 text-orange-600" />
+                  <span>Update RTO Status · {rtoTarget.subOrderId}</span>
+                </h3>
+                <p className="text-[11px] text-neutral-500 mt-0.5">
+                  RTO orders are automatically excluded from commission &amp;
+                  payout totals.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRtoTarget(null)}
+                className="w-8 h-8 rounded-lg bg-neutral-100 text-neutral-500 hover:text-neutral-900 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const finalReason =
+                  rtoReasonPreset === 'Other'
+                    ? rtoCustomReason.trim() || 'Other'
+                    : rtoCustomReason.trim()
+                    ? `${rtoReasonPreset} — ${rtoCustomReason.trim()}`
+                    : rtoReasonPreset;
+                try {
+                  await onUpdateSubOrderStatus(
+                    rtoTarget.masterOrderId,
+                    rtoTarget.subOrderId,
+                    rtoTarget.nextStatus,
+                    finalReason
+                  );
+                  onShowToast(
+                    `Sub-Order ${rtoTarget.subOrderId} marked ${rtoTarget.nextStatus}`,
+                    'success'
+                  );
+                  setRtoTarget(null);
+                  setRtoCustomReason('');
+                } catch {
+                  onShowToast('Could not update RTO status.', 'error');
+                }
+              }}
+              className="p-5 space-y-3.5"
+            >
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  RTO Status
+                </label>
+                <select
+                  value={rtoTarget.nextStatus}
+                  onChange={(e) =>
+                    setRtoTarget((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            nextStatus: e.target.value as SubOrderStatus,
+                          }
+                        : null
+                    )
+                  }
+                  className="w-full h-10 px-3 rounded-xl border border-neutral-300 text-xs font-bold text-slate-900"
+                >
+                  <option value="RTO Initiated">RTO Initiated</option>
+                  <option value="RTO Received">RTO Received</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  RTO Reason
+                </label>
+                <select
+                  value={rtoReasonPreset}
+                  onChange={(e) => setRtoReasonPreset(e.target.value)}
+                  className="w-full h-10 px-3 rounded-xl border border-neutral-300 text-xs text-slate-900"
+                >
+                  {RTO_REASON_PRESETS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                  Additional Note (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={rtoCustomReason}
+                  onChange={(e) => setRtoCustomReason(e.target.value)}
+                  placeholder="Optional courier note..."
+                  className="w-full h-10 px-3 rounded-xl border border-neutral-300 text-xs text-slate-900"
+                />
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRtoTarget(null)}
+                  className="h-9 px-4 rounded-xl border border-neutral-200 text-xs font-semibold text-neutral-600"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="h-9 px-4 rounded-xl bg-orange-600 hover:bg-orange-700 text-xs font-extrabold text-white"
+                >
+                  Confirm {rtoTarget.nextStatus}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
       )}
     </div>
   );
