@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BadgeIndianRupee,
   Building2,
@@ -77,6 +77,21 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
     }
   );
   const [savingRates, setSavingRates] = useState(false);
+
+  useEffect(() => {
+    setGlobalRateInput(String(settings.defaultCommissionPercent ?? 10));
+    const nextCatRates: Record<string, string> = {};
+    const existing = settings.categoryCommissions || {};
+    categories.forEach((c) => {
+      nextCatRates[c.id] =
+        typeof existing[c.id] === 'number' ? String(existing[c.id]) : '';
+    });
+    setCatRatesInput(nextCatRates);
+  }, [
+    settings.defaultCommissionPercent,
+    settings.categoryCommissions,
+    categories,
+  ]);
 
   // Order-wise Breakdown Filters
   const [vendorFilter, setVendorFilter] = useState('all');

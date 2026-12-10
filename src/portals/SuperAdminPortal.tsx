@@ -94,6 +94,7 @@ import {
   getSubOrderVendorBaseTotal,
   isOrderItemAvailable,
   isRtoStatus,
+  isZeroCommissionStatus,
   resolveEffectiveCommissionRate,
   RTO_REASON_PRESETS,
 } from '../services/commissionService';
@@ -103,6 +104,7 @@ import {
   getPlatformAddress,
   getPlatformEmail,
   getPlatformSupportPhone,
+  normalizeDispatchMode,
   resolveVendorDispatchMode,
 } from '../services/dispatchPrivacyService';
 import {
@@ -521,7 +523,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   );
   const [sLocation, setSLocation] = useState(getPlatformAddress(settings));
   const [sDefaultDispatchMode, setSDefaultDispatchMode] =
-    useState<VendorDispatchMode>(settings.defaultDispatchMode || 'hub_pickup');
+    useState<VendorDispatchMode>(
+      normalizeDispatchMode(settings.defaultDispatchMode) || 'courier_label'
+    );
 
   // Dynamic Courier Partners Manager state
   const [cpEditId, setCpEditId] = useState<string | undefined>(undefined);
@@ -551,7 +555,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setSSupportPhone(getPlatformSupportPhone(settings));
     setSPlatformEmail(getPlatformEmail(settings));
     setSLocation(getPlatformAddress(settings));
-    setSDefaultDispatchMode(settings.defaultDispatchMode || 'hub_pickup');
+    setSDefaultDispatchMode(
+      normalizeDispatchMode(settings.defaultDispatchMode) || 'courier_label'
+    );
     setSPrimaryColor(settings.themeSettings?.primaryColor || '#F97316');
     setSSecondaryColor(settings.themeSettings?.secondaryColor || '#1E293B');
     setSAccentColor(settings.themeSettings?.accentColor || '#EA580C');
@@ -819,20 +825,31 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       { sales: number; commission: number; subOrdersCount: number }
     >();
     orders.forEach((o) => {
-      if (o.orderStatus === 'Cancelled') return;
+      if (isZeroCommissionStatus(o.orderStatus)) return;
       (o.subOrders || []).forEach((sub) => {
+        if (isZeroCommissionStatus(sub.status)) return;
         const vObj = vendors.find(
-          (x) => x.id === sub.vendorId || x.vendorId === sub.vendorId
+          (x) =>
+            x.id === sub.vendorId ||
+            x.vendorId === sub.vendorId ||
+            (sub.vendorCode &&
+              x.vendorCode?.toUpperCase() === sub.vendorCode.toUpperCase())
         );
-        const commPct = vObj ? vObj.commissionPercent : 10;
-        const prev = map.get(sub.vendorId) || {
+        const key = vObj ? vObj.id : sub.vendorId;
+        const commPct =
+          sub.commissionRate ?? (vObj ? vObj.commissionPercent : 10);
+        const baseTotal = getSubOrderVendorBaseTotal(sub);
+        const prev = map.get(key) || {
           sales: 0,
           commission: 0,
           subOrdersCount: 0,
         };
-        const commAmt = Math.round((sub.subtotal * commPct) / 100);
-        map.set(sub.vendorId, {
-          sales: prev.sales + sub.subtotal,
+        const commAmt =
+          typeof sub.adminCommissionAmount === 'number'
+            ? sub.adminCommissionAmount
+            : Math.round((baseTotal * commPct) / 100);
+        map.set(key, {
+          sales: prev.sales + baseTotal,
           commission: prev.commission + commAmt,
           subOrdersCount: prev.subOrdersCount + 1,
         });
@@ -1020,7 +1037,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         ? String(vendor.customCommissionPercent)
         : ''
     );
-    setVDispatchMode(vendor.dispatchMode || '');
+    setVDispatchMode(normalizeDispatchMode(vendor.dispatchMode) || '');
     setVendorModalOpen(true);
   };
 
@@ -4193,11 +4210,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     ))}
                   </select>
                   <p className="text-[11px] text-neutral-400 mt-1.5 leading-relaxed">
-                    {DISPATCH_MODE_META[sDefaultDispatchMode].description}
+                    {(
+                      DISPATCH_MODE_META[sDefaultDispatchMode] ||
+                      DISPATCH_MODE_META.courier_label
+                    ).description}
                   </p>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   {DISPATCH_MODE_LIST.map((m) => {
                     const selected = sDefaultDispatchMode === m.value;
                     return (
@@ -5007,20 +5027,20 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     <option value="">
                       Use Global Default (
                       {
-                        DISPATCH_MODE_META[
-                          settings.defaultDispatchMode || 'hub_pickup'
-                        ].shortLabel
+                        (
+                          DISPATCH_MODE_META[
+                            normalizeDispatchMode(settings.defaultDispatchMode) ||
+                              'courier_label'
+                          ] || DISPATCH_MODE_META.courier_label
+                        ).shortLabel
                       }
                       )
                     </option>
-                    <option value="hub_pickup">
-                      Mode 1: Hub Pickup (Full Privacy)
-                    </option>
                     <option value="courier_label">
-                      Mode 2: Courier Label Mode
+                      Courier Label Mode
                     </option>
                     <option value="self_transport">
-                      Mode 3: Self-Transport (Hide Phone Only)
+                      Self-Transport (Hide Phone Only)
                     </option>
                   </select>
                 </div>

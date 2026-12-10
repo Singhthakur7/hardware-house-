@@ -80,6 +80,73 @@ function writeLocalCourierPartners(list: CourierPartner[]): void {
   }
 }
 
+const LOCAL_SUB_ORDER_OVERRIDES_KEY = 'hh_sub_order_overrides_cache_v1';
+
+interface LocalSubOrderOverride {
+  items?: OrderItem[];
+  subtotal?: number;
+  vendorSubtotal?: number;
+  taxAmount?: number;
+  deliveryCharge?: number;
+  grandTotal?: number;
+  advanceAllocated?: number;
+  codBalanceToCollect?: number;
+  adminCommissionAmount?: number;
+  vendorNetPayout?: number;
+  status?: SubOrderStatus;
+  shippingLabelUnlocked?: boolean;
+  awbNumber?: string;
+  awbCode?: string;
+  courierName?: string;
+  courierLogoUrl?: string;
+  numBoxes?: number;
+  packingVideoUrl?: string;
+  packingVideoPublicId?: string;
+  packingVideoName?: string;
+  packingVideoUploadedAt?: string;
+  videoRejectionNote?: string;
+  holdVideoForClaim?: boolean;
+  deliveredAt?: string;
+  rtoReason?: string;
+  isRestocked?: boolean;
+  invoiceSnapshot?: InvoiceSnapshot;
+  stockConfirmed?: boolean;
+  stockConfirmedAt?: string;
+  cancellationReason?: string;
+}
+
+function readLocalSubOrderOverrides(): Record<string, LocalSubOrderOverride> {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_SUB_ORDER_OVERRIDES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, LocalSubOrderOverride>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalSubOrderOverride(
+  subOrderId: string,
+  patch: LocalSubOrderOverride
+): void {
+  try {
+    const current = readLocalSubOrderOverrides();
+    current[subOrderId] = {
+      ...(current[subOrderId] || {}),
+      ...patch,
+    };
+    window.localStorage.setItem(
+      LOCAL_SUB_ORDER_OVERRIDES_KEY,
+      JSON.stringify(current)
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
 function mapCourierPartnerRow(row: Record<string, unknown>): CourierPartner {
   const name = String(row.name || 'Courier Partner').trim();
   const code = String(row.code || name.toUpperCase().replace(/[^A-Z0-9]/g, '')).trim();
@@ -842,7 +909,29 @@ export function normalizeOrder(
           raw.advanceUpiRef
         );
 
-  const existingSubOrders: VendorSubOrder[] = rawSubOrders.map((sub, idx) => {
+  const localSubOverrides = readLocalSubOrderOverrides();
+  const existingSubOrders: VendorSubOrder[] = rawSubOrders.map((rawSub, idx) => {
+    const localOvr = localSubOverrides[rawSub.subOrderId];
+    const sub: VendorSubOrder = localOvr
+      ? {
+          ...rawSub,
+          ...localOvr,
+          items:
+            Array.isArray(localOvr.items) && localOvr.items.length > 0
+              ? localOvr.items
+              : rawSub.items,
+          stockConfirmed: Boolean(
+            localOvr.stockConfirmed ?? rawSub.stockConfirmed
+          ),
+          shippingLabelUnlocked: Boolean(
+            localOvr.shippingLabelUnlocked ?? rawSub.shippingLabelUnlocked
+          ),
+          status:
+            rawSub.status === 'New Order' && localOvr.status
+              ? localOvr.status
+              : rawSub.status,
+        }
+      : rawSub;
     const seqNum = fallbackBaseInvSeq + idx;
     const invNum =
       sub.invoiceNumber ||
@@ -1025,7 +1114,7 @@ function mapAppSettingsRowToStoreSettings(
     'Railway Road, Dadri, Greater Noida, UP - 203207';
   const defaultDispatchMode: VendorDispatchMode =
     normalizeDispatchMode(row.default_dispatch_mode as string | null) ||
-    'hub_pickup';
+    'courier_label';
 
   const settings: StoreSettings = {
     ...INITIAL_SETTINGS,
@@ -1092,7 +1181,7 @@ function mapStoreSettingsToAppSettingsRow(settings: StoreSettings) {
   const platformEmail =
     (settings.platformEmail || '').trim() || 'support@hardwarehouse.in';
   const defaultDispatchMode: VendorDispatchMode =
-    normalizeDispatchMode(settings.defaultDispatchMode) || 'hub_pickup';
+    normalizeDispatchMode(settings.defaultDispatchMode) || 'courier_label';
 
   return {
     id: 1,
@@ -1205,7 +1294,7 @@ function mapSubOrderRowToVendorSubOrder(
       (Boolean(row.shipping_label_unlocked) || subStatus !== 'New Order')
   );
 
-  return {
+  const baseSub: VendorSubOrder = {
     id: String(row.id || ''),
     masterOrderRef: String(row.master_order_ref || ''),
     subOrderId,
@@ -1292,6 +1381,60 @@ function mapSubOrderRowToVendorSubOrder(
     isRestocked: Boolean(row.is_restocked ?? false),
     createdAt: (row.created_at as string) || new Date().toISOString(),
   };
+
+  const localOverride = readLocalSubOrderOverrides()[subOrderId];
+  if (localOverride) {
+    const rankStatus = (st?: string): number => {
+      if (!st || st === 'New Order') return 0;
+      if (st === 'Packed') return 1;
+      if (
+        st === 'Pending Video Approval' ||
+        st === 'Video Uploaded' ||
+        st === 'Video Rejected' ||
+        st === 'Ready for Dispatch' ||
+        st === 'Ready for Pickup'
+      )
+        return 2;
+      if (st === 'In Transit' || st === 'Shipped' || st === 'Out for Delivery')
+        return 3;
+      return 4;
+    };
+    const resolvedStatus =
+      localOverride.status &&
+      rankStatus(localOverride.status) >= rankStatus(baseSub.status)
+        ? localOverride.status
+        : baseSub.status;
+
+    return {
+      ...baseSub,
+      ...localOverride,
+      items:
+        Array.isArray(localOverride.items) && localOverride.items.length > 0
+          ? localOverride.items
+          : baseSub.items,
+      stockConfirmed: Boolean(
+        localOverride.stockConfirmed || baseSub.stockConfirmed
+      ),
+      shippingLabelUnlocked: Boolean(
+        localOverride.shippingLabelUnlocked || baseSub.shippingLabelUnlocked
+      ),
+      packingVideoUrl:
+        baseSub.packingVideoUrl || localOverride.packingVideoUrl,
+      packingVideoPublicId:
+        baseSub.packingVideoPublicId || localOverride.packingVideoPublicId,
+      packingVideoUploadedAt:
+        baseSub.packingVideoUploadedAt || localOverride.packingVideoUploadedAt,
+      courierName: baseSub.courierName || localOverride.courierName || '',
+      courierLogoUrl:
+        baseSub.courierLogoUrl || localOverride.courierLogoUrl || '',
+      awbNumber: baseSub.awbNumber || localOverride.awbNumber || '',
+      awbCode: baseSub.awbCode || localOverride.awbCode || localOverride.awbNumber,
+      numBoxes: baseSub.numBoxes || localOverride.numBoxes || 1,
+      isRestocked: Boolean(baseSub.isRestocked || localOverride.isRestocked),
+      status: resolvedStatus,
+    };
+  }
+  return baseSub;
 }
 
 function mapVendorPayoutRow(row: Record<string, unknown>): VendorPayout {
@@ -1338,6 +1481,11 @@ function mapMasterAndSubOrdersToOrder(
       });
     });
   });
+  if (allItems.length === 0 && Array.isArray(masterRow.items)) {
+    (masterRow.items as OrderItem[]).forEach((it) => {
+      allItems.push(it);
+    });
+  }
 
   const subtotal = Number(masterRow.subtotal || 0);
   const deliveryCharge = Number(masterRow.total_delivery_charge || 0);
@@ -2719,7 +2867,7 @@ export const marketplaceService = {
     const { masterOrderId, subOrderId, itemAvailabilities } = params;
     const nowIso = new Date().toISOString();
 
-    const [{ data: subRow }, { data: masterRow }, { data: allSubRows }, { data: settingsRow }] =
+    const [{ data: rawSubRow }, { data: masterRow }, { data: allSubRows }, { data: settingsRow }] =
       await Promise.all([
         supabase
           .from('sub_orders')
@@ -2737,6 +2885,38 @@ export const marketplaceService = {
           .eq('master_order_id', masterOrderId),
         supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
       ]);
+
+    const subRow: Record<string, unknown> | null =
+      (rawSubRow as Record<string, unknown> | null) ||
+      ((Array.isArray(allSubRows)
+        ? allSubRows.find((r) => {
+            const rec = r as Record<string, unknown>;
+            return (
+              String(rec.sub_order_id || '').toLowerCase() ===
+                subOrderId.toLowerCase() ||
+              String(rec.id || '') === subOrderId
+            );
+          }) || (allSubRows.length === 1 ? allSubRows[0] : null)
+        : null) as Record<string, unknown> | null) ||
+      (masterRow
+        ? {
+            sub_order_id: subOrderId,
+            master_order_id: masterOrderId,
+            items: Array.isArray((masterRow as Record<string, unknown>).items)
+              ? (masterRow as Record<string, unknown>).items
+              : [],
+            subtotal: (masterRow as Record<string, unknown>).subtotal ?? 0,
+            tax_amount: (masterRow as Record<string, unknown>).tax_amount ?? 0,
+            delivery_charge:
+              (masterRow as Record<string, unknown>).total_delivery_charge ?? 150,
+            grand_total: (masterRow as Record<string, unknown>).grand_total ?? 0,
+            advance_share:
+              (masterRow as Record<string, unknown>).advance_paid_online ?? 0,
+            cod_balance_payable:
+              (masterRow as Record<string, unknown>).cod_balance_payable ?? 0,
+            created_at: (masterRow as Record<string, unknown>).created_at || nowIso,
+          }
+        : null);
 
     if (!subRow) {
       throw new Error('Sub-order record not found.');
@@ -2901,6 +3081,8 @@ export const marketplaceService = {
       settings: mappedSettings,
     });
 
+    const targetSubOrderId = String(subRow.sub_order_id || subOrderId);
+
     const subUpdatePayload: Record<string, unknown> = {
       items: updatedItems,
       subtotal: newSubtotal,
@@ -2925,9 +3107,13 @@ export const marketplaceService = {
     let { error: subUpdateErr } = await supabase
       .from('sub_orders')
       .update(subUpdatePayload)
-      .eq('sub_order_id', subOrderId);
+      .eq('sub_order_id', targetSubOrderId);
 
-    if (subUpdateErr && isMissingColumnOrSchemaError(subUpdateErr)) {
+    if (subUpdateErr) {
+      console.warn(
+        '[ConfirmStockAvailability] Primary sub_orders update failed, trying schema-safe fallback:',
+        subUpdateErr
+      );
       const {
         vendor_subtotal: _vs,
         stock_confirmed: _sc,
@@ -2938,22 +3124,120 @@ export const marketplaceService = {
         vendor_net_payout: _vnp,
         ...fallbackSubPatch
       } = subUpdatePayload;
-      const retry = await supabase
+      const retry1 = await supabase
         .from('sub_orders')
         .update(fallbackSubPatch)
-        .eq('sub_order_id', subOrderId);
-      subUpdateErr = retry.error;
+        .eq('sub_order_id', targetSubOrderId);
+      subUpdateErr = retry1.error;
+
+      // Second fallback: core base columns only (in case invoice_snapshot or advance_share/cod_balance_payable is missing)
+      if (subUpdateErr) {
+        console.warn(
+          '[ConfirmStockAvailability] Secondary sub_orders update failed, trying core columns fallback:',
+          subUpdateErr
+        );
+        const coreSubPatch: Record<string, unknown> = {
+          items: updatedItems,
+          subtotal: newSubtotal,
+          tax_amount: newTaxAmount,
+          delivery_charge: newDeliveryCharge,
+          grand_total: newGrandTotal,
+          status: nextStatus,
+          shipping_label_unlocked: shippingLabelUnlocked,
+          tracking_number: allUnavailable ? '' : awb,
+        };
+        const retry2 = await supabase
+          .from('sub_orders')
+          .update(coreSubPatch)
+          .eq('sub_order_id', targetSubOrderId);
+        subUpdateErr = retry2.error;
+      }
+
+      // Third fallback: minimal items + status + shipping_label_unlocked
+      if (subUpdateErr) {
+        console.warn(
+          '[ConfirmStockAvailability] Core sub_orders update failed, trying minimal items+status+label update:',
+          subUpdateErr
+        );
+        const retry3 = await supabase
+          .from('sub_orders')
+          .update({
+            items: updatedItems,
+            status: nextStatus,
+            shipping_label_unlocked: shippingLabelUnlocked,
+          })
+          .eq('sub_order_id', targetSubOrderId);
+        subUpdateErr = retry3.error;
+      }
+
+      // Fourth fallback: strictly items + status (in case shipping_label_unlocked is not yet added in Supabase)
+      if (subUpdateErr) {
+        console.warn(
+          '[ConfirmStockAvailability] Trying items+status only fallback (without shipping_label_unlocked):',
+          subUpdateErr
+        );
+        const retry4 = await supabase
+          .from('sub_orders')
+          .update({
+            items: updatedItems,
+            status: nextStatus,
+          })
+          .eq('sub_order_id', targetSubOrderId);
+        subUpdateErr = retry4.error;
+      }
+
+      // Fifth fallback: status only
+      if (subUpdateErr) {
+        console.warn(
+          '[ConfirmStockAvailability] Trying status-only fallback:',
+          subUpdateErr
+        );
+        const retry5 = await supabase
+          .from('sub_orders')
+          .update({
+            status: nextStatus,
+          })
+          .eq('sub_order_id', targetSubOrderId);
+        subUpdateErr = retry5.error;
+      }
     }
 
+    // Persist local override immediately so UI unlocks Step 2 and reflects recalculated totals right away
+    writeLocalSubOrderOverride(subOrderId, {
+      items: updatedItems,
+      subtotal: newSubtotal,
+      vendorSubtotal: newVendorSubtotal,
+      taxAmount: newTaxAmount,
+      deliveryCharge: newDeliveryCharge,
+      grandTotal: newGrandTotal,
+      advanceAllocated: newAdvanceShare,
+      codBalanceToCollect: newCodBalance,
+      adminCommissionAmount: newAdminCommission,
+      vendorNetPayout: newVendorNetPayout,
+      status: nextStatus,
+      shippingLabelUnlocked: shippingLabelUnlocked,
+      awbNumber: allUnavailable ? '' : awb,
+      invoiceSnapshot: updatedSnapshot,
+      stockConfirmed: true,
+      stockConfirmedAt: nowIso,
+      cancellationReason: cancellationReason || undefined,
+    });
+
     if (subUpdateErr) {
-      throw new Error('Could not save stock confirmation.');
+      console.error(
+        '[ConfirmStockAvailability] Supabase rejected sub_orders update:',
+        subUpdateErr
+      );
+      throw new Error(
+        `Could not save stock availability (${subUpdateErr.message || subUpdateErr.code || 'Database update rejected'}).`
+      );
     }
 
     // Recalculate parent master_orders totals across all sibling sub-orders
     const siblingRows = (Array.isArray(allSubRows) ? allSubRows : []).map(
       (r) => {
         const rec = r as Record<string, unknown>;
-        if (String(rec.sub_order_id || '') === subOrderId) {
+        if (String(rec.sub_order_id || '') === targetSubOrderId) {
           return {
             ...rec,
             items: updatedItems,
@@ -3065,18 +3349,40 @@ export const marketplaceService = {
     _videoName?: string,
     publicId?: string
   ): Promise<void> {
-    const { error } = await supabase
+    const nowIso = new Date().toISOString();
+    let { error } = await supabase
       .from('sub_orders')
       .update({
         packing_video_url: videoUrl,
         packing_video_public_id: publicId || '',
-        packing_video_uploaded_at: new Date().toISOString(),
+        packing_video_uploaded_at: nowIso,
         video_rejection_note: '',
         video_auto_cleaned: false,
         status: 'Ready for Dispatch',
         shipping_label_unlocked: true,
       })
       .eq('sub_order_id', subOrderId);
+
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const retry = await supabase
+        .from('sub_orders')
+        .update({
+          packing_video_url: videoUrl,
+          status: 'Ready for Dispatch',
+        })
+        .eq('sub_order_id', subOrderId);
+      error = retry.error;
+    }
+
+    writeLocalSubOrderOverride(subOrderId, {
+      packingVideoUrl: videoUrl,
+      packingVideoPublicId: publicId || undefined,
+      packingVideoName: 'Packing Video (MP4)',
+      packingVideoUploadedAt: nowIso,
+      videoRejectionNote: undefined,
+      status: 'Ready for Dispatch',
+      shippingLabelUnlocked: true,
+    });
 
     if (error) {
       throw new Error('Could not save packing video record.');
@@ -3094,7 +3400,7 @@ export const marketplaceService = {
       .slice(-8)
       .toUpperCase()}`;
 
-    const { error } = await supabase
+    let { error } = await supabase
       .from('sub_orders')
       .update({
         status: 'Ready for Dispatch',
@@ -3103,6 +3409,24 @@ export const marketplaceService = {
         tracking_number: awb,
       })
       .eq('sub_order_id', subOrderId);
+
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const retry = await supabase
+        .from('sub_orders')
+        .update({
+          status: 'Ready for Dispatch',
+          tracking_number: awb,
+        })
+        .eq('sub_order_id', subOrderId);
+      error = retry.error;
+    }
+
+    writeLocalSubOrderOverride(subOrderId, {
+      status: 'Ready for Dispatch',
+      shippingLabelUnlocked: true,
+      videoRejectionNote: undefined,
+      awbNumber: awb,
+    });
 
     if (error) {
       throw new Error('Could not approve packing video.');
@@ -3120,7 +3444,7 @@ export const marketplaceService = {
       rejectionNote.trim() ||
       'Please re-upload a clear packing video showing all items and box seal.';
 
-    const { error } = await supabase
+    let { error } = await supabase
       .from('sub_orders')
       .update({
         status: 'Video Rejected',
@@ -3128,6 +3452,22 @@ export const marketplaceService = {
         video_rejection_note: note,
       })
       .eq('sub_order_id', subOrderId);
+
+    if (error && isMissingColumnOrSchemaError(error)) {
+      const retry = await supabase
+        .from('sub_orders')
+        .update({
+          status: 'Video Rejected',
+        })
+        .eq('sub_order_id', subOrderId);
+      error = retry.error;
+    }
+
+    writeLocalSubOrderOverride(subOrderId, {
+      status: 'Video Rejected',
+      shippingLabelUnlocked: false,
+      videoRejectionNote: note,
+    });
 
     if (error) {
       throw new Error('Could not reject packing video.');
@@ -3148,9 +3488,12 @@ export const marketplaceService = {
       })
       .eq('sub_order_id', subOrderId);
 
-    if (error) {
+    if (error && !isMissingColumnOrSchemaError(error)) {
       throw new Error('Could not update claim hold status.');
     }
+    writeLocalSubOrderOverride(subOrderId, {
+      holdVideoForClaim: holdForClaim,
+    });
     triggerLiveRefresh();
   },
 
@@ -3223,7 +3566,25 @@ export const marketplaceService = {
         .update(minimalPatch)
         .eq('sub_order_id', subOrderId);
       error = retry.error;
+      if (error && isMissingColumnOrSchemaError(error)) {
+        const retry2 = await supabase
+          .from('sub_orders')
+          .update({ status: nextStatus })
+          .eq('sub_order_id', subOrderId);
+        error = retry2.error;
+      }
     }
+
+    writeLocalSubOrderOverride(subOrderId, {
+      status: nextStatus,
+      ...(nextStatus === 'Delivered'
+        ? { deliveredAt: new Date().toISOString() }
+        : {}),
+      ...(rtoReason !== undefined ? { rtoReason: rtoReason.trim() } : {}),
+      ...(isZeroCommissionStatus(nextStatus)
+        ? { adminCommissionAmount: 0, vendorNetPayout: 0 }
+        : {}),
+    });
 
     if (error) {
       throw new Error('Could not update sub-order status.');

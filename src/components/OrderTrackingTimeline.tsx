@@ -43,7 +43,7 @@ const TIMELINE_STEPS = [
   },
   {
     key: 'ready_pickup',
-    label: 'Ready for Pickup',
+    label: 'Ready for Dispatch',
     shortLabel: 'Ready',
     icon: ShieldCheck,
   },

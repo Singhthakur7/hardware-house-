@@ -19,6 +19,7 @@ import {
   getPlatformAddress,
   getPlatformBrandName,
   getPlatformSupportPhone,
+  normalizeDispatchMode,
 } from '../services/dispatchPrivacyService';
 import {
   generateAwbShippingLabelPDF,
@@ -46,8 +47,10 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
   if (!subOrder || !masterOrder) return null;
 
   const activeMode: VendorDispatchMode =
-    dispatchMode || settings.defaultDispatchMode || 'hub_pickup';
-  const modeMeta = DISPATCH_MODE_META[activeMode];
+    normalizeDispatchMode(dispatchMode) ||
+    normalizeDispatchMode(settings.defaultDispatchMode) ||
+    'courier_label';
+  const modeMeta = DISPATCH_MODE_META[activeMode] || DISPATCH_MODE_META.courier_label;
   const platformBrand = getPlatformBrandName(settings);
   const platformAddress = getPlatformAddress(settings);
   const platformSupportPhone = getPlatformSupportPhone(settings);
@@ -91,7 +94,7 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
   const codDue = Math.max(0, Number(subOrder.codBalanceToCollect ?? 0));
   const isPrepaid = codDue <= 0;
 
-  const isHubOnlyMode = !isSuperAdmin && activeMode === 'hub_pickup';
+  const isHubOnlyMode = false;
   const modalTitle = isHubOnlyMode
     ? modeMeta.slipTitle
     : 'AWB Shipping Label (Outer Box Label)';

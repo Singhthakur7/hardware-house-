@@ -8,7 +8,10 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import { Order, Product, Vendor } from '../types/store';
-import { isZeroCommissionStatus } from '../services/commissionService';
+import {
+  isOrderItemAvailable,
+  isZeroCommissionStatus,
+} from '../services/commissionService';
 import { formatRupees } from '../services/storeService';
 import { ProductImage } from './HardwareArtwork';
 
@@ -41,14 +44,14 @@ export const ProductAnalyticsTab: React.FC<ProductAnalyticsTabProps> = ({
         subOrders.forEach((sub) => {
           if (isZeroCommissionStatus(sub.status)) return;
           (sub.items || []).forEach((item) => {
-            if (!item.productId) return;
+            if (!item.productId || !isOrderItemAvailable(item)) return;
             const q = Math.max(1, Number(item.qty ?? item.quantity ?? 1));
             map.set(item.productId, (map.get(item.productId) || 0) + q);
           });
         });
       } else {
         (order.items || []).forEach((item) => {
-          if (!item.productId) return;
+          if (!item.productId || !isOrderItemAvailable(item)) return;
           const q = Math.max(1, Number(item.qty ?? item.quantity ?? 1));
           map.set(item.productId, (map.get(item.productId) || 0) + q);
         });

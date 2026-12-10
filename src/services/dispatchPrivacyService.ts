@@ -12,19 +12,20 @@ export interface DispatchModeMeta {
 
 export const DISPATCH_MODE_META: Record<VendorDispatchMode, DispatchModeMeta> = {
   hub_pickup: {
-    value: 'hub_pickup',
-    shortLabel: 'Mode 1: Hub Pickup',
-    fullLabel: 'Mode 1: Admin / Hub Pickup (Strict Privacy)',
+    // Backward-compatible legacy alias mapped to Courier Label Mode
+    value: 'courier_label',
+    shortLabel: 'Courier Label',
+    fullLabel: 'Courier Partner / Shipping Label Mode',
     description:
-      'Hides all buyer info (name, phone, email, address). Vendor packs strictly for Hardware House Pickup Hub.',
-    slipTitle: 'Hub Packing Slip',
-    badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
-    lightBadgeClass: 'bg-violet-50 text-violet-800 border-violet-200',
+      'Hides buyer phone completely. Shows Buyer Name, City/State/Pincode, Courier/AWB & printable Shipping Label with masked phone.',
+    slipTitle: 'Shipping Label Slip',
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+    lightBadgeClass: 'bg-sky-50 text-sky-800 border-sky-200',
   },
   courier_label: {
     value: 'courier_label',
-    shortLabel: 'Mode 2: Courier Label',
-    fullLabel: 'Mode 2: Courier Partner / Shipping Label Mode',
+    shortLabel: 'Courier Label',
+    fullLabel: 'Courier Partner / Shipping Label Mode',
     description:
       'Hides buyer phone completely. Shows Buyer Name, City/State/Pincode, Courier/AWB & printable Shipping Label with masked phone.',
     slipTitle: 'Shipping Label Slip',
@@ -33,8 +34,8 @@ export const DISPATCH_MODE_META: Record<VendorDispatchMode, DispatchModeMeta> = 
   },
   self_transport: {
     value: 'self_transport',
-    shortLabel: 'Mode 3: Self-Transport',
-    fullLabel: 'Mode 3: Vendor Self-Transport (Masked Phone Only)',
+    shortLabel: 'Self-Transport',
+    fullLabel: 'Vendor Self-Transport (Masked Phone Only)',
     description:
       'Shows Buyer Name & Full Delivery Address for transport/bilty booking. Replaces buyer phone with Platform Support Phone everywhere.',
     slipTitle: 'Transport Dispatch Slip',
@@ -44,7 +45,6 @@ export const DISPATCH_MODE_META: Record<VendorDispatchMode, DispatchModeMeta> = 
 };
 
 export const DISPATCH_MODE_LIST: DispatchModeMeta[] = [
-  DISPATCH_MODE_META.hub_pickup,
   DISPATCH_MODE_META.courier_label,
   DISPATCH_MODE_META.self_transport,
 ];
@@ -54,19 +54,24 @@ export function normalizeDispatchMode(
 ): VendorDispatchMode | null {
   if (!raw) return null;
   const cleaned = String(raw).trim().toLowerCase();
+  if (cleaned === 'self_transport' || cleaned === 'transport') {
+    return 'self_transport';
+  }
   if (
-    cleaned === 'hub_pickup' ||
     cleaned === 'courier_label' ||
-    cleaned === 'self_transport'
+    cleaned === 'courier' ||
+    cleaned === 'hub_pickup' ||
+    cleaned === 'hub'
   ) {
-    return cleaned;
+    // Graceful backward compatibility: legacy 'hub' / 'hub_pickup' resolves safely to 'courier_label'
+    return 'courier_label';
   }
   return null;
 }
 
 /**
  * Resolves the effective dispatch & privacy mode for a vendor:
- * vendor.dispatchMode (if explicitly set) -> settings.defaultDispatchMode -> 'hub_pickup'
+ * vendor.dispatchMode (if explicitly set) -> settings.defaultDispatchMode -> 'courier_label'
  */
 export function resolveVendorDispatchMode(
   vendor?: Partial<Vendor> | null,
@@ -75,7 +80,7 @@ export function resolveVendorDispatchMode(
   const vendorSpecific = normalizeDispatchMode(vendor?.dispatchMode);
   if (vendorSpecific) return vendorSpecific;
   const globalDefault = normalizeDispatchMode(settings?.defaultDispatchMode);
-  return globalDefault || 'hub_pickup';
+  return globalDefault || 'courier_label';
 }
 
 export function getPlatformSupportPhone(

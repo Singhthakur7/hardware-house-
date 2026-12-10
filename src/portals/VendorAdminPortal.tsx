@@ -330,7 +330,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     if (!loggedInVendorId) return;
     if (vendors.length === 0) return;
     const found = vendors.find(
-      (v) => v.vendorId === loggedInVendorId || v.id === loggedInVendorId
+      (v) =>
+        v.vendorId === loggedInVendorId ||
+        v.id === loggedInVendorId ||
+        v.vendorCode?.toLowerCase() === loggedInVendorId.toLowerCase()
     );
     if (!found) {
       setLoggedInVendorId(null);
@@ -1684,7 +1687,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   <strong>2.</strong> Print Shipping Label, Pickup Challan &amp; Invoice ·{' '}
                   <strong>3.</strong> Upload packing video showing items &amp; pasted label (max{' '}
                   {MAX_PACKING_VIDEO_MB} MB) ·{' '}
-                  <strong>4.</strong> Mark Ready for Pickup / Dispatched.
+                  <strong>4.</strong> Mark Ready for Dispatch / Dispatched.
                 </p>
               </div>
             </div>
@@ -1927,11 +1930,13 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           'success'
                         );
                       }
-                    } catch {
-                      onShowToast(
-                        'Could not save stock availability. Please try again.',
-                        'error'
-                      );
+                    } catch (err) {
+                      console.error('[ConfirmStockAvailability] Failed to save:', err);
+                      const errMsg =
+                        err instanceof Error && err.message
+                          ? err.message
+                          : 'Could not save stock availability. Please try again.';
+                      onShowToast(errMsg, 'error');
                     } finally {
                       setConfirmingStockMap((prev) => ({
                         ...prev,
@@ -2005,12 +2010,6 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                             >
                               {activeDispatchMeta.shortLabel}
                             </span>
-                            {activeDispatchMode === 'hub_pickup' && (
-                              <span className="text-xs font-bold text-violet-900 bg-violet-50 border border-violet-200 px-2.5 py-0.5 rounded-lg">
-                                Dispatch To: Hardware House Pickup Hub · Support:{' '}
-                                {platformSupportPhone}
-                              </span>
-                            )}
                           </div>
 
                           {activeDispatchMode === 'courier_label' && (
@@ -2472,20 +2471,11 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   type="button"
                                   onClick={async () => {
                                     await persistBoxesIfChanged();
-                                    if (activeDispatchMode === 'hub_pickup') {
-                                      await generateVendorDispatchSlipPDF({
-                                        mode: activeDispatchMode,
-                                        subOrder: effectiveSubOrder,
-                                        masterOrder,
-                                        settings,
-                                      });
-                                    } else {
-                                      await generateAwbShippingLabelPDF({
-                                        subOrder: effectiveSubOrder,
-                                        masterOrder,
-                                        settings,
-                                      });
-                                    }
+                                    await generateAwbShippingLabelPDF({
+                                      subOrder: effectiveSubOrder,
+                                      masterOrder,
+                                      settings,
+                                    });
                                     onShowToast(
                                       `Downloaded AWB Shipping Label PDF (${subOrder.subOrderId})!`,
                                       'success'
@@ -2589,10 +2579,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   )
                                   .join('\n');
                                 const routingLine =
-                                  activeDispatchMode === 'hub_pickup'
-                                    ? `Dispatch To: Hardware House Pickup Hub | Support: ${platformSupportPhone}`
-                                    : activeDispatchMode === 'courier_label'
-                                    ? `Buyer: ${masterOrder.customerName} (${extractCityStatePincode(masterOrder.customerAddress, masterOrder.customerPincode)}) | Support: ${platformSupportPhone} | Courier: ${subOrder.courierName || subOrder.logisticsPartner || 'Assigned by Hub'} | AWB: ${subOrder.awbNumber || subOrder.awbCode || 'Pending'}`
+                                  activeDispatchMode === 'courier_label'
+                                    ? `Buyer: ${masterOrder.customerName} (${extractCityStatePincode(masterOrder.customerAddress, masterOrder.customerPincode)}) | Support: ${platformSupportPhone} | Courier: ${subOrder.courierName || subOrder.logisticsPartner || 'Assigned'} | AWB: ${subOrder.awbNumber || subOrder.awbCode || 'Pending'}`
                                     : `Deliver To: ${masterOrder.customerName}, ${masterOrder.customerAddress} | Buyer Contact (Via Platform): ${platformSupportPhone}`;
                                 const safeMsg = [
                                   `📦 *DISPATCH ORDER — ${subOrder.subOrderId}*`,
@@ -2748,7 +2736,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         )}
                       </div>
 
-                      {/* ==================== STEP 4: MARK READY FOR PICKUP / DISPATCHED (+ RTO & RESTOCK) ==================== */}
+                      {/* ==================== STEP 4: MARK READY FOR DISPATCH / DISPATCHED (+ RTO & RESTOCK) ==================== */}
                       {onUpdateSubOrderStatus && (
                         <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div className="flex items-center gap-2">
@@ -2766,7 +2754,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                             </span>
                             <div>
                               <h4 className="text-xs font-extrabold text-slate-900">
-                                Step 4: Mark Ready for Pickup / Dispatched
+                                Step 4: Mark Ready for Dispatch / Dispatched
                               </h4>
                               <p className="text-[11px] text-slate-500">
                                 {isSubCancelled
@@ -2790,7 +2778,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                       'Ready for Dispatch'
                                     );
                                     onShowToast(
-                                      `Sub-Order ${subOrder.subOrderId} marked Ready for Pickup!`,
+                                      `Sub-Order ${subOrder.subOrderId} marked Ready for Dispatch!`,
                                       'success'
                                     );
                                   }}
@@ -2801,7 +2789,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   }`}
                                 >
                                   <Package className="w-3.5 h-3.5" />
-                                  <span>Ready for Pickup</span>
+                                  <span>Ready for Dispatch</span>
                                 </button>
                                 <button
                                   type="button"

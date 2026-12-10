@@ -340,19 +340,36 @@ export function buildVendorLedger(
 } {
   const orderRows = buildOrderCommissionRows(orders, vendors, products, settings);
 
+  const resolveCanonicalVendorId = (
+    rawVendorId?: string,
+    rawVendorCode?: string
+  ): string => {
+    const cleanId = (rawVendorId || '').trim();
+    const cleanCode = (rawVendorCode || '').trim().toUpperCase();
+    const matched = vendors.find(
+      (v) =>
+        v.id === cleanId ||
+        v.vendorId === cleanId ||
+        (cleanCode && v.vendorCode?.toUpperCase() === cleanCode)
+    );
+    return matched ? matched.id : cleanId;
+  };
+
   const paidByVendor = new Map<string, number>();
   payouts.forEach((p) => {
+    const key = resolveCanonicalVendorId(p.vendorId, p.vendorCode);
     paidByVendor.set(
-      p.vendorId,
-      roundCurrency((paidByVendor.get(p.vendorId) || 0) + Number(p.amount || 0))
+      key,
+      roundCurrency((paidByVendor.get(key) || 0) + Number(p.amount || 0))
     );
   });
 
   const rowsByVendor = new Map<string, OrderCommissionRow[]>();
   orderRows.forEach((r) => {
-    const list = rowsByVendor.get(r.vendorId) || [];
+    const key = resolveCanonicalVendorId(r.vendorId, r.vendorCode);
+    const list = rowsByVendor.get(key) || [];
     list.push(r);
-    rowsByVendor.set(r.vendorId, list);
+    rowsByVendor.set(key, list);
   });
 
   const ledgerRows: VendorLedgerRow[] = vendors.map((vendor) => {
