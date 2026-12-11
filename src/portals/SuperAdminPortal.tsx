@@ -10,6 +10,8 @@ import {
   Boxes,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Copy,
   Download,
@@ -550,6 +552,85 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     } finally {
       setBannerActionId(null);
     }
+  };
+
+  // --- Horizontal Tab Bar Slider State & Handlers ---
+  const tabsScrollRef = useRef<HTMLDivElement | null>(null);
+  const tabButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [canScrollTabsLeft, setCanScrollTabsLeft] = useState(false);
+  const [canScrollTabsRight, setCanScrollTabsRight] = useState(false);
+
+  const updateTabsScrollState = useCallback(() => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    const maxScrollLeft = el.scrollWidth - el.clientWidth;
+    setCanScrollTabsLeft(el.scrollLeft > 4);
+    setCanScrollTabsRight(maxScrollLeft - el.scrollLeft > 4);
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthed) return;
+    const el = tabsScrollRef.current;
+    if (!el) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      updateTabsScrollState();
+    });
+
+    const handleWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+        updateTabsScrollState();
+      }
+    };
+
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    window.addEventListener('resize', updateTabsScrollState);
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      resizeObserver = new ResizeObserver(() => {
+        updateTabsScrollState();
+      });
+      resizeObserver.observe(el);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      el.removeEventListener('wheel', handleWheel);
+      window.removeEventListener('resize', updateTabsScrollState);
+      resizeObserver?.disconnect();
+    };
+  }, [
+    isAuthed,
+    settings.enablePackagingVideo,
+    pendingWalletRequestsCount,
+    orders.length,
+    vendors.length,
+    products.length,
+    updateTabsScrollState,
+  ]);
+
+  useEffect(() => {
+    if (!isAuthed) return;
+    const activeBtn = tabButtonRefs.current[activeTab];
+    if (activeBtn) {
+      activeBtn.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'center',
+        block: 'nearest',
+      });
+    }
+    const timer = window.setTimeout(updateTabsScrollState, 320);
+    return () => window.clearTimeout(timer);
+  }, [activeTab, isAuthed, updateTabsScrollState]);
+
+  const scrollTabsBy = (delta: number) => {
+    const el = tabsScrollRef.current;
+    if (!el) return;
+    el.scrollBy({ left: delta, behavior: 'smooth' });
   };
   const [pushPerm, setPushPerm] = useState<PushPermissionStatus>(() =>
     getPushPermissionStatus()
@@ -2102,126 +2183,169 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </div>
         </div>
 
-        {/* Navigation Tabs (Desktop >= 768px only; Mobile uses fixed Bottom Navigation Bar) */}
-        <div className="hidden md:flex max-w-7xl mx-auto px-4 items-center gap-1 overflow-x-auto no-scrollbar border-t border-neutral-800/80">
-          {(
-            [
-              {
-                id: 'dashboard' as SuperTab,
-                label: 'Overview & Lookup',
-                Icon: LayoutDashboard,
-              },
-              {
-                id: 'approvals' as SuperTab,
-                label: `Pending Approvals`,
-                badge: pendingApprovalProducts.length,
-                Icon: Clock,
-              },
-              ...(enablePackagingVideo
-                ? [
-                    {
-                      id: 'video-queue' as SuperTab,
-                      label: `Packing Video Queue`,
-                      badge: pendingVideoSubOrders.length,
-                      Icon: FileVideo,
-                    },
-                  ]
-                : []),
-              {
-                id: 'orders' as SuperTab,
-                label: `Orders (${orders.length})`,
-                Icon: ShoppingBag,
-              },
-              {
-                id: 'bills' as SuperTab,
-                label: 'Bills & Invoices',
-                Icon: FileText,
-              },
-              {
-                id: 'commissions' as SuperTab,
-                label: 'Payouts & Settlements',
-                Icon: BadgeIndianRupee,
-              },
-              {
-                id: 'wallet-requests' as SuperTab,
-                label: 'Wallet Requests',
-                badge: pendingWalletRequestsCount,
-                Icon: Wallet,
-              },
-              {
-                id: 'vendors' as SuperTab,
-                label: `Vendors (${vendors.length})`,
-                Icon: Users,
-              },
-              {
-                id: 'products' as SuperTab,
-                label: `Products (${products.length})`,
-                Icon: Package,
-              },
-              {
-                id: 'stock' as SuperTab,
-                label: 'Stock',
-                Icon: Boxes,
-              },
-              {
-                id: 'analytics' as SuperTab,
-                label: 'Analytics',
-                Icon: BarChart3,
-              },
-              {
-                id: 'banners' as SuperTab,
-                label: 'Banners',
-                Icon: ImageIcon,
-              },
-              {
-                id: 'notifications' as SuperTab,
-                label: 'Broadcast & Notifications',
-                Icon: Megaphone,
-              },
-              {
-                id: 'logistics' as SuperTab,
-                label: 'Logistics Setup',
-                Icon: Truck,
-              },
-              {
-                id: 'integrations' as SuperTab,
-                label: 'Integrations (Courier & Razorpay)',
-                Icon: Webhook,
-              },
-              {
-                id: 'settings' as SuperTab,
-                label: 'Settings & Theme',
-                Icon: Palette,
-              },
-            ] as Array<{
-              id: SuperTab;
-              label: string;
-              badge?: number;
-              Icon: React.ComponentType<{ className?: string }>;
-            }>
-          ).map(({ id, label, badge, Icon }) => {
-            const active = activeTab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setActiveTab(id)}
-                className={`px-3.5 py-3 text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border-b-2 transition ${
-                  active
-                    ? 'border-[#E85D1A] text-[#E85D1A]'
-                    : 'border-transparent text-neutral-400 hover:text-neutral-200'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                <span>{label}</span>
-                {typeof badge === 'number' && badge > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black leading-none">
-                    {badge}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+        {/* Navigation Tabs (Scrollable Horizontal Slider with Left/Right Arrows on Desktop & Mobile) */}
+        <div className="flex max-w-7xl w-full mx-auto px-2 sm:px-4 items-center gap-1.5 border-t border-neutral-800/80">
+          {(canScrollTabsLeft || canScrollTabsRight) && (
+            <button
+              type="button"
+              aria-label="Scroll tabs left"
+              title="Scroll tabs left"
+              disabled={!canScrollTabsLeft}
+              onClick={() => scrollTabsBy(-260)}
+              className={`w-7 h-7 rounded-lg border border-neutral-700 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 hover:text-white flex items-center justify-center shrink-0 transition cursor-pointer ${
+                canScrollTabsLeft
+                  ? 'opacity-100'
+                  : 'opacity-25 pointer-events-none'
+              }`}
+            >
+              <ChevronLeft className="w-4 h-4" />
+            </button>
+          )}
+
+          <div
+            ref={tabsScrollRef}
+            onScroll={updateTabsScrollState}
+            className="flex flex-1 min-w-0 flex-nowrap items-center gap-1 overflow-x-auto scroll-smooth no-scrollbar"
+          >
+            {(
+              [
+                {
+                  id: 'dashboard' as SuperTab,
+                  label: 'Overview & Lookup',
+                  Icon: LayoutDashboard,
+                },
+                {
+                  id: 'approvals' as SuperTab,
+                  label: `Pending Approvals`,
+                  badge: pendingApprovalProducts.length,
+                  Icon: Clock,
+                },
+                ...(enablePackagingVideo
+                  ? [
+                      {
+                        id: 'video-queue' as SuperTab,
+                        label: `Packing Video Queue`,
+                        badge: pendingVideoSubOrders.length,
+                        Icon: FileVideo,
+                      },
+                    ]
+                  : []),
+                {
+                  id: 'orders' as SuperTab,
+                  label: `Orders (${orders.length})`,
+                  Icon: ShoppingBag,
+                },
+                {
+                  id: 'bills' as SuperTab,
+                  label: 'Bills & Invoices',
+                  Icon: FileText,
+                },
+                {
+                  id: 'commissions' as SuperTab,
+                  label: 'Payouts & Settlements',
+                  Icon: BadgeIndianRupee,
+                },
+                {
+                  id: 'wallet-requests' as SuperTab,
+                  label: 'Wallet Requests',
+                  badge: pendingWalletRequestsCount,
+                  Icon: Wallet,
+                },
+                {
+                  id: 'vendors' as SuperTab,
+                  label: `Vendors (${vendors.length})`,
+                  Icon: Users,
+                },
+                {
+                  id: 'products' as SuperTab,
+                  label: `Products (${products.length})`,
+                  Icon: Package,
+                },
+                {
+                  id: 'stock' as SuperTab,
+                  label: 'Stock',
+                  Icon: Boxes,
+                },
+                {
+                  id: 'analytics' as SuperTab,
+                  label: 'Analytics',
+                  Icon: BarChart3,
+                },
+                {
+                  id: 'banners' as SuperTab,
+                  label: 'Banners',
+                  Icon: ImageIcon,
+                },
+                {
+                  id: 'notifications' as SuperTab,
+                  label: 'Broadcast & Notifications',
+                  Icon: Megaphone,
+                },
+                {
+                  id: 'logistics' as SuperTab,
+                  label: 'Logistics Setup',
+                  Icon: Truck,
+                },
+                {
+                  id: 'integrations' as SuperTab,
+                  label: 'Integrations (Courier & Razorpay)',
+                  Icon: Webhook,
+                },
+                {
+                  id: 'settings' as SuperTab,
+                  label: 'Settings & Theme',
+                  Icon: Palette,
+                },
+              ] as Array<{
+                id: SuperTab;
+                label: string;
+                badge?: number;
+                Icon: React.ComponentType<{ className?: string }>;
+              }>
+            ).map(({ id, label, badge, Icon }) => {
+              const active = activeTab === id;
+              return (
+                <button
+                  key={id}
+                  ref={(el) => {
+                    tabButtonRefs.current[id] = el;
+                  }}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  className={`px-3.5 py-3 text-xs font-bold flex items-center gap-2 whitespace-nowrap shrink-0 border-b-2 transition ${
+                    active
+                      ? 'border-[#E85D1A] text-[#E85D1A]'
+                      : 'border-transparent text-neutral-400 hover:text-neutral-200'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span>{label}</span>
+                  {typeof badge === 'number' && badge > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black leading-none">
+                      {badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+
+          {(canScrollTabsLeft || canScrollTabsRight) && (
+            <button
+              type="button"
+              aria-label="Scroll tabs right"
+              title="Scroll tabs right"
+              disabled={!canScrollTabsRight}
+              onClick={() => scrollTabsBy(260)}
+              className={`w-7 h-7 rounded-lg border border-neutral-700 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 hover:text-white flex items-center justify-center shrink-0 transition cursor-pointer ${
+                canScrollTabsRight
+                  ? 'opacity-100'
+                  : 'opacity-25 pointer-events-none'
+              }`}
+            >
+              <ChevronRight className="w-4 h-4" />
+            </button>
+          )}
         </div>
       </header>
 
