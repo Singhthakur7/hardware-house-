@@ -45,6 +45,7 @@ import {
   formatPoRefNumber,
   formatVendorInvoiceNumber,
   formatVendorSelfBillingInvoiceNo,
+  getIndianFinancialYear,
 } from './invoiceService';
 import {
   isOrderItemAvailable,
@@ -296,16 +297,29 @@ export function getNextVendorCode(existingVendors: Array<{ vendorCode?: string }
 }
 
 export function getNextMasterOrderId(
-  existingOrders: Array<{ orderId?: string; id?: string; master_order_id?: string }>
+  existingOrders: Array<{
+    orderId?: string;
+    id?: string;
+    master_order_id?: string;
+    master_order_number?: string;
+  }>
 ): string {
   let maxNum = 0;
   existingOrders.forEach((o) => {
-    const idStr = o.master_order_id || o.orderId || o.id || '';
-    const match = idStr.match(/^OD0*(\d+)$/i);
-    if (match) {
-      const n = parseInt(match[1], 10);
-      if (n > maxNum) maxNum = n;
-    }
+    const candidates = [
+      o.master_order_number,
+      o.master_order_id,
+      o.orderId,
+      o.id,
+    ];
+    candidates.forEach((raw) => {
+      const idStr = String(raw || '').trim();
+      const match = idStr.match(/^OD0*(\d+)$/i);
+      if (match) {
+        const n = parseInt(match[1], 10);
+        if (Number.isFinite(n) && n > maxNum) maxNum = n;
+      }
+    });
   });
   const next = maxNum + 1;
   return `OD${String(next).padStart(4, '0')}`;
@@ -3055,124 +3069,177 @@ export const marketplaceService = {
 
     const createdAtIso = new Date().toISOString();
 
-    // 2. Atomically allocate Master Order ID, Global HH Sub-Order IDs, Buyer Invoice, Vendor Invoice, and PO Ref via PostgreSQL RPC
-    let nextMasterOrderId = '';
-    let nextGlobalHhStart = 1;
-    let nextInvoiceSequenceStart = 1;
+    // 2. Strictly sequential live ID allocation directly from Supabase `master_orders` & `sub_orders`
+    //    (Always MAX(existing numeric suffix) + 1; starts cleanly at OD0001, HH0001, HH/<FY>/00001 when empty;
+    //    ignores stale RPC/localStorage counters so cleared test orders never cause skipped numbers.)
+    const { compact: fyCompact, hyphen: fyHyphen } =
+      getIndianFinancialYear(createdAtIso);
+
+    let masterRows: Array<{
+      master_order_id?: string;
+      master_order_number?: string;
+    }> = [];
+    {
+      const primary = await supabase
+        .from('master_orders')
+        .select('master_order_id, master_order_number')
+        .order('created_at', { ascending: false })
+        .limit(1000);
+      if (primary.error && isMissingColumnOrSchemaError(primary.error)) {
+        const fallback = await supabase
+          .from('master_orders')
+          .select('master_order_id')
+          .order('created_at', { ascending: false })
+          .limit(1000);
+        masterRows = Array.isArray(fallback.data)
+          ? (fallback.data as Array<{ master_order_id?: string }>)
+          : [];
+      } else if (Array.isArray(primary.data)) {
+        masterRows = primary.data as Array<{
+          master_order_id?: string;
+          master_order_number?: string;
+        }>;
+      }
+    }
+
+    let subRows: Array<{
+      sub_order_id?: string;
+      sub_order_number?: string;
+      hh_seq?: number | string | null;
+      vendor_code?: string;
+      invoice_number?: string;
+      buyer_invoice_no?: string;
+      vendor_invoice_no?: string;
+      po_ref_no?: string;
+    }> = [];
+    {
+      const primary = await supabase
+        .from('sub_orders')
+        .select(
+          'sub_order_id, sub_order_number, hh_seq, vendor_code, invoice_number, buyer_invoice_no, vendor_invoice_no, po_ref_no'
+        )
+        .order('created_at', { ascending: false })
+        .limit(1000);
+      if (primary.error && isMissingColumnOrSchemaError(primary.error)) {
+        const fallback = await supabase
+          .from('sub_orders')
+          .select('sub_order_id, vendor_code, invoice_number')
+          .order('created_at', { ascending: false })
+          .limit(1000);
+        subRows = Array.isArray(fallback.data)
+          ? (fallback.data as Array<{
+              sub_order_id?: string;
+              vendor_code?: string;
+              invoice_number?: string;
+            }>)
+          : [];
+      } else if (Array.isArray(primary.data)) {
+        subRows = primary.data as Array<{
+          sub_order_id?: string;
+          sub_order_number?: string;
+          hh_seq?: number | string | null;
+          vendor_code?: string;
+          invoice_number?: string;
+          buyer_invoice_no?: string;
+          vendor_invoice_no?: string;
+          po_ref_no?: string;
+        }>;
+      }
+    }
+
+    const nextMasterOrderId = getNextMasterOrderId(masterRows);
+
+    let maxHhSeq = 0;
+    let maxBuyerInvSeq = 0;
+    const maxVendorInvByCode = new Map<string, number>();
+    const maxVendorPoByCode = new Map<string, number>();
+
+    const buyerFyRegex = new RegExp(`^HH/${fyCompact}/0*(\\d+)$`, 'i');
+    const vendorInvFyRegex = new RegExp(
+      `^([A-Z0-9]+)/${fyCompact}/0*(\\d+)$`,
+      'i'
+    );
+    const vendorPoFyRegex = new RegExp(
+      `^PO/HH/([A-Z0-9]+)/${fyHyphen}/0*(\\d+)$`,
+      'i'
+    );
+
+    subRows.forEach((rec) => {
+      // 1) Live MAX HH split sequence
+      [rec.sub_order_number, rec.sub_order_id].forEach((rawSub) => {
+        const subStr = String(rawSub || '').trim();
+        const hhMatch = subStr.match(/-HH0*(\d+)(?:-|$)/i);
+        if (hhMatch) {
+          const n = parseInt(hhMatch[1], 10);
+          if (Number.isFinite(n) && n > maxHhSeq) maxHhSeq = n;
+        }
+      });
+      const parsedHhCol = Number(rec.hh_seq ?? 0);
+      if (Number.isFinite(parsedHhCol) && parsedHhCol > maxHhSeq) {
+        maxHhSeq = Math.trunc(parsedHhCol);
+      }
+
+      // 2) Live MAX Buyer Tax Invoice sequence for current FY (HH/2627/00001...)
+      [rec.buyer_invoice_no, rec.invoice_number].forEach((rawInv) => {
+        const invStr = String(rawInv || '').trim();
+        const fyMatch = invStr.match(buyerFyRegex);
+        if (fyMatch) {
+          const invNum = parseInt(fyMatch[1], 10);
+          if (Number.isFinite(invNum) && invNum > maxBuyerInvSeq) {
+            maxBuyerInvSeq = invNum;
+          }
+        }
+      });
+
+      // 3) Live MAX Vendor Self-Billing Invoice sequence for current FY (V001/2627/00001...)
+      const vInvStr = String(rec.vendor_invoice_no || '').trim();
+      const vInvMatch = vInvStr.match(vendorInvFyRegex);
+      if (vInvMatch) {
+        const vc = vInvMatch[1].toUpperCase();
+        const seqNum = parseInt(vInvMatch[2], 10);
+        if (Number.isFinite(seqNum) && seqNum > (maxVendorInvByCode.get(vc) || 0)) {
+          maxVendorInvByCode.set(vc, seqNum);
+        }
+      }
+
+      // 4) Live MAX Vendor PO Ref sequence for current FY (PO/HH/V001/26-27/00001...)
+      const poStr = String(rec.po_ref_no || '').trim();
+      const poMatch = poStr.match(vendorPoFyRegex);
+      if (poMatch) {
+        const vc = poMatch[1].toUpperCase();
+        const seqNum = parseInt(poMatch[2], 10);
+        if (Number.isFinite(seqNum) && seqNum > (maxVendorPoByCode.get(vc) || 0)) {
+          maxVendorPoByCode.set(vc, seqNum);
+        }
+      }
+    });
+
+    const nextGlobalHhStart = maxHhSeq + 1;
+    const nextInvoiceSequenceStart = maxBuyerInvSeq + 1;
     const allocatedByVendorCode = new Map<string, AllocatedSubOrderIds>();
 
-    try {
-      const { data: rpcOrderIds, error: rpcErr } = await supabase.rpc(
-        'get_next_order_ids',
-        { p_vendor_codes: orderedVendorCodes }
-      );
-      if (!rpcErr && rpcOrderIds && typeof rpcOrderIds === 'object') {
-        const payload = rpcOrderIds as {
-          master_order_number?: string;
-          sub_orders?: Array<{
-            vendor_code?: string;
-            hh_seq?: number;
-            sub_order_number?: string;
-            buyer_invoice_no?: string;
-            vendor_invoice_no?: string;
-            po_ref_no?: string;
-          }>;
-        };
-        if (payload.master_order_number) {
-          nextMasterOrderId = String(payload.master_order_number).toUpperCase();
-        }
-        if (Array.isArray(payload.sub_orders)) {
-          payload.sub_orders.forEach((s) => {
-            const vCode = String(s.vendor_code || '').toUpperCase();
-            if (!vCode || !s.sub_order_number) return;
-            allocatedByVendorCode.set(vCode, {
-              vendorCode: vCode,
-              hhSeq: Number(s.hh_seq || 1),
-              subOrderNumber: String(s.sub_order_number),
-              buyerInvoiceNo: String(s.buyer_invoice_no || ''),
-              vendorInvoiceNo: String(s.vendor_invoice_no || ''),
-              poRefNo: String(s.po_ref_no || ''),
-            });
-          });
-        }
-      }
-    } catch {
-      // Fallback below if atomic RPC is not yet created in Supabase
-    }
+    orderedVendorCodes.forEach((vCode, idx) => {
+      const hhSeq = nextGlobalHhStart + idx;
+      const buyerSeq = nextInvoiceSequenceStart + idx;
+      const vendorInvSeq = (maxVendorInvByCode.get(vCode) || 0) + 1;
+      maxVendorInvByCode.set(vCode, vendorInvSeq);
+      const vendorPoSeq = (maxVendorPoByCode.get(vCode) || 0) + 1;
+      maxVendorPoByCode.set(vCode, vendorPoSeq);
 
-    // Rock-solid fallback if RPC isn't installed yet: scan max OD, global HH, Buyer Inv, and per-vendor Inv
-    if (!nextMasterOrderId || allocatedByVendorCode.size < orderedVendorCodes.length) {
-      const [{ data: masterIdRows }, { data: subAllRows }] = await Promise.all([
-        supabase.from('master_orders').select('master_order_id'),
-        supabase.from('sub_orders').select('sub_order_id, vendor_code, invoice_number'),
-      ]);
-
-      if (!nextMasterOrderId) {
-        nextMasterOrderId = getNextMasterOrderId(
-          Array.isArray(masterIdRows)
-            ? (masterIdRows as Array<{ master_order_id?: string }>)
-            : []
-        );
-      }
-
-      let maxHhSeq = 0;
-      let maxBuyerInvSeq = 0;
-      const maxVendorInvByCode = new Map<string, number>();
-
-      if (Array.isArray(subAllRows)) {
-        subAllRows.forEach((row) => {
-          const rec = row as {
-            sub_order_id?: string;
-            vendor_code?: string;
-            invoice_number?: string;
-          };
-          const subStr = String(rec.sub_order_id || '');
-          const hhMatch = subStr.match(/-HH0*(\d+)-/i);
-          if (hhMatch) {
-            const n = parseInt(hhMatch[1], 10);
-            if (n > maxHhSeq) maxHhSeq = n;
-          }
-          const inv = String(rec.invoice_number || '');
-          const fyMatch = inv.match(/HH\/\d{4}\/0*(\d+)/i);
-          const legMatch = inv.match(/INV-HH-\d{4}-0*(\d+)/i);
-          const invNum = fyMatch
-            ? parseInt(fyMatch[1], 10)
-            : legMatch
-            ? parseInt(legMatch[1], 10)
-            : 0;
-          if (invNum > maxBuyerInvSeq) maxBuyerInvSeq = invNum;
-
-          const vc = String(rec.vendor_code || '').toUpperCase();
-          if (vc) {
-            maxVendorInvByCode.set(vc, (maxVendorInvByCode.get(vc) || 0) + 1);
-          }
-        });
-      }
-
-      nextGlobalHhStart = maxHhSeq + 1;
-      nextInvoiceSequenceStart = maxBuyerInvSeq + 1;
-
-      orderedVendorCodes.forEach((vCode, idx) => {
-        if (allocatedByVendorCode.has(vCode)) return;
-        const hhSeq = nextGlobalHhStart + idx;
-        const buyerSeq = nextInvoiceSequenceStart + idx;
-        const vendorSeq = (maxVendorInvByCode.get(vCode) || 0) + 1;
-        maxVendorInvByCode.set(vCode, vendorSeq);
-        const subOrderNumber = `${nextMasterOrderId}-HH${String(hhSeq).padStart(4, '0')}-${vCode}`;
-        allocatedByVendorCode.set(vCode, {
-          vendorCode: vCode,
-          hhSeq,
-          subOrderNumber,
-          buyerInvoiceNo: formatBuyerInvoiceNumber(buyerSeq, createdAtIso),
-          vendorInvoiceNo: formatVendorSelfBillingInvoiceNo(
-            vCode,
-            vendorSeq,
-            createdAtIso
-          ),
-          poRefNo: formatPoRefNumber(vCode, vendorSeq, createdAtIso),
-        });
+      const subOrderNumber = `${nextMasterOrderId}-HH${String(hhSeq).padStart(4, '0')}-${vCode}`;
+      allocatedByVendorCode.set(vCode, {
+        vendorCode: vCode,
+        hhSeq,
+        subOrderNumber,
+        buyerInvoiceNo: formatBuyerInvoiceNumber(buyerSeq, createdAtIso),
+        vendorInvoiceNo: formatVendorSelfBillingInvoiceNo(
+          vCode,
+          vendorInvSeq,
+          createdAtIso
+        ),
+        poRefNo: formatPoRefNumber(vCode, vendorPoSeq, createdAtIso),
       });
-    }
+    });
 
     // 3. Save / update customer in `customers` table
     const pinMatch = profile.address.match(/\b(\d{6})\b/);
