@@ -163,6 +163,14 @@ export function formatPoRefNumber(
   return `PO/HH/${cleanCode}/${hyphen}/${String(Math.max(1, seqNumber)).padStart(5, '0')}`;
 }
 
+export function formatRtoDebitNoteNumber(
+  seqNumber: number,
+  dateInput?: Date | string
+): string {
+  const { compact } = getIndianFinancialYear(dateInput);
+  return `HH-DN/${compact}/${String(Math.max(1, seqNumber)).padStart(5, '0')}`;
+}
+
 export function getNextVendorInvoiceSequenceStart(existingOrders: Order[]): number {
   let maxSeq = 0;
 
@@ -1016,17 +1024,11 @@ export function buildMasterOrderCombinedSnapshot(
 // Logo, strict Vendor Privacy (Bill From = Hardware House ONLY, Ship From =
 // Vendor Address & PIN ONLY), Admin selling_price, HSN Code & HSN Tax Summary
 // =========================================================================
-export async function generateInvoicePDF(
+function renderBuyerInvoicePageOnDoc(
+  doc: jsPDF,
   snapshot: InvoiceSnapshot,
-  fileNameOverride?: string,
   options?: { hideBuyerPhone?: boolean }
-): Promise<void> {
-  const doc = new jsPDF({
-    orientation: 'portrait',
-    unit: 'mm',
-    format: 'a4',
-  });
-
+): void {
   const pageW = 210;
   const margin = 14;
   const contentW = pageW - margin * 2; // 182mm
@@ -1590,11 +1592,120 @@ export async function generateInvoicePDF(
     285.5,
     { align: 'right' }
   );
+}
+
+export async function generateInvoicePDF(
+  snapshot: InvoiceSnapshot,
+  fileNameOverride?: string,
+  options?: { hideBuyerPhone?: boolean }
+): Promise<void> {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  renderBuyerInvoicePageOnDoc(doc, snapshot, options);
 
   const safeFileName =
     fileNameOverride ||
     `${snapshot.invoiceNumber.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
   savePdfDocSafe(doc, safeFileName);
+}
+
+/**
+ * Combines multiple confirmed Buyer Tax Invoices into a single multi-page A4 PDF
+ * (1 invoice per page, reusing the exact existing single-bill renderer untouched)
+ * for one-click Monthly Bulk Download or Print.
+ */
+export async function generateBulkBuyerInvoicesPDF(params: {
+  snapshots: InvoiceSnapshot[];
+  fileName: string;
+  mode: 'download' | 'print';
+  hideBuyerPhone?: boolean;
+}): Promise<{ count: number; openedPrintWindow: boolean }> {
+  const { snapshots, fileName, mode, hideBuyerPhone } = params;
+  if (!Array.isArray(snapshots) || snapshots.length === 0) {
+    return { count: 0, openedPrintWindow: false };
+  }
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  for (let i = 0; i < snapshots.length; i++) {
+    if (i > 0) {
+      doc.addPage('a4', 'portrait');
+    }
+    renderBuyerInvoicePageOnDoc(doc, snapshots[i], { hideBuyerPhone });
+    // Keep browser responsive while rendering large monthly batches
+    if (i > 0 && i % 10 === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+  }
+
+  const safeName = fileName.endsWith('.pdf') ? fileName : `${fileName}.pdf`;
+
+  if (mode === 'download') {
+    savePdfDocSafe(doc, safeName);
+    return { count: snapshots.length, openedPrintWindow: false };
+  }
+
+  // Print mode: embed PDF autoPrint action & open in clean print-ready browser window
+  doc.autoPrint();
+  const blob = doc.output('blob');
+  const blobUrl = URL.createObjectURL(blob);
+
+  let openedPrintWindow = false;
+  try {
+    const printWin = window.open(blobUrl, '_blank');
+    if (printWin) {
+      openedPrintWindow = true;
+      try {
+        printWin.focus();
+      } catch {
+        // Ignore cross-origin PDF viewer focus restriction
+      }
+    }
+  } catch {
+    openedPrintWindow = false;
+  }
+
+  if (!openedPrintWindow) {
+    // Fallback when popup blocker or embedded iframe prevents window.open
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    iframe.src = blobUrl;
+    document.body.appendChild(iframe);
+    iframe.onload = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        savePdfDocSafe(doc, safeName);
+      }
+    };
+    window.setTimeout(() => {
+      try {
+        document.body.removeChild(iframe);
+      } catch {
+        // ignore cleanup error
+      }
+    }, 120000);
+  }
+
+  window.setTimeout(() => {
+    URL.revokeObjectURL(blobUrl);
+  }, 120000);
+
+  return { count: snapshots.length, openedPrintWindow };
 }
 
 // =========================================================================
@@ -3127,5 +3238,504 @@ export async function generateInvoiceToVendorPDF(params: {
   );
 
   const safeName = `Invoice-To-Vendor-${subOrder.subOrderId.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
+  savePdfDocSafe(doc, safeName);
+}
+
+// =========================================================================
+// DOCUMENT E: GST RTO DEBIT NOTE PDF (Super Admin & Vendor Portal)
+// Generated ONLY for sub-orders whose status has reached "RTO Delivered"
+// with a sequential Debit Note number (HH-DN/2627/xxxxx).
+// Privacy Guarantee: NEVER displays buyer phone number anywhere on PDF.
+// =========================================================================
+export async function generateRtoDebitNotePDF(params: {
+  subOrder: VendorSubOrder;
+  masterOrder?: Order | null;
+  settings: StoreSettings;
+  vendorGstin?: string;
+}): Promise<void> {
+  const { subOrder, masterOrder, settings, vendorGstin } = params;
+  const debitNoteNo = (subOrder.debitNoteNumber || '').trim();
+  if (!debitNoteNo) {
+    throw new Error('Debit Note has not been generated for this sub-order.');
+  }
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageW = 210;
+  const margin = 14;
+  const contentW = pageW - margin * 2;
+  let y = 12;
+
+  const brandName = getPlatformBrandName(settings);
+  const legalName = getPlatformLegalName(settings);
+  const platformCin = getPlatformCin(settings);
+  const platformState = getPlatformStateInfo(settings);
+  const platformAddress = getPlatformAddress(settings);
+  const platformEmail = getPlatformEmail(settings);
+  const platformSupportPhone = getPlatformSupportPhone(settings);
+  const platformGstin = getPlatformGstin(settings);
+  const platformPan = getPlatformPan(settings, platformGstin);
+
+  const debitNoteDateStr = formatInvoiceDateTime(
+    subOrder.debitNoteDate || new Date().toISOString()
+  );
+  const origInvoiceDateStr = formatInvoiceDateOnly(
+    subOrder.stockConfirmedAt || subOrder.createdAt || masterOrder?.createdAt
+  );
+  const origBuyerInvNo = (
+    subOrder.buyerInvoiceNo ||
+    subOrder.invoiceNumber ||
+    ''
+  ).trim();
+  const origVendorInvNo = (subOrder.vendorInvoiceNo || '').trim();
+  const origInvoiceRefDisplay =
+    origBuyerInvNo && origVendorInvNo
+      ? `${origBuyerInvNo} / ${origVendorInvNo}`
+      : origBuyerInvNo || origVendorInvNo || 'N/A';
+
+  const rtoReasonText = subOrder.rtoReason?.trim()
+    ? `RTO - Return Delivered (${subOrder.rtoReason.trim()})`
+    : 'RTO - Return Delivered';
+
+  // ================= 1. HEADER + OFFICIAL ORANGE LOGO =================
+  drawOfficialHardwareHouseLogo({
+    doc,
+    x: pageW - margin - 24,
+    y: y - 1.5,
+    maxW: 24,
+    maxH: 15,
+    align: 'right',
+  });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.setTextColor(15, 23, 42);
+  doc.text('DEBIT NOTE (RTO RETURN)', pageW / 2, y + 6.5, { align: 'center' });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text('Issued under Section 34 of the CGST Act, 2017', pageW / 2, y + 11.5, {
+    align: 'center',
+  });
+
+  y += 15.5;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.5);
+  doc.line(margin, y, pageW - margin, y);
+  y += 5;
+
+  // ================= 2. METADATA 2-COLUMN BLOCK =================
+  const midX = margin + contentW * 0.52;
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Debit Note No:', margin, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(debitNoteNo, margin + 26, y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Debit Note Date:', midX, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(debitNoteDateStr, midX + 27, y);
+
+  y += 4.8;
+  doc.setFont('helvetica', 'bold');
+  doc.text('Orig. Invoice No:', margin, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(origInvoiceRefDisplay, margin + 26, y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Orig. Invoice Date:', midX, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(origInvoiceDateStr, midX + 27, y);
+
+  y += 4.8;
+  doc.setFont('helvetica', 'bold');
+  doc.text('Master Order ID:', margin, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(subOrder.masterOrderId || masterOrder?.id || 'N/A', margin + 26, y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Sub-Order ID:', midX, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(subOrder.subOrderId, midX + 27, y);
+
+  y += 4.8;
+  doc.setFont('helvetica', 'bold');
+  doc.text('Reason:', margin, y);
+  doc.setFont('helvetica', 'normal');
+  const reasonLines = doc.splitTextToSize(rtoReasonText, contentW - 26);
+  doc.text(reasonLines[0] || rtoReasonText, margin + 26, y);
+
+  y += 4.2;
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.line(margin, y, pageW - margin, y);
+  y += 4.5;
+
+  // ================= 3. ISSUER & COUNTERPARTY BOXES =================
+  const boxGap = 4;
+  const boxW = (contentW - boxGap) / 2;
+  const leftBoxX = margin;
+  const rightBoxX = margin + boxW + boxGap;
+
+  const vendorName = (
+    subOrder.vendorName ||
+    subOrder.invoiceSnapshot?.vendorDetails?.shopName ||
+    'Marketplace Supplier'
+  ).trim();
+  const vendorCode = (subOrder.vendorCode || 'V001').trim().toUpperCase();
+  const vendorAddress = (
+    subOrder.vendorAddress ||
+    subOrder.invoiceSnapshot?.vendorDetails?.address ||
+    'Registered Supplier Address'
+  ).trim();
+  const resolvedVendorGstin = (
+    vendorGstin ||
+    subOrder.invoiceSnapshot?.vendorDetails?.gstin ||
+    ''
+  )
+    .trim()
+    .toUpperCase();
+
+  const issuerAddrLines = doc.splitTextToSize(platformAddress, boxW - 6);
+  const partyAddrLines = doc.splitTextToSize(vendorAddress, boxW - 6);
+
+  const leftLineCount = 5 + issuerAddrLines.length + (platformCin ? 1 : 0);
+  const rightLineCount = 5 + partyAddrLines.length;
+  const boxH = Math.max(34, Math.max(leftLineCount, rightLineCount) * 4.1 + 8);
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.35);
+  doc.rect(leftBoxX, y, boxW, boxH);
+  doc.rect(rightBoxX, y, boxW, boxH);
+
+  // Left Box: ISSUER (M/S AGRAWAL INDUSTRIES / Hardware House)
+  let ly = y + 5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.6);
+  doc.setTextColor(100, 116, 139);
+  doc.text('ISSUED BY (ISSUER)', leftBoxX + 3, ly);
+  ly += 4.4;
+  doc.setFontSize(8.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${legalName} (${brandName})`, leftBoxX + 3, ly);
+  ly += 4.1;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  issuerAddrLines.forEach((line: string) => {
+    doc.text(line, leftBoxX + 3, ly);
+    ly += 3.8;
+  });
+  doc.text(
+    `GSTIN: ${platformGstin}  |  PAN: ${platformPan}`,
+    leftBoxX + 3,
+    ly
+  );
+  ly += 3.8;
+  doc.text(
+    `State: ${platformState.stateName} (Code: ${platformState.stateCode})`,
+    leftBoxX + 3,
+    ly
+  );
+  if (platformCin) {
+    ly += 3.8;
+    doc.text(`CIN: ${platformCin}`, leftBoxX + 3, ly);
+  }
+  ly += 3.8;
+  doc.text(`${platformEmail}  |  ${platformSupportPhone}`, leftBoxX + 3, ly);
+
+  // Right Box: COUNTERPARTY (Vendor / Party — STRICTLY NO Buyer Phone Number)
+  let ry = y + 5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.6);
+  doc.setTextColor(100, 116, 139);
+  doc.text('ISSUED TO (COUNTERPARTY / SUPPLIER)', rightBoxX + 3, ry);
+  ry += 4.4;
+  doc.setFontSize(8.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    doc.splitTextToSize(`${vendorName} [${vendorCode}]`, boxW - 6)[0] ||
+      vendorName,
+    rightBoxX + 3,
+    ry
+  );
+  ry += 4.1;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  partyAddrLines.forEach((line: string) => {
+    doc.text(line, rightBoxX + 3, ry);
+    ry += 3.8;
+  });
+  doc.text(
+    `GSTIN: ${resolvedVendorGstin || 'Unregistered / Not Provided'}`,
+    rightBoxX + 3,
+    ry
+  );
+  ry += 3.8;
+  doc.text(`Supplier Code: ${vendorCode}`, rightBoxX + 3, ry);
+  ry += 3.8;
+  doc.text(`Reference: ${subOrder.subOrderId}`, rightBoxX + 3, ry);
+
+  y += boxH + 6;
+
+  // ================= 4. ITEMIZED GST TABLE (Exact Existing gstCalculator Math) =================
+  const defaultGstPercent = Number(
+    masterOrder?.gstPercent ??
+      settings.gstSettings?.defaultGstPercent ??
+      settings.gstPercent ??
+      18
+  );
+  const availableItems = (subOrder.items || []).filter((it) =>
+    isInvoiceItemAvailable(it)
+  );
+  const dnItems = availableItems.length > 0 ? availableItems : subOrder.items || [];
+
+  const dnBilling = calculateGstBilling({
+    side: 'vendor',
+    items: mapOrderItemsToGstInputs(dnItems, 'vendor', defaultGstPercent),
+    shippingInclGst: 0,
+    gstEnabled: true,
+    defaultGstPercent,
+    sellerGstin: resolvedVendorGstin || undefined,
+    sellerAddress: vendorAddress,
+    buyerGstin: platformGstin,
+    buyerAddress: platformAddress,
+    enableRoundOff: false,
+  });
+
+  const isInterstate = dnBilling.supplyType === 'interstate';
+
+  const colNo = margin;
+  const colProd = margin + 7;
+  const colHsn = margin + 78;
+  const colQty = margin + 96;
+  const colRate = margin + 116;
+  const colTaxable = margin + 139;
+  const colTax = margin + 161;
+  const colTotal = pageW - margin;
+
+  doc.setFillColor(241, 245, 249);
+  doc.rect(margin, y - 3.5, contentW, 6.5, 'F');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.4);
+  doc.setTextColor(15, 23, 42);
+  doc.text('#', colNo + 1, y + 0.8);
+  doc.text('Product Description', colProd, y + 0.8);
+  doc.text('HSN', colHsn, y + 0.8);
+  doc.text('Qty', colQty, y + 0.8, { align: 'right' });
+  doc.text('Rate(Excl)', colRate, y + 0.8, { align: 'right' });
+  doc.text('Taxable', colTaxable, y + 0.8, { align: 'right' });
+  doc.text(isInterstate ? 'IGST' : 'CGST+SGST', colTax, y + 0.8, {
+    align: 'right',
+  });
+  doc.text('Total', colTotal, y + 0.8, { align: 'right' });
+
+  y += 4;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.35);
+  doc.line(margin, y, pageW - margin, y);
+  y += 4.6;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+
+  dnBilling.lines.forEach((line, idx) => {
+    if (y > 228) {
+      doc.addPage('a4', 'portrait');
+      y = 18;
+    }
+    const labelText = line.variantLabel
+      ? `${line.name} (${line.variantLabel})`
+      : line.name;
+    const wrappedName = doc.splitTextToSize(labelText, 68);
+    const displayName = wrappedName.slice(0, 2);
+
+    doc.setTextColor(15, 23, 42);
+    doc.text(String(idx + 1), colNo + 1, y);
+    displayName.forEach((nl: string, li: number) => {
+      doc.text(nl, colProd, y + li * 3.6);
+    });
+    doc.text(line.hsnCode || '-', colHsn, y);
+    doc.text(String(line.qty), colQty, y, { align: 'right' });
+    doc.text(fmtNum(line.rateExGst), colRate, y, { align: 'right' });
+    doc.text(fmtNum(line.amountExGst), colTaxable, y, { align: 'right' });
+    doc.text(
+      `${fmtNum(line.lineTaxAmt)} (${line.gstPercent}%)`,
+      colTax,
+      y,
+      { align: 'right' }
+    );
+    doc.setFont('helvetica', 'bold');
+    doc.text(fmtNum(line.lineGrossInclGst), colTotal, y, { align: 'right' });
+    doc.setFont('helvetica', 'normal');
+
+    y += Math.max(5.2, displayName.length * 3.6 + 2);
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(margin, y - 1.5, pageW - margin, y - 1.5);
+  });
+
+  // ================= 5. TOTALS SUMMARY =================
+  y += 2;
+  const sumLabelX = margin + 108;
+  const sumValX = pageW - margin;
+  doc.setFontSize(8.2);
+  doc.setTextColor(51, 65, 85);
+
+  doc.setFont('helvetica', 'normal');
+  doc.text('Taxable Value (Excl. GST):', sumLabelX, y);
+  doc.text(fmtRs(dnBilling.subTotalExclGst), sumValX, y, { align: 'right' });
+  y += 4.5;
+
+  if (isInterstate) {
+    doc.text('IGST:', sumLabelX, y);
+    doc.text(fmtRs(dnBilling.igstTotal), sumValX, y, { align: 'right' });
+    y += 4.5;
+  } else {
+    doc.text('CGST:', sumLabelX, y);
+    doc.text(fmtRs(dnBilling.cgstTotal), sumValX, y, { align: 'right' });
+    y += 4.5;
+    doc.text('SGST:', sumLabelX, y);
+    doc.text(fmtRs(dnBilling.sgstTotal), sumValX, y, { align: 'right' });
+    y += 4.5;
+  }
+
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.45);
+  doc.line(sumLabelX, y - 1.5, sumValX, y - 1.5);
+  y += 3;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Total Debit Note Value:', sumLabelX, y);
+  doc.text(fmtRs(dnBilling.grandTotal), sumValX, y, { align: 'right' });
+  y += 5.5;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    `Amount in Words: ${numberToIndianRupeesWords(dnBilling.grandTotal)}`,
+    margin,
+    y
+  );
+  y += 6;
+
+  // ================= 6. HSN / GST TAX SUMMARY =================
+  if (dnBilling.hsnSummary.length > 0 && y < 245) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.setTextColor(15, 23, 42);
+    doc.text('HSN / SAC Tax Summary', margin, y);
+    y += 4;
+
+    if (isInterstate) {
+      const h1 = margin;
+      const h2 = margin + 56;
+      const h3 = margin + 96;
+      const h4 = margin + 136;
+      const h5 = pageW - margin;
+
+      doc.setFontSize(7.4);
+      doc.text('HSN/SAC', h1, y);
+      doc.text('Taxable Value', h2, y, { align: 'right' });
+      doc.text('IGST %', h3, y, { align: 'right' });
+      doc.text('IGST Amt', h4, y, { align: 'right' });
+      doc.text('Total Tax', h5, y, { align: 'right' });
+      y += 2;
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.3);
+      doc.line(margin, y, pageW - margin, y);
+      y += 4.2;
+
+      doc.setFont('helvetica', 'normal');
+      dnBilling.hsnSummary.forEach((grp) => {
+        doc.text(grp.hsnCode, h1, y);
+        doc.text(fmtNum(grp.taxableValue), h2, y, { align: 'right' });
+        doc.text(`${grp.igstPercent}%`, h3, y, { align: 'right' });
+        doc.text(fmtNum(grp.igstAmt), h4, y, { align: 'right' });
+        doc.text(fmtNum(grp.totalTax), h5, y, { align: 'right' });
+        y += 4.2;
+      });
+    } else {
+      const h1 = margin;
+      const h2 = margin + 48;
+      const h3 = margin + 72;
+      const h4 = margin + 98;
+      const h5 = margin + 122;
+      const h6 = margin + 148;
+      const h7 = pageW - margin;
+
+      doc.setFontSize(7.4);
+      doc.text('HSN/SAC', h1, y);
+      doc.text('Taxable Value', h2, y, { align: 'right' });
+      doc.text('CGST%', h3, y, { align: 'right' });
+      doc.text('CGST Amt', h4, y, { align: 'right' });
+      doc.text('SGST%', h5, y, { align: 'right' });
+      doc.text('SGST Amt', h6, y, { align: 'right' });
+      doc.text('Total Tax', h7, y, { align: 'right' });
+      y += 2;
+      doc.setDrawColor(15, 23, 42);
+      doc.setLineWidth(0.3);
+      doc.line(margin, y, pageW - margin, y);
+      y += 4.2;
+
+      doc.setFont('helvetica', 'normal');
+      dnBilling.hsnSummary.forEach((grp) => {
+        doc.text(grp.hsnCode, h1, y);
+        doc.text(fmtNum(grp.taxableValue), h2, y, { align: 'right' });
+        doc.text(`${grp.cgstPercent}%`, h3, y, { align: 'right' });
+        doc.text(fmtNum(grp.cgstAmt), h4, y, { align: 'right' });
+        doc.text(`${grp.sgstPercent}%`, h5, y, { align: 'right' });
+        doc.text(fmtNum(grp.sgstAmt), h6, y, { align: 'right' });
+        doc.text(fmtNum(grp.totalTax), h7, y, { align: 'right' });
+        y += 4.2;
+      });
+    }
+
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.35);
+    doc.line(margin, y - 1.5, pageW - margin, y - 1.5);
+    y += 5;
+  }
+
+  // ================= 7. FOOTER =================
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.4);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    '• This is a computer-generated GST Debit Note issued upon RTO Return Delivery. No signature required.',
+    margin,
+    Math.min(y + 2, 272)
+  );
+  doc.text(
+    '• All amounts are in INR (Rs.) and match the original GST invoice tax breakdown.',
+    margin,
+    Math.min(y + 6, 276)
+  );
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.line(margin, 281, pageW - margin, 281);
+  doc.setFontSize(7.4);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `For ${legalName} (${brandName})  |  GSTIN: ${platformGstin}  |  ${platformEmail}`,
+    pageW - margin,
+    285.5,
+    { align: 'right' }
+  );
+
+  const safeName = `RTO-Debit-Note-${debitNoteNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
   savePdfDocSafe(doc, safeName);
 }

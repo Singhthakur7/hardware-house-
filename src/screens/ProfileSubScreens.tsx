@@ -73,6 +73,7 @@ const STATUS_STYLE: Record<OrderStatus, string> = {
   Cancelled: 'bg-rose-50 text-rose-700 border-rose-200',
   'RTO Initiated': 'bg-orange-50 text-orange-800 border-orange-300',
   'RTO Received': 'bg-red-50 text-red-800 border-red-300',
+  'RTO Delivered': 'bg-rose-50 text-rose-800 border-rose-300',
 };
 
 const TITLES: Record<ProfileSubScreen, string> = {
@@ -207,6 +208,14 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                 const codBalance =
                   order.remainingCodBalance ??
                   Math.max(0, Number(order.grandTotal || order.total || 0) - advancePaid);
+                const confirmedSubInvoices = subOrders
+                  .map((s) =>
+                    !s.stockConfirmed && (s.status === 'New Order' || !s.status)
+                      ? ''
+                      : String(s.buyerInvoiceNo || s.invoiceNumber || '').trim()
+                  )
+                  .filter(Boolean);
+                const orderHasConfirmedInvoice = confirmedSubInvoices.length > 0;
                 return (
                   <div
                     key={order.id}
@@ -218,7 +227,14 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                           Master Order: {order.id}
                         </p>
                         <p className="text-[11px] text-neutral-500 mt-0.5 tabular-nums">
-                          {order.invoiceNumber} · {order.paymentMode}
+                          {orderHasConfirmedInvoice ? (
+                            confirmedSubInvoices[0]
+                          ) : (
+                            <span className="font-bold text-amber-700">
+                              Invoice Pending
+                            </span>
+                          )}{' '}
+                          · {order.paymentMode}
                         </p>
                       </div>
                       <span
@@ -234,12 +250,22 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                     {subOrders.length > 0 && (
                       <div className="space-y-2">
                         {subOrders.map((sub, sIdx) => {
-                          const subSnap = ensureSubOrderInvoiceSnapshot(
-                            sub,
-                            order,
-                            settings,
-                            sIdx + 1
-                          );
+                          const isSubPending =
+                            !sub.stockConfirmed &&
+                            (sub.status === 'New Order' || !sub.status);
+                          const assignedSubInv = isSubPending
+                            ? ''
+                            : String(
+                                sub.buyerInvoiceNo || sub.invoiceNumber || ''
+                              ).trim();
+                          const subSnap = assignedSubInv
+                            ? ensureSubOrderInvoiceSnapshot(
+                                sub,
+                                order,
+                                settings,
+                                sIdx + 1
+                              )
+                            : null;
                           return (
                             <div
                               key={sub.subOrderId}
@@ -259,24 +285,42 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                                         )}
                                     </div>
                                     <span className="block text-[10.5px] font-mono text-slate-600">
-                                      Invoice: {subSnap.invoiceNumber} · Shipment #
-                                      {sIdx + 1} · Fulfilled by{' '}
+                                      Invoice:{' '}
+                                      {assignedSubInv ? (
+                                        assignedSubInv
+                                      ) : (
+                                        <span className="font-bold text-amber-700">
+                                          Invoice Pending
+                                        </span>
+                                      )}{' '}
+                                      · Shipment #{sIdx + 1} · Fulfilled by{' '}
                                       {settings.storeName || 'Hardware House'}
                                     </span>
                                   </div>
                                   <button
                                     type="button"
+                                    disabled={!subSnap}
+                                    title={
+                                      subSnap
+                                        ? `Download ${assignedSubInv} PDF`
+                                        : 'Tax Invoice will be available once stock is confirmed'
+                                    }
                                     onClick={() => {
+                                      if (!subSnap) return;
                                       generateInvoicePDF(subSnap);
                                       onShowToast(
                                         `Downloaded ${subSnap.invoiceNumber} PDF!`,
                                         'success'
                                       );
                                     }}
-                                    className="h-7 px-2.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
+                                    className="h-7 px-2.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
                                   >
                                     <Download className="w-3 h-3 text-[#E85D1A]" />
-                                    <span>Invoice PDF</span>
+                                    <span>
+                                      {assignedSubInv
+                                        ? 'Invoice PDF'
+                                        : 'Invoice Pending'}
+                                    </span>
                                   </button>
                                 </div>
                                 <OrderTrackingTimeline
@@ -394,15 +438,35 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                       <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setActiveInvoiceOrder(order)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 text-neutral-900 text-xs font-extrabold active:scale-95 transition"
+                          disabled={!orderHasConfirmedInvoice}
+                          title={
+                            orderHasConfirmedInvoice
+                              ? 'View / Download Tax Invoice (PDF)'
+                              : 'Tax Invoice will be available once stock is confirmed'
+                          }
+                          onClick={() => {
+                            if (!orderHasConfirmedInvoice) return;
+                            setActiveInvoiceOrder(order);
+                          }}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 disabled:opacity-50 disabled:cursor-not-allowed text-neutral-900 text-xs font-extrabold active:scale-95 transition"
                         >
                           <Receipt className="w-3.5 h-3.5 text-[#E85D1A]" />
-                          <span>View / Download Invoice (PDF)</span>
+                          <span>
+                            {orderHasConfirmedInvoice
+                              ? 'View / Download Invoice (PDF)'
+                              : 'Invoice Pending'}
+                          </span>
                         </button>
                         <button
                           type="button"
+                          disabled={!orderHasConfirmedInvoice}
+                          title={
+                            orderHasConfirmedInvoice
+                              ? 'Download Tax Invoice PDF'
+                              : 'Tax Invoice will be available once stock is confirmed'
+                          }
                           onClick={() => {
+                            if (!orderHasConfirmedInvoice) return;
                             const snap =
                               subOrders.length === 1
                                 ? ensureSubOrderInvoiceSnapshot(
@@ -421,7 +485,7 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                               'success'
                             );
                           }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E85D1A] text-white text-xs font-bold active:scale-95 transition"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E85D1A] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold active:scale-95 transition"
                         >
                           <Download className="w-3.5 h-3.5" />
                           <span>PDF</span>

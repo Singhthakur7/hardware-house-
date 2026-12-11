@@ -178,7 +178,8 @@ export type OrderStatus =
   | 'Delivered'
   | 'Cancelled'
   | 'RTO Initiated'
-  | 'RTO Received';
+  | 'RTO Received'
+  | 'RTO Delivered';
 
 export type VendorItemStatus =
   | 'pending'
@@ -197,7 +198,8 @@ export type SubOrderStatus =
   | 'Delivered'
   | 'Cancelled'
   | 'RTO Initiated'
-  | 'RTO Received';
+  | 'RTO Received'
+  | 'RTO Delivered';
 
 export type VendorPayoutMode = 'UPI' | 'Bank Transfer' | 'Cash';
 
@@ -435,6 +437,8 @@ export interface VendorSubOrder {
   adminCommissionAmount?: number;
   vendorNetPayout?: number;
   rtoReason?: string;
+  debitNoteNumber?: string; // e.g. "HH-DN/2627/00001" (generated ONLY on RTO Delivered)
+  debitNoteDate?: string;
   cancellationReason?: string;
   stockConfirmed?: boolean;
   stockConfirmedAt?: string;

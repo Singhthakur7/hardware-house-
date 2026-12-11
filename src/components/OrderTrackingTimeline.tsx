@@ -114,6 +114,7 @@ function getCompletedStepIndex(
       case 'In Transit':
       case 'RTO Initiated':
       case 'RTO Received':
+      case 'RTO Delivered':
         return 3;
       case 'Delivered':
         return 4;
@@ -134,6 +135,7 @@ function getCompletedStepIndex(
     case 'In Transit':
     case 'RTO Initiated':
     case 'RTO Received':
+    case 'RTO Delivered':
       return 4;
     case 'Delivered':
       return 5;
@@ -164,7 +166,10 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
     enablePackagingVideo
   );
   const isRejected = enablePackagingVideo && status === 'Video Rejected';
-  const isRto = status === 'RTO Initiated' || status === 'RTO Received';
+  const isRto =
+    status === 'RTO Initiated' ||
+    status === 'RTO Received' ||
+    status === 'RTO Delivered';
   const isCancelled = status === 'Cancelled';
 
   return (
@@ -200,7 +205,9 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
           <AlertTriangle className="w-4 h-4 text-orange-600 shrink-0 mt-0.5" />
           <div>
             <p className="font-extrabold">
-              {status === 'RTO Received'
+              {status === 'RTO Delivered'
+                ? 'RTO Delivered — Return Completed'
+                : status === 'RTO Received'
                 ? 'RTO Received at Origin Warehouse'
                 : 'Return to Origin (RTO) Initiated'}
             </p>

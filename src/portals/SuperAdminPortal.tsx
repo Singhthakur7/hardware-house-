@@ -8,6 +8,7 @@ import {
   Bell,
   BellRing,
   Boxes,
+  Calendar,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -109,6 +110,7 @@ import {
 import {
   getSubOrderVendorBaseTotal,
   isOrderItemAvailable,
+  isRtoDeliveredStatus,
   isRtoStatus,
   isZeroCommissionStatus,
   RTO_REASON_PRESETS,
@@ -126,9 +128,11 @@ import {
   buildMasterOrderCombinedSnapshot,
   ensureSubOrderInvoiceSnapshot,
   generateAwbShippingLabelPDF,
+  generateBulkBuyerInvoicesPDF,
   generateInvoicePDF,
   generateInvoiceToVendorPDF,
   generatePickupChallanPDF,
+  generateRtoDebitNotePDF,
 } from '../services/invoiceService';
 import {
   BrandLogo,
@@ -290,6 +294,7 @@ const ORDER_STATUSES: OrderStatus[] = [
   'Cancelled',
   'RTO Initiated',
   'RTO Received',
+  'RTO Delivered',
 ];
 
 const SUB_ORDER_STATUSES: SubOrderStatus[] = [
@@ -303,6 +308,7 @@ const SUB_ORDER_STATUSES: SubOrderStatus[] = [
   'Cancelled',
   'RTO Initiated',
   'RTO Received',
+  'RTO Delivered',
 ];
 
 const ARTWORK_OPTIONS: { key: ArtworkKey; label: string }[] = [
@@ -782,6 +788,20 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       }
     };
   }, [isAuthed, activeTab]);
+
+  // --- Monthly / Date-Range Bulk Buyer Bills Export & Print State ---
+  const [bulkBillsMonth, setBulkBillsMonth] = useState<string>(() => {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    return `${y}-${m}`;
+  });
+  const [bulkBillsFromDate, setBulkBillsFromDate] = useState<string>('');
+  const [bulkBillsToDate, setBulkBillsToDate] = useState<string>('');
+  const [bulkBillsBusy, setBulkBillsBusy] = useState<
+    null | 'download' | 'print'
+  >(null);
+
   const [courierDrafts, setCourierDrafts] = useState<
     Record<
       string,
@@ -1334,6 +1354,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     []
   );
 
+  const getSubOrderAssignedInvoice = useCallback(
+    (sub: VendorSubOrder): string => {
+      if (isSubOrderPendingVendorConfirmation(sub)) return '';
+      return String(sub.buyerInvoiceNo || sub.invoiceNumber || '').trim();
+    },
+    [isSubOrderPendingVendorConfirmation]
+  );
+
   const isOrderPendingConfirmation = useCallback(
     (o: Order): boolean => {
       if (
@@ -1430,6 +1458,160 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       isOrderDelivered,
       isOrderCancelled,
       rtoOrdersCount,
+    ]
+  );
+
+  // --- Confirmed Buyer Tax Invoices matching Selected Month / Date Range (Sequential GST Order) ---
+  const monthlyConfirmedBuyerBills = useMemo(() => {
+    const useCustomRange = Boolean(bulkBillsFromDate || bulkBillsToDate);
+    const toLocalYmd = (iso?: string): string => {
+      if (!iso) return '';
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return '';
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    };
+
+    const matched: Array<{
+      order: Order;
+      sub: VendorSubOrder;
+      invoiceNumber: string;
+      invoiceSeqNum: number;
+      invoiceDateYmd: string;
+      subIdx: number;
+    }> = [];
+
+    sortedOrders.forEach((order) => {
+      if (order.orderStatus === 'Cancelled') return;
+      (order.subOrders || []).forEach((sub, subIdx) => {
+        if (sub.status === 'Cancelled') return;
+        const assignedInv = getSubOrderAssignedInvoice(sub);
+        // Strictly include only sub-orders with a real generated Buyer Tax Invoice (HH/2627/xxxxx)
+        const invMatch = assignedInv.match(/^HH\/\d{4}\/0*(\d+)$/i);
+        if (!invMatch) return;
+
+        const dateYmd = toLocalYmd(
+          sub.stockConfirmedAt || sub.createdAt || order.createdAt
+        );
+        if (!dateYmd) return;
+
+        if (useCustomRange) {
+          if (bulkBillsFromDate && dateYmd < bulkBillsFromDate) return;
+          if (bulkBillsToDate && dateYmd > bulkBillsToDate) return;
+        } else if (bulkBillsMonth) {
+          if (!dateYmd.startsWith(`${bulkBillsMonth}-`)) return;
+        }
+
+        matched.push({
+          order,
+          sub,
+          invoiceNumber: assignedInv,
+          invoiceSeqNum: parseInt(invMatch[1], 10) || 0,
+          invoiceDateYmd: dateYmd,
+          subIdx,
+        });
+      });
+    });
+
+    // Sort in ascending GST invoice sequence order (HH/2627/00001, 00002, ...)
+    matched.sort((a, b) => {
+      if (a.invoiceSeqNum !== b.invoiceSeqNum) {
+        return a.invoiceSeqNum - b.invoiceSeqNum;
+      }
+      return a.invoiceNumber.localeCompare(b.invoiceNumber);
+    });
+
+    return matched;
+  }, [
+    sortedOrders,
+    bulkBillsMonth,
+    bulkBillsFromDate,
+    bulkBillsToDate,
+    getSubOrderAssignedInvoice,
+  ]);
+
+  const monthlyConfirmedBillsTotal = useMemo(
+    () =>
+      monthlyConfirmedBuyerBills.reduce(
+        (sum, entry) => sum + Number(entry.sub.grandTotal || 0),
+        0
+      ),
+    [monthlyConfirmedBuyerBills]
+  );
+
+  const bulkBillsPeriodLabel = useMemo(() => {
+    if (bulkBillsFromDate || bulkBillsToDate) {
+      return `${bulkBillsFromDate || 'Start'} to ${bulkBillsToDate || 'Today'}`;
+    }
+    if (!bulkBillsMonth) return 'All Time';
+    const [yy, mm] = bulkBillsMonth.split('-').map(Number);
+    if (!yy || !mm) return bulkBillsMonth;
+    return new Date(yy, mm - 1, 1).toLocaleDateString('en-IN', {
+      month: 'short',
+      year: 'numeric',
+    });
+  }, [bulkBillsMonth, bulkBillsFromDate, bulkBillsToDate]);
+
+  const handleBulkBuyerBillsAction = useCallback(
+    async (mode: 'download' | 'print') => {
+      if (bulkBillsBusy) return;
+      if (monthlyConfirmedBuyerBills.length === 0) {
+        onShowToast(
+          `No confirmed Buyer Tax Invoices found for ${bulkBillsPeriodLabel}.`,
+          'info'
+        );
+        return;
+      }
+
+      setBulkBillsBusy(mode);
+      try {
+        const snapshots = monthlyConfirmedBuyerBills.map((entry) =>
+          ensureSubOrderInvoiceSnapshot(
+            entry.sub,
+            entry.order,
+            settings,
+            entry.subIdx + 1
+          )
+        );
+        const fileSlug =
+          bulkBillsFromDate || bulkBillsToDate
+            ? `${bulkBillsFromDate || 'start'}_to_${bulkBillsToDate || 'today'}`
+            : bulkBillsMonth || 'all';
+        const fileName = `HardwareHouse_BuyerBills_${fileSlug}.pdf`;
+
+        const res = await generateBulkBuyerInvoicesPDF({
+          snapshots,
+          fileName,
+          mode,
+        });
+
+        onShowToast(
+          mode === 'download'
+            ? `Downloaded ${res.count} Buyer Tax Invoice(s) in ${fileName}!`
+            : `Opened ${res.count} Buyer Tax Invoice(s) for printing (${bulkBillsPeriodLabel})!`,
+          'success'
+        );
+      } catch (err) {
+        console.error('[BulkBuyerBills] Failed:', err);
+        onShowToast(
+          `Could not ${mode === 'download' ? 'generate combined PDF' : 'open print preview'}. Please try again.`,
+          'error'
+        );
+      } finally {
+        setBulkBillsBusy(null);
+      }
+    },
+    [
+      bulkBillsBusy,
+      monthlyConfirmedBuyerBills,
+      bulkBillsPeriodLabel,
+      bulkBillsFromDate,
+      bulkBillsToDate,
+      bulkBillsMonth,
+      settings,
+      onShowToast,
     ]
   );
 
@@ -2677,9 +2859,23 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               <span className="text-base font-mono font-black text-white">
                                 {order.id}
                               </span>
-                              <span className="text-xs font-mono text-neutral-400">
-                                {order.invoiceNumber}
-                              </span>
+                              {(() => {
+                                const confirmedInvs = subOrders
+                                  .map((s) => getSubOrderAssignedInvoice(s))
+                                  .filter(Boolean);
+                                return confirmedInvs.length > 0 ? (
+                                  <span className="text-xs font-mono text-neutral-400">
+                                    {confirmedInvs[0]}
+                                    {confirmedInvs.length > 1
+                                      ? ` (+${confirmedInvs.length - 1})`
+                                      : ''}
+                                  </span>
+                                ) : (
+                                  <span className="px-2 py-0.5 rounded text-[10.5px] font-bold bg-amber-950/70 border border-amber-700/60 text-amber-300">
+                                    Invoice Pending
+                                  </span>
+                                );
+                              })()}
                               <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-950 text-indigo-300 border border-indigo-800">
                                 {subOrders.length} Split Sub-Order(s)
                               </span>
@@ -2773,12 +2969,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                         {/* Split Sub-Orders Table inside Master Order */}
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                           {subOrders.map((sub, subIdx) => {
-                            const subSnap = ensureSubOrderInvoiceSnapshot(
-                              sub,
-                              order,
-                              settings,
-                              subIdx + 1
-                            );
+                            const assignedBuyerInv =
+                              getSubOrderAssignedInvoice(sub);
+                            const subSnap = assignedBuyerInv
+                              ? ensureSubOrderInvoiceSnapshot(
+                                  sub,
+                                  order,
+                                  settings,
+                                  subIdx + 1
+                                )
+                              : null;
                             return (
                               <div
                                 key={sub.subOrderId}
@@ -2790,9 +2990,21 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       <span className="text-xs font-mono font-black text-amber-400">
                                         {sub.subOrderId}
                                       </span>
-                                      <span className="text-[10.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-200">
-                                        {subSnap.invoiceNumber}
-                                      </span>
+                                      {assignedBuyerInv ? (
+                                        <span className="text-[10.5px] font-mono font-bold px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-200">
+                                          {assignedBuyerInv}
+                                        </span>
+                                      ) : (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-950/70 border border-amber-700/60 text-amber-300">
+                                          Invoice Pending
+                                        </span>
+                                      )}
+                                      {isRtoDeliveredStatus(sub.status) &&
+                                        sub.debitNoteNumber && (
+                                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-950 border border-rose-700/70 text-rose-200">
+                                            DN: {sub.debitNoteNumber}
+                                          </span>
+                                        )}
                                       {sub.holdVideoForClaim && (
                                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800">
                                           Claim Hold Active
@@ -2838,17 +3050,28 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                   <div className="flex flex-wrap items-center gap-1.5">
                                     <button
                                       type="button"
+                                      disabled={!subSnap}
+                                      title={
+                                        subSnap
+                                          ? `Download Tax Invoice PDF (${assignedBuyerInv})`
+                                          : 'Tax Invoice will be generated after vendor confirms stock'
+                                      }
                                       onClick={() => {
+                                        if (!subSnap) return;
                                         generateInvoicePDF(subSnap);
                                         onShowToast(
-                                          `Downloaded Vendor Invoice PDF (${subSnap.invoiceNumber})!`,
+                                          `Downloaded Tax Invoice PDF (${subSnap.invoiceNumber})!`,
                                           'success'
                                         );
                                       }}
-                                      className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[11px] font-bold inline-flex items-center gap-1"
                                     >
                                       <Download className="w-3 h-3 text-[#E85D1A]" />
-                                      <span>{subSnap.invoiceNumber} PDF</span>
+                                      <span>
+                                        {assignedBuyerInv
+                                          ? `${assignedBuyerInv} PDF`
+                                          : 'Invoice Pending'}
+                                      </span>
                                     </button>
                                     <button
                                       type="button"
@@ -2863,6 +3086,40 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       <Receipt className="w-3 h-3 text-amber-400" />
                                       <span>View</span>
                                     </button>
+                                    {isRtoDeliveredStatus(sub.status) &&
+                                      sub.debitNoteNumber && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            try {
+                                              const vObj = vendors.find(
+                                                (v) =>
+                                                  v.id === sub.vendorId ||
+                                                  v.vendorId === sub.vendorId
+                                              );
+                                              await generateRtoDebitNotePDF({
+                                                subOrder: sub,
+                                                masterOrder: order,
+                                                settings,
+                                                vendorGstin: vObj?.gstin,
+                                              });
+                                              onShowToast(
+                                                `Downloaded RTO Debit Note PDF (${sub.debitNoteNumber})!`,
+                                                'success'
+                                              );
+                                            } catch {
+                                              onShowToast(
+                                                'Could not generate RTO Debit Note PDF.',
+                                                'error'
+                                              );
+                                            }
+                                          }}
+                                          className="h-7 px-2.5 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-700/70 text-rose-200 text-[11px] font-bold inline-flex items-center gap-1"
+                                        >
+                                          <Download className="w-3 h-3" />
+                                          <span>Download Debit Note (PDF)</span>
+                                        </button>
+                                      )}
                                     {enablePackagingVideo && sub.packingVideoUrl && (
                                       <button
                                         type="button"
@@ -3290,6 +3547,172 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         {/* ==================== TAB 3: ALL MASTER ORDERS, SUB-ORDERS & RTO ==================== */}
         {activeTab === 'orders' && (
           <div className="space-y-4">
+            {/* Monthly / Date-Range Bulk Buyer Tax Invoices Export & Print Bar */}
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-neutral-800 border border-neutral-700 flex items-center justify-center shrink-0">
+                    <Receipt className="w-4 h-4 text-[#E85D1A]" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-extrabold text-white">
+                        Monthly Buyer Bills Export / Print
+                      </h3>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                          monthlyConfirmedBuyerBills.length > 0
+                            ? 'bg-emerald-950/70 border-emerald-800/60 text-emerald-300'
+                            : 'bg-amber-950/80 border-amber-700/60 text-amber-300'
+                        }`}
+                      >
+                        {monthlyConfirmedBuyerBills.length} Confirmed Buyer{' '}
+                        {monthlyConfirmedBuyerBills.length === 1
+                          ? 'Invoice'
+                          : 'Invoices'}
+                        {monthlyConfirmedBuyerBills.length > 0
+                          ? ` · Total: ${formatRupees(monthlyConfirmedBillsTotal)}`
+                          : ''}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-400 mt-0.5">
+                      Bulk-export or print all confirmed GST Buyer Tax Invoices (
+                      <span className="font-mono text-neutral-300">
+                        HH/2627/...
+                      </span>
+                      ) for{' '}
+                      <strong className="text-neutral-200">
+                        {bulkBillsPeriodLabel}
+                      </strong>{' '}
+                      (1 bill per A4 page, sequential GST order).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      bulkBillsBusy !== null ||
+                      monthlyConfirmedBuyerBills.length === 0
+                    }
+                    onClick={() => void handleBulkBuyerBillsAction('download')}
+                    className="h-9 px-3.5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+                  >
+                    {bulkBillsBusy === 'download' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {bulkBillsBusy === 'download'
+                        ? 'Generating Combined PDF...'
+                        : 'Download All Month Bills (Combined PDF)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={
+                      bulkBillsBusy !== null ||
+                      monthlyConfirmedBuyerBills.length === 0
+                    }
+                    onClick={() => void handleBulkBuyerBillsAction('print')}
+                    className="h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-neutral-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    {bulkBillsBusy === 'print' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Printer className="w-3.5 h-3.5 text-[#E85D1A]" />
+                    )}
+                    <span>
+                      {bulkBillsBusy === 'print'
+                        ? 'Preparing Print...'
+                        : 'Print Month Bills'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-2.5 pt-2 border-t border-neutral-800/80">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="admin-bulk-bills-month"
+                    className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-400 inline-flex items-center gap-1"
+                  >
+                    <Calendar className="w-3 h-3 text-[#E85D1A]" />
+                    <span>Select Month</span>
+                  </label>
+                  <input
+                    id="admin-bulk-bills-month"
+                    type="month"
+                    value={bulkBillsMonth}
+                    onChange={(e) => {
+                      setBulkBillsMonth(e.target.value);
+                      if (bulkBillsFromDate || bulkBillsToDate) {
+                        setBulkBillsFromDate('');
+                        setBulkBillsToDate('');
+                      }
+                    }}
+                    className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="admin-bulk-bills-from"
+                    className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-400"
+                  >
+                    From Date (Optional)
+                  </label>
+                  <input
+                    id="admin-bulk-bills-from"
+                    type="date"
+                    value={bulkBillsFromDate}
+                    onChange={(e) => setBulkBillsFromDate(e.target.value)}
+                    className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="admin-bulk-bills-to"
+                    className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-400"
+                  >
+                    To Date (Optional)
+                  </label>
+                  <input
+                    id="admin-bulk-bills-to"
+                    type="date"
+                    value={bulkBillsToDate}
+                    onChange={(e) => setBulkBillsToDate(e.target.value)}
+                    className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
+
+                {(bulkBillsFromDate || bulkBillsToDate) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkBillsFromDate('');
+                      setBulkBillsToDate('');
+                    }}
+                    className="h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-bold text-neutral-200 transition cursor-pointer"
+                  >
+                    Reset to Month
+                  </button>
+                )}
+
+                {monthlyConfirmedBuyerBills.length === 0 && (
+                  <p className="text-[11px] font-semibold text-amber-300 bg-amber-950/80 border border-amber-700/60 px-3 py-1.5 rounded-xl ml-auto">
+                    No confirmed Buyer Tax Invoices found for{' '}
+                    {bulkBillsPeriodLabel} (unconfirmed &amp; cancelled orders
+                    are excluded).
+                  </p>
+                )}
+              </div>
+            </div>
+
             {/* Quick Status Filter Pills (Default: All Orders, Newest First) */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -3487,6 +3910,23 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             <span className="text-sm font-mono font-extrabold text-white">
                               {order.orderId}
                             </span>
+                            {(() => {
+                              const confirmedInvs = (order.subOrders || [])
+                                .map((s) => getSubOrderAssignedInvoice(s))
+                                .filter(Boolean);
+                              return confirmedInvs.length > 0 ? (
+                                <span className="px-2 py-0.5 rounded-md text-[10.5px] font-mono font-bold bg-neutral-800 text-neutral-200">
+                                  {confirmedInvs[0]}
+                                  {confirmedInvs.length > 1
+                                    ? ` (+${confirmedInvs.length - 1})`
+                                    : ''}
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-950/70 border border-amber-700/60 text-amber-300">
+                                  Invoice Pending
+                                </span>
+                              );
+                            })()}
                             {isOrderPendingConfirmation(order) && (
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-amber-950/80 border border-amber-700/70 text-amber-300 inline-flex items-center gap-1">
                                 <Clock className="w-2.5 h-2.5" />
@@ -3663,12 +4103,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                       {order.subOrders && order.subOrders.length > 0 && (
                         <div className="space-y-2 pt-2 border-t border-neutral-800">
                           {order.subOrders.map((sub, subIdx) => {
-                            const subSnap = ensureSubOrderInvoiceSnapshot(
-                              sub,
-                              order,
-                              settings,
-                              subIdx + 1
-                            );
+                            const assignedBuyerInv =
+                              getSubOrderAssignedInvoice(sub);
+                            const subSnap = assignedBuyerInv
+                              ? ensureSubOrderInvoiceSnapshot(
+                                  sub,
+                                  order,
+                                  settings,
+                                  subIdx + 1
+                                )
+                              : null;
                             const subIsRto = isRtoStatus(sub.status);
                             return (
                               <div
@@ -3685,8 +4129,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       {sub.subOrderId}
                                     </span>
                                     <span className="text-[11px] font-mono font-bold text-neutral-300 ml-2">
-                                      (Buyer: {sub.buyerInvoiceNo || subSnap.invoiceNumber}
-                                      {sub.vendorInvoiceNo ? ` · Vendor: ${sub.vendorInvoiceNo}` : ''}
+                                      (Buyer:{' '}
+                                      {assignedBuyerInv ? (
+                                        assignedBuyerInv
+                                      ) : (
+                                        <span className="text-amber-300">
+                                          Invoice Pending
+                                        </span>
+                                      )}
+                                      {assignedBuyerInv && sub.vendorInvoiceNo
+                                        ? ` · Vendor: ${sub.vendorInvoiceNo}`
+                                        : ''}
                                       {sub.poRefNo ? ` · ${sub.poRefNo}` : ''})
                                     </span>
                                     <span className="text-xs font-bold text-white ml-2">
@@ -3703,6 +4156,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         {sub.status}
                                       </span>
                                     )}
+                                    {isRtoDeliveredStatus(sub.status) &&
+                                      sub.debitNoteNumber && (
+                                        <span className="ml-2 px-2 py-0.5 rounded bg-rose-950 border border-rose-700/70 text-rose-200 text-[10px] font-mono font-bold">
+                                          DN: {sub.debitNoteNumber}
+                                        </span>
+                                      )}
                                     {sub.status === 'Cancelled' && (
                                       <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase">
                                         {sub.cancellationReason || 'Cancelled'}
@@ -3769,7 +4228,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         ))}
                                       </select>
                                     )}
-                                    {sub.status === 'RTO Received' &&
+                                    {(sub.status === 'RTO Received' ||
+                                      isRtoDeliveredStatus(sub.status)) &&
                                       onRestockSubOrder && (
                                         <button
                                           type="button"
@@ -3818,17 +4278,28 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       )}
                                     <button
                                       type="button"
+                                      disabled={!subSnap}
+                                      title={
+                                        subSnap
+                                          ? `Download Buyer Tax Invoice PDF (${assignedBuyerInv})`
+                                          : 'Tax Invoice will be generated after vendor confirms stock'
+                                      }
                                       onClick={() => {
+                                        if (!subSnap) return;
                                         generateInvoicePDF(subSnap);
                                         onShowToast(
                                           `Downloaded Buyer Tax Invoice PDF (${subSnap.invoiceNumber})!`,
                                           'success'
                                         );
                                       }}
-                                      className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[11px] font-bold inline-flex items-center gap-1"
                                     >
                                       <Download className="w-3 h-3 text-[#E85D1A]" />
-                                      <span>Buyer Tax Invoice</span>
+                                      <span>
+                                        {assignedBuyerInv
+                                          ? 'Buyer Tax Invoice'
+                                          : 'Invoice Pending'}
+                                      </span>
                                     </button>
                                     <button
                                       type="button"
@@ -3866,7 +4337,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={!assignedBuyerInv}
+                                      title={
+                                        assignedBuyerInv
+                                          ? `Download Invoice to Vendor PDF (${sub.vendorInvoiceNo || sub.subOrderId})`
+                                          : 'Vendor Invoice will be generated after vendor confirms stock'
+                                      }
                                       onClick={() => {
+                                        if (!assignedBuyerInv) return;
                                         const vObj = vendors.find(
                                           (v) =>
                                             v.id === sub.vendorId ||
@@ -3879,15 +4357,53 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                           vendorGstin: vObj?.gstin,
                                         });
                                         onShowToast(
-                                          `Downloaded Invoice to Vendor PDF (${sub.subOrderId})!`,
+                                          `Downloaded Invoice to Vendor PDF (${sub.vendorInvoiceNo || sub.subOrderId})!`,
                                           'success'
                                         );
                                       }}
-                                      className="h-7 px-2.5 rounded-lg bg-indigo-900/80 hover:bg-indigo-800 text-indigo-200 text-[11px] font-bold inline-flex items-center gap-1"
+                                      className="h-7 px-2.5 rounded-lg bg-indigo-900/80 hover:bg-indigo-800 disabled:opacity-45 disabled:cursor-not-allowed text-indigo-200 text-[11px] font-bold inline-flex items-center gap-1"
                                     >
                                       <Download className="w-3 h-3" />
-                                      <span>Invoice to Vendor</span>
+                                      <span>
+                                        {assignedBuyerInv
+                                          ? 'Invoice to Vendor'
+                                          : 'Invoice Pending'}
+                                      </span>
                                     </button>
+                                    {isRtoDeliveredStatus(sub.status) &&
+                                      sub.debitNoteNumber && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            try {
+                                              const vObj = vendors.find(
+                                                (v) =>
+                                                  v.id === sub.vendorId ||
+                                                  v.vendorId === sub.vendorId
+                                              );
+                                              await generateRtoDebitNotePDF({
+                                                subOrder: sub,
+                                                masterOrder: order,
+                                                settings,
+                                                vendorGstin: vObj?.gstin,
+                                              });
+                                              onShowToast(
+                                                `Downloaded RTO Debit Note PDF (${sub.debitNoteNumber})!`,
+                                                'success'
+                                              );
+                                            } catch {
+                                              onShowToast(
+                                                'Could not generate RTO Debit Note PDF.',
+                                                'error'
+                                              );
+                                            }
+                                          }}
+                                          className="h-7 px-2.5 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-700/70 text-rose-200 text-[11px] font-bold inline-flex items-center gap-1"
+                                        >
+                                          <Download className="w-3 h-3" />
+                                          <span>Download Debit Note (PDF)</span>
+                                        </button>
+                                      )}
                                     <button
                                       type="button"
                                       onClick={() => {

@@ -19,20 +19,31 @@ export const RTO_REASON_PRESETS = [
   'Other',
 ] as const;
 
+export function isRtoDeliveredStatus(
+  status?: OrderStatus | SubOrderStatus | string
+): boolean {
+  return status === 'RTO Delivered' || status === 'Return Delivered';
+}
+
 export function isZeroCommissionStatus(
   status?: OrderStatus | SubOrderStatus | string
 ): boolean {
   return (
     status === 'Cancelled' ||
     status === 'RTO Initiated' ||
-    status === 'RTO Received'
+    status === 'RTO Received' ||
+    isRtoDeliveredStatus(status)
   );
 }
 
 export function isRtoStatus(
   status?: OrderStatus | SubOrderStatus | string
 ): boolean {
-  return status === 'RTO Initiated' || status === 'RTO Received';
+  return (
+    status === 'RTO Initiated' ||
+    status === 'RTO Received' ||
+    isRtoDeliveredStatus(status)
+  );
 }
 
 export function roundCurrency(value: number): number {

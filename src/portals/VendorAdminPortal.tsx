@@ -69,6 +69,7 @@ import {
 import {
   getSubOrderVendorBaseTotal,
   isOrderItemAvailable,
+  isRtoDeliveredStatus,
   isRtoStatus,
   RTO_REASON_PRESETS,
 } from '../services/commissionService';
@@ -84,6 +85,7 @@ import {
   generateInvoicePDF,
   generateInvoiceToVendorPDF,
   generatePickupChallanPDF,
+  generateRtoDebitNotePDF,
   generateVendorDispatchSlipPDF,
 } from '../services/invoiceService';
 import {
@@ -151,6 +153,8 @@ interface VendorAdminPortalProps {
     recalculatedCodBalance: number;
     nextStatus?: SubOrderStatus;
     awbNumber?: string;
+    buyerInvoiceNo?: string;
+    vendorInvoiceNo?: string;
     updatedItems?: OrderItem[];
   }>;
   onUpdateVendorOrderStatus: (
@@ -1910,7 +1914,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   </p>
                 </div>
               ) : (
-                displayedSubOrders.map(({ masterOrder, subOrder: rawSubOrder }, subIdx) => {
+                displayedSubOrders.map(({ masterOrder, subOrder: rawSubOrder }) => {
                   const localConfirmedPatch =
                     localConfirmedSubOrders[rawSubOrder.subOrderId];
                   const subOrder: VendorSubOrder = localConfirmedPatch
@@ -1951,12 +1955,18 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         subOrder.status === 'Delivered')
                     : isStep2Unlocked;
 
-                  const vendorInvoiceSnap = ensureSubOrderInvoiceSnapshot(
-                    subOrder,
-                    masterOrder,
-                    settings,
-                    subIdx + 1
-                  );
+                  const assignedBuyerInv =
+                    isStockConfirmed && !isSubCancelled
+                      ? String(
+                          subOrder.buyerInvoiceNo ||
+                            subOrder.invoiceNumber ||
+                            ''
+                        ).trim()
+                      : '';
+                  const assignedVendorInv =
+                    isStockConfirmed && !isSubCancelled
+                      ? String(subOrder.vendorInvoiceNo || '').trim()
+                      : '';
                   const uploadProgress = videoUploadingMap[subOrder.subOrderId];
                   const isConfirmingStock = Boolean(
                     confirmingStockMap[subOrder.subOrderId]
@@ -2051,6 +2061,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           grandTotal: res.recalculatedGrandTotal,
                           codBalanceToCollect: res.recalculatedCodBalance,
                           awbNumber: res.awbNumber ?? subOrder.awbNumber,
+                          invoiceNumber:
+                            res.buyerInvoiceNo ?? subOrder.invoiceNumber,
+                          buyerInvoiceNo:
+                            res.buyerInvoiceNo || subOrder.buyerInvoiceNo,
+                          vendorInvoiceNo:
+                            res.vendorInvoiceNo || subOrder.vendorInvoiceNo,
                           cancellationReason: res.allUnavailable
                             ? 'Cancelled (Out of Stock)'
                             : undefined,
@@ -2150,9 +2166,24 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                             </span>
                             <span className="text-[11px] font-mono font-semibold text-slate-500">
                               Master: {subOrder.masterOrderId} · Inv:{' '}
-                              {subOrder.vendorInvoiceNo || vendorInvoiceSnap.invoiceNumber}
+                              {assignedBuyerInv ? (
+                                <span className="text-slate-700 font-bold">
+                                  {assignedBuyerInv}
+                                  {assignedVendorInv ? ` · ${assignedVendorInv}` : ''}
+                                </span>
+                              ) : (
+                                <span className="text-amber-700 font-bold">
+                                  Invoice Pending
+                                </span>
+                              )}
                               {subOrder.poRefNo ? ` · ${subOrder.poRefNo}` : ''}
                             </span>
+                            {isRtoDeliveredStatus(subOrder.status) &&
+                              subOrder.debitNoteNumber && (
+                                <span className="inline-flex items-center gap-1 text-[10.5px] font-mono font-extrabold px-2 py-0.5 rounded-full bg-rose-100 border border-rose-200 text-rose-800">
+                                  DN: {subOrder.debitNoteNumber}
+                                </span>
+                              )}
                             {subOrder.holdVideoForClaim && (
                               <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
                                 <ShieldAlert className="w-3 h-3" />
@@ -2760,7 +2791,14 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
 
                                 <button
                                   type="button"
+                                  disabled={!assignedBuyerInv}
+                                  title={
+                                    assignedBuyerInv
+                                      ? `Download Invoice to Vendor (${assignedVendorInv || assignedBuyerInv})`
+                                      : 'Invoice Pending — confirm stock first'
+                                  }
                                   onClick={async () => {
+                                    if (!assignedBuyerInv) return;
                                     try {
                                       await generateInvoiceToVendorPDF({
                                         subOrder: effectiveSubOrder,
@@ -2769,7 +2807,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                         vendorGstin: activeVendor.gstin,
                                       });
                                       onShowToast(
-                                        `Downloaded Invoice to Vendor PDF (${subOrder.subOrderId})!`,
+                                        `Downloaded Invoice to Vendor PDF (${assignedVendorInv || subOrder.subOrderId})!`,
                                         'success'
                                       );
                                     } catch {
@@ -2779,15 +2817,26 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                       );
                                     }
                                   }}
-                                  className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                  className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                                 >
                                   <Download className="w-3.5 h-3.5" />
-                                  <span>Invoice to Vendor (PDF)</span>
+                                  <span>
+                                    {assignedBuyerInv
+                                      ? 'Invoice to Vendor (PDF)'
+                                      : 'Invoice Pending'}
+                                  </span>
                                 </button>
 
                                 <button
                                   type="button"
+                                  disabled={!assignedBuyerInv}
+                                  title={
+                                    assignedBuyerInv
+                                      ? `Download Buyer Tax Invoice (${assignedBuyerInv})`
+                                      : 'Invoice Pending — confirm stock first'
+                                  }
                                   onClick={async () => {
+                                    if (!assignedBuyerInv) return;
                                     try {
                                       const buyerSnap = ensureSubOrderInvoiceSnapshot(
                                         effectiveSubOrder,
@@ -2799,7 +2848,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                         hideBuyerPhone: true,
                                       });
                                       onShowToast(
-                                        `Downloaded Buyer Tax Invoice PDF (${subOrder.subOrderId})!`,
+                                        `Downloaded Buyer Tax Invoice PDF (${assignedBuyerInv})!`,
                                         'success'
                                       );
                                     } catch {
@@ -2809,10 +2858,14 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                       );
                                     }
                                   }}
-                                  className="h-9 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                  className="h-9 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                                 >
                                   <Download className="w-3.5 h-3.5" />
-                                  <span>Buyer Tax Invoice (PDF)</span>
+                                  <span>
+                                    {assignedBuyerInv
+                                      ? 'Buyer Tax Invoice (PDF)'
+                                      : 'Invoice Pending'}
+                                  </span>
                                 </button>
 
                                 {activeDispatchMode !== 'courier_label' && (
@@ -3154,6 +3207,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                     nextStatus:
                                       subOrder.status === 'RTO Initiated'
                                         ? 'RTO Received'
+                                        : subOrder.status === 'RTO Received'
+                                        ? 'RTO Delivered'
+                                        : subOrder.status === 'RTO Delivered'
+                                        ? 'RTO Delivered'
                                         : 'RTO Initiated',
                                   });
                                 }}
@@ -3168,13 +3225,46 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   {subOrder.status === 'RTO Initiated'
                                     ? 'Mark RTO Received'
                                     : subOrder.status === 'RTO Received'
+                                    ? 'Mark RTO Delivered'
+                                    : isRtoDeliveredStatus(subOrder.status)
                                     ? 'Update RTO Reason'
                                     : 'Mark RTO Initiated'}
                                 </span>
                               </button>
                             )}
 
-                            {subOrder.status === 'RTO Received' &&
+                            {isRtoDeliveredStatus(subOrder.status) &&
+                              subOrder.debitNoteNumber && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    try {
+                                      await generateRtoDebitNotePDF({
+                                        subOrder,
+                                        masterOrder,
+                                        settings,
+                                        vendorGstin: activeVendor.gstin,
+                                      });
+                                      onShowToast(
+                                        `Downloaded RTO Debit Note PDF (${subOrder.debitNoteNumber})!`,
+                                        'success'
+                                      );
+                                    } catch {
+                                      onShowToast(
+                                        'Could not generate RTO Debit Note PDF. Please try again.',
+                                        'error'
+                                      );
+                                    }
+                                  }}
+                                  className="h-9 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Download Debit Note (PDF)</span>
+                                </button>
+                              )}
+
+                            {(subOrder.status === 'RTO Received' ||
+                              isRtoDeliveredStatus(subOrder.status)) &&
                               onRestockSubOrder && (
                                 <button
                                   type="button"
@@ -4125,6 +4215,9 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 >
                   <option value="RTO Initiated">RTO Initiated</option>
                   <option value="RTO Received">RTO Received</option>
+                  <option value="RTO Delivered">
+                    RTO Delivered (Return Delivered)
+                  </option>
                 </select>
               </div>
 
