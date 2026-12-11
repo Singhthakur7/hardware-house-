@@ -102,7 +102,10 @@ import {
   formatRupees,
   openExternalSafe,
 } from '../services/storeService';
-import { getNextVendorCode } from '../services/marketplaceService';
+import {
+  getNextVendorCode,
+  marketplaceService,
+} from '../services/marketplaceService';
 import {
   getSubOrderVendorBaseTotal,
   isOrderItemAvailable,
@@ -715,12 +718,70 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [confirmDeleteProduct, setConfirmDeleteProduct] =
     useState<Product | null>(null);
 
-  // --- Orders Filter, Courier/AWB & RTO Prompt State ---
+  // --- Orders Filter, Live Sync, Courier/AWB & RTO Prompt State ---
   const [orderVendorFilter, setOrderVendorFilter] = useState('all');
   const [orderStatusFilter, setOrderStatusFilter] = useState<
-    'all' | 'rto' | OrderStatus
+    | 'all'
+    | 'pending_confirmation'
+    | 'confirmed_ready'
+    | 'dispatched'
+    | 'delivered'
+    | 'cancelled'
+    | 'rto'
+    | OrderStatus
   >('all');
   const [orderSearch, setOrderSearch] = useState('');
+  const [ordersRefreshing, setOrdersRefreshing] = useState(false);
+
+  const handleRefreshOrdersNow = useCallback(async (silent = false) => {
+    if (!silent) setOrdersRefreshing(true);
+    try {
+      await marketplaceService.refreshLiveData();
+    } finally {
+      if (!silent) setOrdersRefreshing(false);
+    }
+  }, []);
+
+  // Keep Super Admin orders synced immediately on login, tab switch, focus, and short poll
+  // so newly placed orders appear instantly even before any vendor confirms stock
+  useEffect(() => {
+    if (!isAuthed) return;
+    if (
+      activeTab === 'orders' ||
+      activeTab === 'dashboard' ||
+      activeTab === 'bills'
+    ) {
+      void marketplaceService.refreshLiveData();
+    }
+  }, [isAuthed, activeTab]);
+
+  useEffect(() => {
+    if (!isAuthed) return;
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void marketplaceService.refreshLiveData();
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    const pollInterval =
+      activeTab === 'orders' || activeTab === 'dashboard'
+        ? window.setInterval(() => {
+            if (document.visibilityState === 'visible') {
+              void marketplaceService.refreshLiveData();
+            }
+          }, 10000)
+        : null;
+
+    return () => {
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+      if (pollInterval !== null) {
+        window.clearInterval(pollInterval);
+      }
+    };
+  }, [isAuthed, activeTab]);
   const [courierDrafts, setCourierDrafts] = useState<
     Record<
       string,
@@ -1181,11 +1242,25 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     return map;
   }, [orders, vendors]);
 
-  // Master Order Lookup Results
+  // Sort all Master Orders strictly newest-first (createdAt DESC, fallback OD numeric suffix DESC)
+  const sortedOrders = useMemo(() => {
+    const parseOdSeq = (id?: string): number => {
+      const m = String(id || '').match(/^OD0*(\d+)$/i);
+      return m ? parseInt(m[1], 10) : 0;
+    };
+    return [...orders].sort((a, b) => {
+      const timeA = Date.parse(a.createdAt || '') || 0;
+      const timeB = Date.parse(b.createdAt || '') || 0;
+      if (timeB !== timeA) return timeB - timeA;
+      return parseOdSeq(b.orderId || b.id) - parseOdSeq(a.orderId || a.id);
+    });
+  }, [orders]);
+
+  // Master Order Lookup Results (newest first; includes unconfirmed orders immediately)
   const masterLookupOrders = useMemo(() => {
     const q = masterOrderQuery.trim().toLowerCase();
-    if (!q) return orders.slice(0, 8);
-    return orders.filter(
+    if (!q) return sortedOrders.slice(0, 8);
+    return sortedOrders.filter(
       (o) =>
         (o.id || '').toLowerCase().includes(q) ||
         (o.invoiceNumber || '').toLowerCase().includes(q) ||
@@ -1198,7 +1273,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             (s.vendorName || '').toLowerCase().includes(q)
         )
     );
-  }, [orders, masterOrderQuery]);
+  }, [sortedOrders, masterOrderQuery]);
 
   // --- Filtered Vendors ---
   const filteredVendors = useMemo(() => {
@@ -1253,34 +1328,141 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     prodApprovalFilter,
   ]);
 
+  const isSubOrderPendingVendorConfirmation = useCallback(
+    (sub: VendorSubOrder): boolean =>
+      !sub.stockConfirmed && (sub.status === 'New Order' || !sub.status),
+    []
+  );
+
+  const isOrderPendingConfirmation = useCallback(
+    (o: Order): boolean => {
+      if (
+        o.orderStatus === 'Cancelled' ||
+        isRtoStatus(o.orderStatus) ||
+        o.orderStatus === 'Delivered'
+      ) {
+        return false;
+      }
+      const subs = o.subOrders || [];
+      if (subs.length > 0) {
+        return subs.some((s) => isSubOrderPendingVendorConfirmation(s));
+      }
+      return o.orderStatus === 'Pending';
+    },
+    [isSubOrderPendingVendorConfirmation]
+  );
+
+  const isOrderConfirmedReady = useCallback(
+    (o: Order): boolean => {
+      if (
+        o.orderStatus === 'Cancelled' ||
+        isRtoStatus(o.orderStatus) ||
+        o.orderStatus === 'Delivered' ||
+        o.orderStatus === 'Shipped'
+      ) {
+        return false;
+      }
+      const subs = o.subOrders || [];
+      if (subs.length > 0) {
+        return subs.some(
+          (s) =>
+            Boolean(s.stockConfirmed) ||
+            s.status === 'Packed' ||
+            s.status === 'Ready for Dispatch' ||
+            s.status === 'Pending Video Approval'
+        );
+      }
+      return o.orderStatus === 'Confirmed' || o.orderStatus === 'Packed';
+    },
+    []
+  );
+
+  const isOrderDispatched = useCallback((o: Order): boolean => {
+    if (o.orderStatus === 'Cancelled' || isRtoStatus(o.orderStatus)) {
+      return false;
+    }
+    return (
+      o.orderStatus === 'Shipped' ||
+      (o.subOrders || []).some((s) => s.status === 'In Transit')
+    );
+  }, []);
+
+  const isOrderDelivered = useCallback((o: Order): boolean => {
+    const subs = o.subOrders || [];
+    return (
+      o.orderStatus === 'Delivered' ||
+      (subs.length > 0 && subs.every((s) => s.status === 'Delivered'))
+    );
+  }, []);
+
+  const isOrderCancelled = useCallback((o: Order): boolean => {
+    const subs = o.subOrders || [];
+    return (
+      o.orderStatus === 'Cancelled' ||
+      (subs.length > 0 && subs.every((s) => s.status === 'Cancelled'))
+    );
+  }, []);
+
   const rtoOrdersCount = useMemo(() => {
-    return orders.filter(
+    return sortedOrders.filter(
       (o) =>
         isRtoStatus(o.orderStatus) ||
         (o.subOrders || []).some((s) => isRtoStatus(s.status))
     ).length;
-  }, [orders]);
+  }, [sortedOrders]);
 
-  // --- Filtered Orders ---
+  const orderFilterCounts = useMemo(
+    () => ({
+      all: sortedOrders.length,
+      pending_confirmation: sortedOrders.filter(isOrderPendingConfirmation)
+        .length,
+      confirmed_ready: sortedOrders.filter(isOrderConfirmedReady).length,
+      dispatched: sortedOrders.filter(isOrderDispatched).length,
+      delivered: sortedOrders.filter(isOrderDelivered).length,
+      cancelled: sortedOrders.filter(isOrderCancelled).length,
+      rto: rtoOrdersCount,
+    }),
+    [
+      sortedOrders,
+      isOrderPendingConfirmation,
+      isOrderConfirmedReady,
+      isOrderDispatched,
+      isOrderDelivered,
+      isOrderCancelled,
+      rtoOrdersCount,
+    ]
+  );
+
+  // --- Filtered Orders (Newest First; NEVER hides unconfirmed orders in All Orders) ---
   const filteredOrders = useMemo(() => {
     const q = orderSearch.trim().toLowerCase();
-    return orders.filter((o) => {
+    return sortedOrders.filter((o) => {
       if (orderStatusFilter === 'rto') {
         const hasRto =
           isRtoStatus(o.orderStatus) ||
           (o.subOrders || []).some((s) => isRtoStatus(s.status));
         if (!hasRto) return false;
+      } else if (orderStatusFilter === 'pending_confirmation') {
+        if (!isOrderPendingConfirmation(o)) return false;
+      } else if (orderStatusFilter === 'confirmed_ready') {
+        if (!isOrderConfirmedReady(o)) return false;
+      } else if (orderStatusFilter === 'dispatched') {
+        if (!isOrderDispatched(o)) return false;
+      } else if (orderStatusFilter === 'delivered') {
+        if (!isOrderDelivered(o)) return false;
+      } else if (orderStatusFilter === 'cancelled') {
+        if (!isOrderCancelled(o)) return false;
       } else if (
         orderStatusFilter !== 'all' &&
         o.orderStatus !== orderStatusFilter
       ) {
         return false;
       }
-      if (
-        orderVendorFilter !== 'all' &&
-        !(o.items || []).some((i) => i.vendorId === orderVendorFilter)
-      ) {
-        return false;
+      if (orderVendorFilter !== 'all') {
+        const matchesVendor =
+          (o.items || []).some((i) => i.vendorId === orderVendorFilter) ||
+          (o.subOrders || []).some((s) => s.vendorId === orderVendorFilter);
+        if (!matchesVendor) return false;
       }
       if (!q) return true;
       return (
@@ -1292,7 +1474,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         )
       );
     });
-  }, [orders, orderStatusFilter, orderVendorFilter, orderSearch]);
+  }, [
+    sortedOrders,
+    orderStatusFilter,
+    orderVendorFilter,
+    orderSearch,
+    isOrderPendingConfirmation,
+    isOrderConfirmedReady,
+    isOrderDispatched,
+    isOrderDelivered,
+    isOrderCancelled,
+  ]);
 
   const handleConfirmRtoStatus = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -2623,8 +2815,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                   </div>
                                   <span
                                     className={`px-2 py-0.5 rounded text-[10px] font-extrabold ${
-                                      sub.status === 'Ready for Dispatch' ||
-                                      sub.status === 'Delivered'
+                                      isSubOrderPendingVendorConfirmation(sub)
+                                        ? 'bg-amber-950/80 text-amber-300 border border-amber-700/70'
+                                        : sub.status === 'Ready for Dispatch' ||
+                                          sub.status === 'Delivered'
                                         ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
                                         : sub.status ===
                                           'Pending Video Approval'
@@ -2634,7 +2828,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         : 'bg-neutral-800 text-neutral-300'
                                     }`}
                                   >
-                                    {sub.status}
+                                    {isSubOrderPendingVendorConfirmation(sub)
+                                      ? 'Pending Vendor Confirmation'
+                                      : sub.status}
                                   </span>
                                 </div>
 
@@ -3094,30 +3290,95 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         {/* ==================== TAB 3: ALL MASTER ORDERS, SUB-ORDERS & RTO ==================== */}
         {activeTab === 'orders' && (
           <div className="space-y-4">
-            {/* Quick Orders vs RTO Filter Bar */}
-            <div className="flex flex-wrap items-center gap-2">
+            {/* Quick Status Filter Pills (Default: All Orders, Newest First) */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {(
+                  [
+                    {
+                      id: 'all',
+                      label: `All Orders (${orderFilterCounts.all})`,
+                      activeCls: 'bg-white text-neutral-950',
+                      idleCls:
+                        'bg-neutral-900 border border-neutral-800 text-neutral-300 hover:text-white',
+                    },
+                    {
+                      id: 'pending_confirmation',
+                      label: `Pending Confirmation (${orderFilterCounts.pending_confirmation})`,
+                      activeCls:
+                        'bg-amber-500 text-slate-950 shadow-md shadow-amber-500/20',
+                      idleCls:
+                        'bg-amber-950/80 border border-amber-700/60 text-amber-300 hover:bg-amber-900/80',
+                    },
+                    {
+                      id: 'confirmed_ready',
+                      label: `Confirmed / AWB Ready (${orderFilterCounts.confirmed_ready})`,
+                      activeCls: 'bg-emerald-600 text-white',
+                      idleCls:
+                        'bg-emerald-950/70 border border-emerald-800/60 text-emerald-300 hover:bg-emerald-900/80',
+                    },
+                    {
+                      id: 'dispatched',
+                      label: `Dispatched (${orderFilterCounts.dispatched})`,
+                      activeCls: 'bg-sky-600 text-white',
+                      idleCls:
+                        'bg-neutral-900 border border-neutral-800 text-sky-300 hover:text-white',
+                    },
+                    {
+                      id: 'delivered',
+                      label: `Delivered (${orderFilterCounts.delivered})`,
+                      activeCls: 'bg-emerald-700 text-white',
+                      idleCls:
+                        'bg-neutral-900 border border-neutral-800 text-neutral-300 hover:text-white',
+                    },
+                    {
+                      id: 'cancelled',
+                      label: `Cancelled (${orderFilterCounts.cancelled})`,
+                      activeCls: 'bg-rose-600 text-white',
+                      idleCls:
+                        'bg-rose-950/60 border border-rose-800/60 text-rose-300 hover:bg-rose-900',
+                    },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setOrderStatusFilter(pill.id)}
+                    className={`h-9 px-3.5 rounded-xl text-xs font-bold transition ${
+                      orderStatusFilter === pill.id
+                        ? pill.activeCls
+                        : pill.idleCls
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setOrderStatusFilter('rto')}
+                  className={`h-9 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
+                    orderStatusFilter === 'rto'
+                      ? 'bg-orange-600 text-white shadow-md shadow-orange-600/25'
+                      : 'bg-orange-950/60 border border-orange-800/70 text-orange-300 hover:bg-orange-950'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>RTO Orders ({rtoOrdersCount})</span>
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => setOrderStatusFilter('all')}
-                className={`h-9 px-3.5 rounded-xl text-xs font-bold transition ${
-                  orderStatusFilter === 'all'
-                    ? 'bg-white text-neutral-950'
-                    : 'bg-neutral-900 border border-neutral-800 text-neutral-300 hover:text-white'
-                }`}
+                disabled={ordersRefreshing}
+                onClick={() => void handleRefreshOrdersNow(false)}
+                className="h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs font-bold text-neutral-200 inline-flex items-center gap-1.5 disabled:opacity-50 transition"
               >
-                All Orders ({orders.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setOrderStatusFilter('rto')}
-                className={`h-9 px-3.5 rounded-xl text-xs font-extrabold inline-flex items-center gap-1.5 transition ${
-                  orderStatusFilter === 'rto'
-                    ? 'bg-orange-600 text-white shadow-md shadow-orange-600/25'
-                    : 'bg-orange-950/60 border border-orange-800/70 text-orange-300 hover:bg-orange-950'
-                }`}
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span>RTO Orders ({rtoOrdersCount})</span>
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-[#E85D1A] ${
+                    ordersRefreshing ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>{ordersRefreshing ? 'Refreshing...' : 'Refresh'}</span>
               </button>
             </div>
 
@@ -3149,12 +3410,27 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   value={orderStatusFilter}
                   onChange={(e) =>
                     setOrderStatusFilter(
-                      e.target.value as 'all' | 'rto' | OrderStatus
+                      e.target.value as
+                        | 'all'
+                        | 'pending_confirmation'
+                        | 'confirmed_ready'
+                        | 'dispatched'
+                        | 'delivered'
+                        | 'cancelled'
+                        | 'rto'
+                        | OrderStatus
                     )
                   }
                   className="h-10 px-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white"
                 >
                   <option value="all">Order Status: All</option>
+                  <option value="pending_confirmation">
+                    Pending Vendor Confirmation
+                  </option>
+                  <option value="confirmed_ready">Confirmed / AWB Ready</option>
+                  <option value="dispatched">Dispatched</option>
+                  <option value="delivered">Delivered</option>
+                  <option value="cancelled">Cancelled</option>
                   <option value="rto">RTO Orders Only</option>
                   {ORDER_STATUSES.map((s) => (
                     <option key={s} value={s}>
@@ -3179,7 +3455,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 <p className="text-sm font-semibold text-neutral-400">
                   {orderStatusFilter === 'rto'
                     ? 'No RTO orders found.'
-                    : 'No orders yet.'}
+                    : orderStatusFilter === 'pending_confirmation'
+                    ? 'No orders awaiting vendor confirmation.'
+                    : orderStatusFilter === 'all'
+                    ? 'No orders yet.'
+                    : 'No orders match the selected filter.'}
                 </p>
               </div>
             ) : (
@@ -3207,6 +3487,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             <span className="text-sm font-mono font-extrabold text-white">
                               {order.orderId}
                             </span>
+                            {isOrderPendingConfirmation(order) && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-amber-950/80 border border-amber-700/70 text-amber-300 inline-flex items-center gap-1">
+                                <Clock className="w-2.5 h-2.5" />
+                                Pending Vendor Confirmation
+                              </span>
+                            )}
                             {masterIsRto && (
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-black uppercase bg-gradient-to-r from-red-600 to-orange-600 text-white inline-flex items-center gap-1">
                                 <RotateCcw className="w-2.5 h-2.5" />
@@ -3406,6 +3692,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                     <span className="text-xs font-bold text-white ml-2">
                                       [{sub.vendorCode}] {sub.vendorName}
                                     </span>
+                                    {isSubOrderPendingVendorConfirmation(sub) && (
+                                      <span className="ml-2 px-2 py-0.5 rounded bg-amber-950/80 border border-amber-700/70 text-amber-300 text-[10px] font-black uppercase inline-flex items-center gap-1">
+                                        <Clock className="w-2.5 h-2.5" />
+                                        Pending Vendor Confirmation
+                                      </span>
+                                    )}
                                     {subIsRto && (
                                       <span className="ml-2 px-1.5 py-0.5 rounded bg-orange-600 text-white text-[10px] font-black uppercase">
                                         {sub.status}

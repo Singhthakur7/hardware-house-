@@ -2148,11 +2148,23 @@ export const marketplaceService = {
           string,
           Array<Record<string, unknown>>
         >();
-        subOrderRows.forEach((sr) => {
-          const refKey = String(sr.master_order_ref || sr.master_order_id || '');
-          const list = subOrdersByMaster.get(refKey) || [];
+        const pushSubForKey = (key: string, sr: Record<string, unknown>) => {
+          const cleanKey = key.trim();
+          if (!cleanKey) return;
+          const list = subOrdersByMaster.get(cleanKey) || [];
+          const srId = String(sr.id || sr.sub_order_id || '');
+          if (
+            srId &&
+            list.some((existing) => String(existing.id || existing.sub_order_id || '') === srId)
+          ) {
+            return;
+          }
           list.push(sr);
-          subOrdersByMaster.set(refKey, list);
+          subOrdersByMaster.set(cleanKey, list);
+        };
+        subOrderRows.forEach((sr) => {
+          pushSubForKey(String(sr.master_order_ref || ''), sr);
+          pushSubForKey(String(sr.master_order_id || ''), sr);
         });
 
         const masterRows = Array.isArray(masterOrdersRes.data)
@@ -2170,7 +2182,9 @@ export const marketplaceService = {
           const byCode =
             byUuid.length > 0
               ? byUuid
-              : subOrdersByMaster.get(String(mr.master_order_id || '')) || [];
+              : subOrdersByMaster.get(
+                  String(mr.master_order_number || mr.master_order_id || '')
+                ) || [];
           return mapMasterAndSubOrdersToOrder(
             mr,
             byCode,
@@ -2244,6 +2258,10 @@ export const marketplaceService = {
       refreshSubscribers.delete(fetchAllLive);
       supabase.removeChannel(channel);
     };
+  },
+
+  async refreshLiveData(): Promise<void> {
+    await awaitLiveRefresh();
   },
 
   // --- VENDORS CRUD ---
