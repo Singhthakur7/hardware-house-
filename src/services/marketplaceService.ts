@@ -311,6 +311,59 @@ export function resolveVendorCode(
   return `V${String(fallbackIndex).padStart(3, '0')}`;
 }
 
+const VENDOR_BANK_LOCAL_KEY = 'hh_vendor_bank_details_v1';
+
+interface VendorBankLocalFields {
+  bankAccountHolder?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+  bankUpiId?: string;
+}
+
+function readLocalVendorBankMap(): Record<string, VendorBankLocalFields> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(VENDOR_BANK_LOCAL_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalVendorBankEntry(
+  vendorId: string,
+  entry: VendorBankLocalFields
+): void {
+  if (typeof window === 'undefined' || !vendorId) return;
+  try {
+    const map = readLocalVendorBankMap();
+    map[vendorId] = {
+      ...(map[vendorId] || {}),
+      ...entry,
+    };
+    window.localStorage.setItem(VENDOR_BANK_LOCAL_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function clearLocalVendorBankEntry(vendorId: string): void {
+  if (typeof window === 'undefined' || !vendorId) return;
+  try {
+    const map = readLocalVendorBankMap();
+    if (vendorId in map) {
+      delete map[vendorId];
+      window.localStorage.setItem(VENDOR_BANK_LOCAL_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function normalizeVendor(
   raw: Partial<Vendor> & {
     id?: string;
@@ -320,6 +373,12 @@ export function normalizeVendor(
     owner_name?: string;
     whatsapp_number?: string;
     pickup_pincode?: string;
+    bank_account_holder?: string | null;
+    bank_name?: string | null;
+    bank_account_number?: string | null;
+    bank_ifsc?: string | null;
+    bank_branch?: string | null;
+    bank_upi_id?: string | null;
     commission_percent?: number | string | null;
     dispatch_mode?: string | null;
     created_at?: string;
@@ -361,6 +420,52 @@ export function normalizeVendor(
       ? normalizeDispatchMode(raw.dispatchMode)
       : normalizeDispatchMode(raw.dispatch_mode);
 
+  const localBank = vendorId ? readLocalVendorBankMap()[vendorId] : undefined;
+  const hasDbBankColumns =
+    raw.bank_account_holder !== undefined ||
+    raw.bank_name !== undefined ||
+    raw.bank_account_number !== undefined ||
+    raw.bank_ifsc !== undefined ||
+    raw.bank_branch !== undefined ||
+    raw.bank_upi_id !== undefined;
+
+  const bankAccountHolder =
+    raw.bankAccountHolder !== undefined
+      ? raw.bankAccountHolder
+      : hasDbBankColumns
+      ? raw.bank_account_holder || ''
+      : localBank?.bankAccountHolder || '';
+  const bankName =
+    raw.bankName !== undefined
+      ? raw.bankName
+      : hasDbBankColumns
+      ? raw.bank_name || ''
+      : localBank?.bankName || '';
+  const bankAccountNumber =
+    raw.bankAccountNumber !== undefined
+      ? raw.bankAccountNumber
+      : hasDbBankColumns
+      ? raw.bank_account_number || ''
+      : localBank?.bankAccountNumber || '';
+  const bankIfsc =
+    raw.bankIfsc !== undefined
+      ? raw.bankIfsc
+      : hasDbBankColumns
+      ? raw.bank_ifsc || ''
+      : localBank?.bankIfsc || '';
+  const bankBranch =
+    raw.bankBranch !== undefined
+      ? raw.bankBranch
+      : hasDbBankColumns
+      ? raw.bank_branch || ''
+      : localBank?.bankBranch || '';
+  const bankUpiId =
+    raw.bankUpiId !== undefined
+      ? raw.bankUpiId
+      : hasDbBankColumns
+      ? raw.bank_upi_id || ''
+      : localBank?.bankUpiId || '';
+
   return {
     id: vendorId,
     vendorId,
@@ -374,6 +479,12 @@ export function normalizeVendor(
     city: raw.city || address,
     pickupPincode: raw.pickupPincode || raw.pickup_pincode || '203207',
     gstin: raw.gstin || '',
+    bankAccountHolder,
+    bankName,
+    bankAccountNumber,
+    bankIfsc,
+    bankBranch,
+    bankUpiId,
     status,
     loginId: raw.loginId || phone || vendorCode,
     password: raw.password || '',
@@ -2122,6 +2233,12 @@ export const marketplaceService = {
       address: vendor.address || vendor.city || 'Dadri, Greater Noida',
       pickup_pincode: vendor.pickupPincode || '203207',
       gstin: vendor.gstin || '',
+      bank_account_holder: (vendor.bankAccountHolder || '').trim(),
+      bank_name: (vendor.bankName || '').trim(),
+      bank_account_number: (vendor.bankAccountNumber || '').trim(),
+      bank_ifsc: (vendor.bankIfsc || '').trim().toUpperCase(),
+      bank_branch: (vendor.bankBranch || '').trim(),
+      bank_upi_id: (vendor.bankUpiId || '').trim(),
       commission_percent: commValue,
       dispatch_mode: normalizeDispatchMode(vendor.dispatchMode),
       status,
@@ -2131,6 +2248,7 @@ export const marketplaceService = {
       payload.id = vendor.id;
     }
 
+    let usedBankFallback = false;
     let { data, error } = await supabase
       .from('vendors')
       .upsert(payload)
@@ -2138,9 +2256,16 @@ export const marketplaceService = {
       .single();
 
     if (error && isMissingColumnOrSchemaError(error)) {
+      usedBankFallback = true;
       const {
         commission_percent: _ignored,
         dispatch_mode: _dm,
+        bank_account_holder: _bh,
+        bank_name: _bn,
+        bank_account_number: _ba,
+        bank_ifsc: _bi,
+        bank_branch: _bb,
+        bank_upi_id: _bu,
         ...fallbackPayload
       } = payload;
       const retry = await supabase
@@ -2154,6 +2279,22 @@ export const marketplaceService = {
 
     if (error) {
       throw new Error('Could not save vendor profile. Please check all fields.');
+    }
+
+    const savedId = String((data as { id?: string } | null)?.id || vendor.id || '');
+    if (savedId) {
+      if (usedBankFallback) {
+        writeLocalVendorBankEntry(savedId, {
+          bankAccountHolder: (vendor.bankAccountHolder || '').trim(),
+          bankName: (vendor.bankName || '').trim(),
+          bankAccountNumber: (vendor.bankAccountNumber || '').trim(),
+          bankIfsc: (vendor.bankIfsc || '').trim().toUpperCase(),
+          bankBranch: (vendor.bankBranch || '').trim(),
+          bankUpiId: (vendor.bankUpiId || '').trim(),
+        });
+      } else {
+        clearLocalVendorBankEntry(savedId);
+      }
     }
 
     triggerLiveRefresh();
@@ -2172,6 +2313,17 @@ export const marketplaceService = {
     if (patch.pickupPincode !== undefined)
       dbPatch.pickup_pincode = patch.pickupPincode;
     if (patch.gstin !== undefined) dbPatch.gstin = patch.gstin;
+    if (patch.bankAccountHolder !== undefined)
+      dbPatch.bank_account_holder = patch.bankAccountHolder.trim();
+    if (patch.bankName !== undefined) dbPatch.bank_name = patch.bankName.trim();
+    if (patch.bankAccountNumber !== undefined)
+      dbPatch.bank_account_number = patch.bankAccountNumber.trim();
+    if (patch.bankIfsc !== undefined)
+      dbPatch.bank_ifsc = patch.bankIfsc.trim().toUpperCase();
+    if (patch.bankBranch !== undefined)
+      dbPatch.bank_branch = patch.bankBranch.trim();
+    if (patch.bankUpiId !== undefined)
+      dbPatch.bank_upi_id = patch.bankUpiId.trim();
     if (patch.customCommissionPercent !== undefined) {
       dbPatch.commission_percent = patch.customCommissionPercent;
     } else if (patch.commissionPercent !== undefined) {
@@ -2189,6 +2341,15 @@ export const marketplaceService = {
       dbPatch.status = patch.isActive ? 'approved' : 'blocked';
     }
 
+    const hasBankPatch =
+      'bank_account_holder' in dbPatch ||
+      'bank_name' in dbPatch ||
+      'bank_account_number' in dbPatch ||
+      'bank_ifsc' in dbPatch ||
+      'bank_branch' in dbPatch ||
+      'bank_upi_id' in dbPatch;
+
+    let usedBankFallback = false;
     let { error } = await supabase
       .from('vendors')
       .update(dbPatch)
@@ -2197,11 +2358,20 @@ export const marketplaceService = {
     if (
       error &&
       isMissingColumnOrSchemaError(error) &&
-      ('commission_percent' in dbPatch || 'dispatch_mode' in dbPatch)
+      ('commission_percent' in dbPatch ||
+        'dispatch_mode' in dbPatch ||
+        hasBankPatch)
     ) {
+      usedBankFallback = hasBankPatch;
       const {
         commission_percent: _ignored,
         dispatch_mode: _dm,
+        bank_account_holder: _bh,
+        bank_name: _bn,
+        bank_account_number: _ba,
+        bank_ifsc: _bi,
+        bank_branch: _bb,
+        bank_upi_id: _bu,
         ...fallbackPatch
       } = dbPatch;
       if (Object.keys(fallbackPatch).length > 0) {
@@ -2218,6 +2388,34 @@ export const marketplaceService = {
     if (error) {
       throw new Error('Could not update vendor status.');
     }
+
+    if (hasBankPatch) {
+      if (usedBankFallback) {
+        writeLocalVendorBankEntry(vendorId, {
+          ...(patch.bankAccountHolder !== undefined
+            ? { bankAccountHolder: patch.bankAccountHolder.trim() }
+            : {}),
+          ...(patch.bankName !== undefined
+            ? { bankName: patch.bankName.trim() }
+            : {}),
+          ...(patch.bankAccountNumber !== undefined
+            ? { bankAccountNumber: patch.bankAccountNumber.trim() }
+            : {}),
+          ...(patch.bankIfsc !== undefined
+            ? { bankIfsc: patch.bankIfsc.trim().toUpperCase() }
+            : {}),
+          ...(patch.bankBranch !== undefined
+            ? { bankBranch: patch.bankBranch.trim() }
+            : {}),
+          ...(patch.bankUpiId !== undefined
+            ? { bankUpiId: patch.bankUpiId.trim() }
+            : {}),
+        });
+      } else {
+        clearLocalVendorBankEntry(vendorId);
+      }
+    }
+
     triggerLiveRefresh();
   },
 

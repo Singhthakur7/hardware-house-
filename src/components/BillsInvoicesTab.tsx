@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   Calendar,
   Download,
+  Eye,
   FileText,
   Receipt,
   Search,
@@ -20,6 +21,7 @@ import {
 } from '../services/commissionService';
 import {
   ensureSubOrderInvoiceSnapshot,
+  formatBuyerInvoiceNumber,
   formatPoRefNumber,
   formatVendorSelfBillingInvoiceNo,
   generateInvoicePDF,
@@ -42,6 +44,7 @@ interface BillsInvoicesTabProps {
   activeVendor?: Vendor;
   products?: Product[];
   settings: StoreSettings;
+  onViewOrder?: (subOrderId: string, masterOrderId: string) => void;
   onShowToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -62,6 +65,7 @@ interface InvoiceRowEntry {
   taxableValue: number;
   gstAmount: number;
   netPayableVendorTp: number;
+  buyerTotalInr: number;
   isVoided: boolean;
   masterOrder: Order;
   subOrder: VendorSubOrder;
@@ -82,6 +86,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
   activeVendor,
   products = [],
   settings,
+  onViewOrder,
   onShowToast,
 }) => {
   const isAdmin = mode === 'admin';
@@ -138,6 +143,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
         let taxableSum = 0;
         let gstSum = 0;
         let tpGrossSum = 0;
+        let buyerTotalInr = 0;
 
         if (!isVoided) {
           if (availableItems.length > 0) {
@@ -160,6 +166,26 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
             taxableSum = vendorBilling.subTotalExclGst;
             gstSum = vendorBilling.totalTaxAmt;
             tpGrossSum = vendorBilling.grandTotal;
+
+            if (isAdmin) {
+              const buyerBilling = calculateGstBilling({
+                side: 'buyer',
+                items: mapOrderItemsToGstInputs(
+                  sub.items || [],
+                  'buyer',
+                  defaultGstRate,
+                  productGstMap
+                ),
+                shippingInclGst: Number(sub.deliveryCharge || 0),
+                gstEnabled: Boolean(settings.gstSettings?.enableGst ?? true),
+                defaultGstPercent: defaultGstRate,
+                sellerGstin: settings.gstSettings?.gstinNumber,
+                sellerAddress: settings.platformAddress || settings.address,
+                buyerAddress: masterOrder.customerAddress,
+                enableRoundOff: true,
+              });
+              buyerTotalInr = buyerBilling.grandTotal;
+            }
           } else {
             const fallbackTp = roundCurrency(
               sub.vendorSubtotal ?? sub.subtotal ?? 0
@@ -170,6 +196,11 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                 ? round2(fallbackTp / (1 + defaultGstRate / 100))
                 : fallbackTp;
             gstSum = round2(tpGrossSum - taxableSum);
+            if (isAdmin) {
+              buyerTotalInr = roundCurrency(
+                sub.grandTotal ?? sub.subtotal ?? 0
+              );
+            }
           }
         }
 
@@ -188,7 +219,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           sub.invoiceNumber ||
           sub.invoiceSnapshot?.buyerInvoiceNo ||
           sub.invoiceSnapshot?.invoiceNumber ||
-          vendorInvoiceNo;
+          formatBuyerInvoiceNumber(fallbackSeq, safeDate);
         const poRefNo =
           sub.poRefNo ||
           sub.invoiceSnapshot?.poRefNo ||
@@ -211,6 +242,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           taxableValue: taxableSum,
           gstAmount: gstSum,
           netPayableVendorTp: tpGrossSum,
+          buyerTotalInr,
           isVoided,
           masterOrder,
           subOrder: sub,
@@ -220,7 +252,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
     });
 
     return list.sort((a, b) => b.createdAtMs - a.createdAtMs);
-  }, [orders, isAdmin, activeVendor, productGstMap, settings]);
+  }, [orders, isAdmin, activeVendor, vendors, productGstMap, settings]);
 
   const filteredRows = useMemo(() => {
     const today = new Date();
@@ -279,6 +311,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
       dateLabel: string;
       rows: InvoiceRowEntry[];
       dayTotalTp: number;
+      dayTotalBuyer: number;
     }> = [];
     const map = new Map<string, (typeof groups)[number]>();
 
@@ -290,12 +323,14 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           dateLabel: row.dateLabel,
           rows: [],
           dayTotalTp: 0,
+          dayTotalBuyer: 0,
         };
         map.set(row.dateKey, grp);
         groups.push(grp);
       }
       grp.rows.push(row);
       grp.dayTotalTp = roundCurrency(grp.dayTotalTp + row.netPayableVendorTp);
+      grp.dayTotalBuyer = roundCurrency(grp.dayTotalBuyer + row.buyerTotalInr);
     });
 
     return groups;
@@ -307,8 +342,9 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
         taxable: roundCurrency(acc.taxable + r.taxableValue),
         gst: roundCurrency(acc.gst + r.gstAmount),
         netPayable: roundCurrency(acc.netPayable + r.netPayableVendorTp),
+        buyerTotal: roundCurrency(acc.buyerTotal + r.buyerTotalInr),
       }),
-      { taxable: 0, gst: 0, netPayable: 0 }
+      { taxable: 0, gst: 0, netPayable: 0, buyerTotal: 0 }
     );
   }, [filteredRows]);
 
@@ -371,7 +407,11 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           </p>
         </div>
 
-        <div className="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0 tabular-nums">
+        <div
+          className={`grid gap-2.5 sm:gap-3 shrink-0 tabular-nums ${
+            isAdmin ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+          }`}
+        >
           <div className="bg-white/5 border border-white/10 rounded-xl px-3 py-2">
             <span className="text-[10px] text-slate-400 font-bold uppercase block">
               Taxable (Ex. GST)
@@ -396,6 +436,16 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
               {formatRupees(totals.netPayable)}
             </span>
           </div>
+          {isAdmin && (
+            <div className="bg-sky-500/15 border border-sky-500/30 rounded-xl px-3 py-2">
+              <span className="text-[10px] text-sky-300 font-bold uppercase block">
+                Buyer Total (INR)
+              </span>
+              <span className="text-xs sm:text-sm font-extrabold text-sky-300">
+                {formatRupees(totals.buyerTotal)}
+              </span>
+            </div>
+          )}
         </div>
       </div>
 
@@ -439,7 +489,11 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search Invoice No, Sub-Order ID, PO Ref..."
+              placeholder={
+                isAdmin
+                  ? 'Search Vendor Invoice, Buyer Invoice, Sub-Order ID, PO Ref...'
+                  : 'Search Invoice No, Sub-Order ID, PO Ref...'
+              }
               className={`w-full pl-9 ${inputClass}`}
             />
           </div>
@@ -530,9 +584,16 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                     {group.rows.length} invoice{group.rows.length === 1 ? '' : 's'}
                   </span>
                 </div>
-                <span className="text-xs font-extrabold tabular-nums text-emerald-500">
-                  Day Total (TP): {formatRupees(group.dayTotalTp)}
-                </span>
+                <div className="flex flex-wrap items-center gap-3 tabular-nums">
+                  <span className="text-xs font-extrabold text-emerald-500">
+                    Day Total (TP): {formatRupees(group.dayTotalTp)}
+                  </span>
+                  {isAdmin && (
+                    <span className="text-xs font-extrabold text-sky-400">
+                      Buyer Total: {formatRupees(group.dayTotalBuyer)}
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Mobile Cards (< 768px) */}
@@ -545,9 +606,26 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                   <div key={row.key} className="p-3.5 space-y-2.5 text-xs">
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <p className="font-mono font-extrabold text-[#E85D1A] break-all">
-                          {row.vendorInvoiceNo}
-                        </p>
+                        {isAdmin ? (
+                          <div className="space-y-0.5">
+                            <p className="font-mono font-extrabold text-[#E85D1A] break-all">
+                              <span className="font-sans text-[10px] font-bold uppercase text-neutral-400 mr-1">
+                                Vendor:
+                              </span>
+                              {row.vendorInvoiceNo}
+                            </p>
+                            <p className="font-mono text-[11px] font-bold text-sky-400 break-all">
+                              <span className="font-sans text-[10px] font-bold uppercase text-neutral-400 mr-1">
+                                Buyer:
+                              </span>
+                              {row.buyerInvoiceNo}
+                            </p>
+                          </div>
+                        ) : (
+                          <p className="font-mono font-extrabold text-[#E85D1A] break-all">
+                            {row.vendorInvoiceNo}
+                          </p>
+                        )}
                         <p
                           className={`font-mono text-[11px] mt-0.5 break-all ${
                             isAdmin ? 'text-neutral-300' : 'text-slate-700'
@@ -581,10 +659,10 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                     )}
 
                     <div
-                      className={`grid grid-cols-3 gap-2 rounded-xl p-2.5 tabular-nums ${
+                      className={`grid gap-2 rounded-xl p-2.5 tabular-nums ${
                         isAdmin
-                          ? 'bg-neutral-950 border border-neutral-800'
-                          : 'bg-neutral-50 border border-neutral-200/80'
+                          ? 'grid-cols-2 bg-neutral-950 border border-neutral-800'
+                          : 'grid-cols-3 bg-neutral-50 border border-neutral-200/80'
                       }`}
                     >
                       <div>
@@ -595,7 +673,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                           {formatRupees(row.taxableValue)}
                         </span>
                       </div>
-                      <div>
+                      <div className={isAdmin ? 'text-right' : ''}>
                         <span className="text-[10px] text-neutral-500 block">
                           GST
                         </span>
@@ -603,9 +681,9 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                           {formatRupees(row.gstAmount)}
                         </span>
                       </div>
-                      <div className="text-right">
+                      <div className={isAdmin ? '' : 'text-right'}>
                         <span className="text-[10px] text-neutral-500 block">
-                          Net Payable
+                          Net Payable (TP)
                         </span>
                         <span className="font-extrabold text-emerald-500">
                           {row.isVoided
@@ -613,6 +691,18 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                             : formatRupees(row.netPayableVendorTp)}
                         </span>
                       </div>
+                      {isAdmin && (
+                        <div className="text-right">
+                          <span className="text-[10px] text-neutral-500 block">
+                            Buyer Total (INR)
+                          </span>
+                          <span className="font-extrabold text-sky-400">
+                            {row.isVoided
+                              ? '₹0'
+                              : formatRupees(row.buyerTotalInr)}
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap gap-2">
@@ -623,17 +713,29 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>
-                          {isAdmin ? 'Vendor TP PDF' : 'Download PDF'}
+                          {isAdmin ? 'Vendor PDF' : 'Download PDF'}
                         </span>
                       </button>
                       {isAdmin && (
                         <button
                           type="button"
                           onClick={() => handleDownloadBuyerInvoice(row)}
-                          className="flex-1 h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          className="flex-1 h-9 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Buyer Tax PDF</span>
+                          <span>Buyer PDF</span>
+                        </button>
+                      )}
+                      {isAdmin && onViewOrder && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onViewOrder(row.subOrderId, row.masterOrder.id)
+                          }
+                          className="h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>View Order</span>
                         </button>
                       )}
                     </div>
@@ -643,7 +745,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
 
               {/* Desktop Table (>= 768px) */}
               <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-left border-collapse min-w-[820px]">
+                <table className="w-full text-left border-collapse min-w-[880px]">
                   <thead>
                     <tr
                       className={`border-b text-[11px] uppercase tracking-wider ${
@@ -668,8 +770,13 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                       <th className="px-3 py-2.5 font-bold text-right">
                         Net Payable (Vendor TP)
                       </th>
+                      {isAdmin && (
+                        <th className="px-3 py-2.5 font-bold text-right">
+                          Buyer Total (INR)
+                        </th>
+                      )}
                       <th className="px-4 py-2.5 font-bold text-right">
-                        Download PDF
+                        {isAdmin ? 'Action' : 'Download PDF'}
                       </th>
                     </tr>
                   </thead>
@@ -690,11 +797,29 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                         <td className="px-4 py-3 whitespace-nowrap font-mono text-[11.5px]">
                           {row.dateLabel}
                         </td>
-                        <td className="px-3 py-3 font-mono font-extrabold text-[#E85D1A] whitespace-nowrap">
-                          {row.vendorInvoiceNo}
-                          {isAdmin && row.buyerInvoiceNo !== row.vendorInvoiceNo && (
-                            <span className="block text-[10px] font-normal text-neutral-400">
-                              Buyer: {row.buyerInvoiceNo}
+                        <td className="px-3 py-3 font-mono whitespace-nowrap">
+                          {isAdmin ? (
+                            <div className="space-y-0.5">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-sans text-[10px] font-bold uppercase text-neutral-500">
+                                  Vendor:
+                                </span>
+                                <span className="font-extrabold text-[#E85D1A]">
+                                  {row.vendorInvoiceNo}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-sans text-[10px] font-bold uppercase text-neutral-500">
+                                  Buyer:
+                                </span>
+                                <span className="text-[11px] font-bold text-sky-400">
+                                  {row.buyerInvoiceNo}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="font-extrabold text-[#E85D1A]">
+                              {row.vendorInvoiceNo}
                             </span>
                           )}
                         </td>
@@ -732,12 +857,23 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                             </span>
                           )}
                         </td>
+                        {isAdmin && (
+                          <td className="px-3 py-3 text-right font-extrabold tabular-nums">
+                            {row.isVoided ? (
+                              <span className="text-neutral-500">₹0 (Void)</span>
+                            ) : (
+                              <span className="text-sky-400">
+                                {formatRupees(row.buyerTotalInr)}
+                              </span>
+                            )}
+                          </td>
+                        )}
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleDownloadVendorInvoice(row)}
-                              className="h-8 px-3 rounded-lg bg-[#E85D1A] hover:bg-[#D45012] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              className="h-8 px-2.5 rounded-lg bg-[#E85D1A] hover:bg-[#D45012] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Download className="w-3 h-3" />
                               <span>{isAdmin ? 'Vendor PDF' : 'Download PDF'}</span>
@@ -746,10 +882,22 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleDownloadBuyerInvoice(row)}
-                                className="h-8 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                className="h-8 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <Download className="w-3 h-3" />
                                 <span>Buyer PDF</span>
+                              </button>
+                            )}
+                            {isAdmin && onViewOrder && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onViewOrder(row.subOrderId, row.masterOrder.id)
+                                }
+                                className="h-8 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Eye className="w-3 h-3" />
+                                <span>View Order</span>
                               </button>
                             )}
                           </div>

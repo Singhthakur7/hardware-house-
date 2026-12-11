@@ -74,6 +74,12 @@ export interface Vendor {
   city: string;
   pickupPincode: string;
   gstin?: string;
+  bankAccountHolder?: string;
+  bankName?: string;
+  bankAccountNumber?: string;
+  bankIfsc?: string;
+  bankBranch?: string;
+  bankUpiId?: string;
   status: VendorStatus;
   loginId: string;
   password: string;

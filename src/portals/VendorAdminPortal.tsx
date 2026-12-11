@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   FileVideo,
+  Landmark,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -297,6 +298,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   const [profPincode, setProfPincode] = useState('');
   const [profWhatsapp, setProfWhatsapp] = useState('');
   const [profGstin, setProfGstin] = useState('');
+  const [profBankHolder, setProfBankHolder] = useState('');
+  const [profBankName, setProfBankName] = useState('');
+  const [profBankAccountNumber, setProfBankAccountNumber] = useState('');
+  const [profBankIfsc, setProfBankIfsc] = useState('');
+  const [profBankBranch, setProfBankBranch] = useState('');
+  const [profBankUpiId, setProfBankUpiId] = useState('');
 
   // Live resolve vendor
   const activeVendor = useMemo(() => {
@@ -327,6 +334,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
       setProfPincode(activeVendor.pickupPincode || '203207');
       setProfWhatsapp(activeVendor.whatsappNumber || activeVendor.phone || '');
       setProfGstin(activeVendor.gstin || '');
+      setProfBankHolder(activeVendor.bankAccountHolder || '');
+      setProfBankName(activeVendor.bankName || '');
+      setProfBankAccountNumber(activeVendor.bankAccountNumber || '');
+      setProfBankIfsc(activeVendor.bankIfsc || '');
+      setProfBankBranch(activeVendor.bankBranch || '');
+      setProfBankUpiId(activeVendor.bankUpiId || '');
       identifyVendorPushUser(activeVendor.vendorCode);
     }
   }, [activeVendor]);
@@ -696,9 +709,15 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         whatsappNumber: profWhatsapp.trim() || activeVendor.phone,
         phone: profWhatsapp.trim() || activeVendor.phone,
         gstin: profGstin.trim(),
+        bankAccountHolder: profBankHolder.trim(),
+        bankName: profBankName.trim(),
+        bankAccountNumber: profBankAccountNumber.trim(),
+        bankIfsc: profBankIfsc.trim().toUpperCase(),
+        bankBranch: profBankBranch.trim(),
+        bankUpiId: profBankUpiId.trim(),
       });
       onShowToast(
-        'Vendor profile & WhatsApp alert number updated!',
+        'Vendor profile, bank details & WhatsApp alert number updated!',
         'success'
       );
     } catch {
@@ -3318,6 +3337,106 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   onChange={(e) => setProfAddress(e.target.value)}
                   className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs"
                 />
+              </div>
+
+              {/* Bank Account Details (For Payouts & Settlements) */}
+              <div className="pt-3 mt-1 border-t border-neutral-200/80 space-y-3">
+                <div className="flex items-center gap-2">
+                  <div className="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200/80 flex items-center justify-center shrink-0">
+                    <Landmark className="w-3.5 h-3.5 text-emerald-700" />
+                  </div>
+                  <div>
+                    <h3 className="text-xs font-extrabold text-neutral-900">
+                      Bank Account Details (For Payouts &amp; Settlements)
+                    </h3>
+                    <p className="text-[11px] text-neutral-500">
+                      Used by Hardware House to settle your vendor payouts directly.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                      Account Holder Name
+                    </label>
+                    <input
+                      type="text"
+                      value={profBankHolder}
+                      onChange={(e) => setProfBankHolder(e.target.value)}
+                      placeholder="e.g. Agrawal Industries"
+                      className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                      Bank Name
+                    </label>
+                    <input
+                      type="text"
+                      value={profBankName}
+                      onChange={(e) => setProfBankName(e.target.value)}
+                      placeholder="e.g. HDFC Bank / State Bank of India"
+                      className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                      Account Number
+                    </label>
+                    <input
+                      type="text"
+                      value={profBankAccountNumber}
+                      onChange={(e) => setProfBankAccountNumber(e.target.value)}
+                      placeholder="Enter bank account number"
+                      className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                      IFSC Code
+                    </label>
+                    <input
+                      type="text"
+                      value={profBankIfsc}
+                      onChange={(e) =>
+                        setProfBankIfsc(e.target.value.toUpperCase())
+                      }
+                      placeholder="e.g. HDFC0001234"
+                      className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs font-mono uppercase"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                      Branch Name (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={profBankBranch}
+                      onChange={(e) => setProfBankBranch(e.target.value)}
+                      placeholder="e.g. Aligarh Main Branch"
+                      className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                      UPI ID (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={profBankUpiId}
+                      onChange={(e) => setProfBankUpiId(e.target.value)}
+                      placeholder="e.g. shopname@okaxis"
+                      className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs font-mono"
+                    />
+                  </div>
+                </div>
               </div>
 
               <button

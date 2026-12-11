@@ -4,9 +4,11 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  Copy,
   CreditCard,
   IndianRupee,
   Info,
+  Landmark,
   TrendingUp,
   Wallet,
   X,
@@ -375,6 +377,18 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                             <p className="text-[11px] text-neutral-400 truncate">
                               {row.vendor.ownerName}
                             </p>
+                            {(row.vendor.bankAccountNumber ||
+                              row.vendor.bankUpiId) && (
+                              <p className="text-[10.5px] font-mono text-emerald-400/90 truncate mt-0.5">
+                                {row.vendor.bankAccountNumber
+                                  ? `A/C: ${row.vendor.bankAccountNumber}${
+                                      row.vendor.bankIfsc
+                                        ? ` · ${row.vendor.bankIfsc}`
+                                        : ''
+                                    }`
+                                  : `UPI: ${row.vendor.bankUpiId}`}
+                              </p>
+                            )}
                           </div>
                         </div>
                       </td>
@@ -787,6 +801,127 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
               onSubmit={handleRecordPayoutSubmit}
               className="p-4 md:p-5 space-y-3.5"
             >
+              {/* Read-Only Vendor Bank Details for Direct Payout Transfer */}
+              {(() => {
+                const v = payoutTarget.vendor;
+                const hasBank = Boolean(
+                  v.bankAccountHolder ||
+                    v.bankName ||
+                    v.bankAccountNumber ||
+                    v.bankIfsc ||
+                    v.bankBranch ||
+                    v.bankUpiId
+                );
+                return (
+                  <div className="rounded-xl bg-neutral-950 border border-neutral-800 p-3 text-[11px] space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-emerald-400 inline-flex items-center gap-1.5">
+                        <Landmark className="w-3.5 h-3.5" />
+                        <span>Vendor Bank &amp; UPI Details</span>
+                      </span>
+                      {hasBank && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const lines = [
+                              `Vendor: [${v.vendorCode}] ${v.shopName}`,
+                              v.bankAccountHolder
+                                ? `Account Holder: ${v.bankAccountHolder}`
+                                : '',
+                              v.bankName ? `Bank: ${v.bankName}` : '',
+                              v.bankAccountNumber
+                                ? `Account No: ${v.bankAccountNumber}`
+                                : '',
+                              v.bankIfsc ? `IFSC: ${v.bankIfsc}` : '',
+                              v.bankBranch ? `Branch: ${v.bankBranch}` : '',
+                              v.bankUpiId ? `UPI ID: ${v.bankUpiId}` : '',
+                            ].filter(Boolean);
+                            navigator.clipboard
+                              ?.writeText(lines.join('\n'))
+                              .then(() =>
+                                onShowToast(
+                                  `Copied bank details for [${v.vendorCode}] ${v.shopName}`,
+                                  'success'
+                                )
+                              )
+                              .catch(() =>
+                                onShowToast(
+                                  'Could not copy bank details.',
+                                  'error'
+                                )
+                              );
+                          }}
+                          className="px-2 py-0.5 rounded-md bg-emerald-950/80 hover:bg-emerald-900/80 border border-emerald-800/60 text-emerald-300 text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </button>
+                      )}
+                    </div>
+                    {hasBank ? (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-1 text-neutral-300">
+                        {v.bankAccountHolder && (
+                          <p className="truncate">
+                            <span className="text-neutral-500">Holder: </span>
+                            <span className="font-semibold text-white">
+                              {v.bankAccountHolder}
+                            </span>
+                          </p>
+                        )}
+                        {v.bankName && (
+                          <p className="truncate">
+                            <span className="text-neutral-500">Bank: </span>
+                            <span className="font-semibold text-white">
+                              {v.bankName}
+                            </span>
+                          </p>
+                        )}
+                        {v.bankAccountNumber && (
+                          <p className="truncate font-mono">
+                            <span className="text-neutral-500 font-sans">
+                              A/C:{' '}
+                            </span>
+                            <span className="text-amber-300 font-bold">
+                              {v.bankAccountNumber}
+                            </span>
+                          </p>
+                        )}
+                        {v.bankIfsc && (
+                          <p className="truncate font-mono">
+                            <span className="text-neutral-500 font-sans">
+                              IFSC:{' '}
+                            </span>
+                            <span className="text-white font-bold">
+                              {v.bankIfsc}
+                            </span>
+                          </p>
+                        )}
+                        {v.bankBranch && (
+                          <p className="truncate">
+                            <span className="text-neutral-500">Branch: </span>
+                            <span>{v.bankBranch}</span>
+                          </p>
+                        )}
+                        {v.bankUpiId && (
+                          <p className="truncate font-mono">
+                            <span className="text-neutral-500 font-sans">
+                              UPI:{' '}
+                            </span>
+                            <span className="text-sky-300 font-semibold">
+                              {v.bankUpiId}
+                            </span>
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-neutral-500 italic">
+                        Vendor has not added bank details yet.
+                      </p>
+                    )}
+                  </div>
+                );
+              })()}
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
