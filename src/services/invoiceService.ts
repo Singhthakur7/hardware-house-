@@ -34,7 +34,7 @@ import {
   resolveCourierBranding,
   ResolvedCourierBranding,
 } from '../utils/courierBranding';
-import { BRAND_LOGO_URL } from '../data/initialData';
+import { HARDWARE_HOUSE_LOGO_ASSET } from '../assets/hardwareHouseLogo';
 
 export { resolveCourierBranding };
 
@@ -376,20 +376,37 @@ async function loadImageForPdf(url?: string): Promise<LoadedLogoAsset | null> {
   });
 }
 
-async function loadPlatformLogoForPdf(
-  customLogoUrl?: string
-): Promise<LoadedLogoAsset | null> {
-  const candidates = [
-    (customLogoUrl || '').trim(),
-    DEFAULT_HARDWARE_HOUSE_LOGO_URL,
-    BRAND_LOGO_URL,
-  ].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
-
-  for (const candidate of candidates) {
-    const loaded = await loadImageForPdf(candidate);
-    if (loaded) return loaded;
+function drawOfficialHardwareHouseLogo(params: {
+  doc: jsPDF;
+  x: number;
+  y: number;
+  maxW: number;
+  maxH: number;
+  align?: 'left' | 'center' | 'right';
+}): void {
+  const { doc, x, y, maxW, maxH, align = 'right' } = params;
+  const ratio =
+    HARDWARE_HOUSE_LOGO_ASSET.width /
+    Math.max(1, HARDWARE_HOUSE_LOGO_ASSET.height);
+  let drawW = maxW;
+  let drawH = drawW / ratio;
+  if (drawH > maxH) {
+    drawH = maxH;
+    drawW = drawH * ratio;
   }
-  return null;
+  let drawX = x;
+  if (align === 'center') drawX = x + (maxW - drawW) / 2;
+  else if (align === 'right') drawX = x + (maxW - drawW);
+  const drawY = y + (maxH - drawH) / 2;
+
+  doc.addImage(
+    HARDWARE_HOUSE_LOGO_ASSET.dataUrl,
+    HARDWARE_HOUSE_LOGO_ASSET.format,
+    drawX,
+    drawY,
+    drawW,
+    drawH
+  );
 }
 
 function drawFittedImageOrBadge(params: {
@@ -1056,21 +1073,14 @@ export async function generateInvoicePDF(
       ? `${rawVendorAddr} - ${vendorPin}`
       : rawVendorAddr;
 
-  const platformLogo = await loadPlatformLogoForPdf(snapshot.platformLogoUrl);
-
   // ================= 1. HEADER (Centered Title + Top-Right Platform Logo) =================
-  drawFittedImageOrBadge({
+  drawOfficialHardwareHouseLogo({
     doc,
-    asset: platformLogo,
-    fallbackText: platformBrand,
-    subText: 'B2B HARDWARE',
-    x: pageW - margin - 36,
-    y: y - 1,
-    maxW: 36,
-    maxH: 14.5,
+    x: pageW - margin - 24,
+    y: y - 1.5,
+    maxW: 24,
+    maxH: 15,
     align: 'right',
-    accentColor: [232, 93, 26],
-    framedFallback: true,
   });
 
   doc.setFont('helvetica', 'bold');
@@ -1724,10 +1734,7 @@ export async function generateAwbShippingLabelPDF(params: {
       ? `${courierBrand.shortPrefix}/PREPAID`
       : `${courierBrand.shortPrefix}/COD`);
 
-  const [platformLogo, courierLogo] = await Promise.all([
-    loadPlatformLogoForPdf(settings.themeSettings?.logoUrl),
-    loadImageForPdf(courierLogoUrl),
-  ]);
+  const courierLogo = await loadImageForPdf(courierLogoUrl);
 
   // Crisp bordered thermal box centered on A4 (116mm wide x 176mm tall — razor-sharp, zero overlap)
   const boxW = 116;
@@ -1744,18 +1751,13 @@ export async function generateAwbShippingLabelPDF(params: {
   doc.rect(boxX, y, boxW, row1H);
   doc.line(midHeaderX, y, midHeaderX, y + row1H);
 
-  drawFittedImageOrBadge({
+  drawOfficialHardwareHouseLogo({
     doc,
-    asset: platformLogo,
-    fallbackText: brandName,
-    subText: 'B2B HARDWARE',
     x: boxX + 3,
-    y: y + 2,
+    y: y + 1.5,
     maxW: boxW * 0.5 - 6,
-    maxH: row1H - 4,
+    maxH: row1H - 3,
     align: 'center',
-    accentColor: [232, 93, 26],
-    framedFallback: true,
   });
 
   drawFittedImageOrBadge({
@@ -2030,9 +2032,6 @@ export async function generateVendorDispatchSlipPDF(params: {
   const brandName = getPlatformBrandName(settings);
   const platformAddress = getPlatformAddress(settings);
   const platformSupportPhone = getPlatformSupportPhone(settings);
-  const platformLogo = await loadPlatformLogoForPdf(
-    settings.themeSettings?.logoUrl
-  );
 
   const buyerName =
     masterOrder?.customerName || subOrder.customerName || 'Verified Buyer';
@@ -2057,16 +2056,13 @@ export async function generateVendorDispatchSlipPDF(params: {
   doc.rect(margin, y, contentW, 273);
 
   // Header
-  drawFittedImageOrBadge({
+  drawOfficialHardwareHouseLogo({
     doc,
-    asset: platformLogo,
-    fallbackText: brandName,
     x: margin + 3,
-    y: y + 2,
-    maxW: 36,
-    maxH: 13.5,
+    y: y + 1.5,
+    maxW: 26,
+    maxH: 14.5,
     align: 'left',
-    accentColor: [232, 93, 26],
   });
 
   doc.setFont('helvetica', 'bold');
@@ -2295,10 +2291,7 @@ export async function generatePickupChallanPDF(params: {
     Math.round(numBoxes ?? subOrder.numBoxes ?? masterOrder?.numBoxes ?? 1)
   );
 
-  const [platformLogo, courierLogo] = await Promise.all([
-    loadPlatformLogoForPdf(settings.themeSettings?.logoUrl),
-    loadImageForPdf(courierLogoUrl),
-  ]);
+  const courierLogo = await loadImageForPdf(courierLogoUrl);
 
   // ================= 1. HEADER =================
   // Top-left: Dynamic Assigned Courier Partner Logo (or subtle badge)
@@ -2317,18 +2310,13 @@ export async function generatePickupChallanPDF(params: {
   });
 
   // Top-right: Hardware House Logo
-  drawFittedImageOrBadge({
+  drawOfficialHardwareHouseLogo({
     doc,
-    asset: platformLogo,
-    fallbackText: brandName,
-    subText: 'B2B HARDWARE',
-    x: pageW - margin - 36,
-    y: y - 1,
-    maxW: 36,
-    maxH: 14.5,
+    x: pageW - margin - 24,
+    y: y - 1.5,
+    maxW: 24,
+    maxH: 15,
     align: 'right',
-    accentColor: [232, 93, 26],
-    framedFallback: true,
   });
 
   // Center title & exact subtitle
@@ -2715,23 +2703,14 @@ export async function generateInvoiceToVendorPDF(params: {
       fallbackSeqNum
     ).padStart(5, '0')}`;
 
-  const platformLogo = await loadPlatformLogoForPdf(
-    settings.themeSettings?.logoUrl
-  );
-
   // ================= 1. HEADER =================
-  drawFittedImageOrBadge({
+  drawOfficialHardwareHouseLogo({
     doc,
-    asset: platformLogo,
-    fallbackText: brandName,
-    subText: 'B2B HARDWARE',
-    x: pageW - margin - 36,
-    y: y - 1,
-    maxW: 36,
-    maxH: 14.5,
+    x: pageW - margin - 24,
+    y: y - 1.5,
+    maxW: 24,
+    maxH: 15,
     align: 'right',
-    accentColor: [232, 93, 26],
-    framedFallback: true,
   });
 
   doc.setFont('helvetica', 'bold');
