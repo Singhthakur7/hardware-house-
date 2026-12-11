@@ -3,6 +3,7 @@ import { Order } from '../types/store';
 export type NotificationTargetType =
   | 'all'
   | 'customers'
+  | 'buyers'
   | 'vendors'
   | 'admins'
   | 'specific_user';
@@ -26,6 +27,8 @@ export interface SendPushResult {
   recipients?: number;
   id?: string;
   error?: string;
+  errors?: unknown;
+  raw?: unknown;
 }
 
 interface OneSignalInstance {
@@ -308,6 +311,33 @@ export function logoutPushUser(): void {
  * Sends a push notification securely through our server route `/api/send-notification`.
  * Strictly fail-safe: never throws unhandled exceptions.
  */
+function formatPushErrorMessage(data: SendPushResult): string {
+  if (typeof data.error === 'string' && data.error.trim()) {
+    return data.error.trim();
+  }
+  if (typeof data.errors === 'string' && data.errors.trim()) {
+    return data.errors.trim();
+  }
+  if (Array.isArray(data.errors)) {
+    const joined = data.errors
+      .map((item) =>
+        typeof item === 'string' ? item.trim() : JSON.stringify(item)
+      )
+      .filter(Boolean)
+      .join('; ');
+    if (joined) return joined;
+  }
+  if (data.errors && typeof data.errors === 'object') {
+    try {
+      const str = JSON.stringify(data.errors);
+      if (str && str !== '{}') return str;
+    } catch {
+      // ignore
+    }
+  }
+  return 'No recipients matched in OneSignal';
+}
+
 export async function sendPushNotification(
   payload: SendPushPayload
 ): Promise<SendPushResult> {
@@ -324,29 +354,37 @@ export async function sendPushNotification(
     if (!contentType.includes('application/json')) {
       return {
         success: false,
+        id: '',
+        recipients: 0,
         error:
           'Alert delivery service is available after deploying your live site.',
       };
     }
 
     const data = (await response.json()) as SendPushResult;
-    if (!response.ok || !data.success) {
+    const notificationId = typeof data.id === 'string' ? data.id.trim() : '';
+
+    if (!response.ok || !data.success || !notificationId) {
       return {
         success: false,
-        error:
-          data.error ||
-          'Unable to send notification right now. Please try again shortly.',
+        id: '',
+        recipients: 0,
+        error: formatPushErrorMessage(data),
+        errors: data.errors,
+        raw: data.raw,
       };
     }
 
     return {
       success: true,
       recipients: data.recipients,
-      id: data.id,
+      id: notificationId,
     };
   } catch {
     return {
       success: false,
+      id: '',
+      recipients: 0,
       error: 'Unable to reach notification delivery service right now.',
     };
   }

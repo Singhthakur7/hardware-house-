@@ -1,4 +1,10 @@
-type TargetType = 'all' | 'customers' | 'vendors' | 'admins' | 'specific_user';
+type TargetType =
+  | 'all'
+  | 'customers'
+  | 'buyers'
+  | 'vendors'
+  | 'admins'
+  | 'specific_user';
 
 interface ServerlessRequest {
   method?: string;
@@ -24,10 +30,40 @@ const DEFAULT_ONESIGNAL_APP_ID = 'e7e6eaf6-8e3c-40f6-b8e9-596d957bc82c';
 const VALID_TARGET_TYPES = new Set<TargetType>([
   'all',
   'customers',
+  'buyers',
   'vendors',
   'admins',
   'specific_user',
 ]);
+
+function hasOneSignalErrors(errors: unknown): boolean {
+  if (errors === undefined || errors === null || errors === '') return false;
+  if (Array.isArray(errors)) return errors.length > 0;
+  if (typeof errors === 'object') {
+    return Object.keys(errors as Record<string, unknown>).length > 0;
+  }
+  return Boolean(errors);
+}
+
+function formatOneSignalErrors(errors: unknown): string {
+  if (typeof errors === 'string' && errors.trim()) return errors.trim();
+  if (Array.isArray(errors)) {
+    const parts = errors
+      .map((item) =>
+        typeof item === 'string' ? item.trim() : JSON.stringify(item)
+      )
+      .filter(Boolean);
+    if (parts.length > 0) return parts.join('; ');
+  }
+  if (errors && typeof errors === 'object') {
+    try {
+      return JSON.stringify(errors);
+    } catch {
+      return 'OneSignal rejected the notification payload.';
+    }
+  }
+  return 'No recipients matched in OneSignal';
+}
 
 function sanitizeNotificationUrl(rawUrl?: string): string {
   const baseOrigin = (process.env.APP_URL || DEFAULT_APP_URL).replace(/\/+$/, '');
@@ -144,8 +180,10 @@ export default async function handler(
     };
 
     if (targetType === 'all') {
-      payload.included_segments = ['Total Subscriptions'];
-    } else if (targetType === 'customers') {
+      // Strictly omit include_aliases, include_external_user_ids, include_player_ids,
+      // include_subscription_ids, and filters when broadcasting to all users.
+      payload.included_segments = ['Total Users'];
+    } else if (targetType === 'customers' || targetType === 'buyers') {
       payload.filters = [
         { field: 'tag', key: 'role', relation: '=', value: 'customer' },
       ];
@@ -163,6 +201,11 @@ export default async function handler(
       };
     }
 
+    console.log(
+      '[send-notification] OneSignal request payload:',
+      JSON.stringify(payload)
+    );
+
     const response = await fetch('https://api.onesignal.com/notifications', {
       method: 'POST',
       headers: {
@@ -172,28 +215,57 @@ export default async function handler(
       body: JSON.stringify(payload),
     });
 
-    const result = (await response.json().catch(() => ({}))) as {
+    const rawText = await response.text().catch(() => '');
+    let data: {
       id?: string;
       recipients?: number;
       errors?: unknown;
-    };
+      [key: string]: unknown;
+    } = {};
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText) as typeof data;
+      } catch {
+        data = { rawText };
+      }
+    }
 
-    if (!response.ok) {
-      return res.status(response.status >= 400 && response.status < 500 ? 400 : 502).json({
+    console.log(
+      '[send-notification] OneSignal response:',
+      response.status,
+      JSON.stringify(data)
+    );
+
+    const notificationId = typeof data.id === 'string' ? data.id.trim() : '';
+    const hasErrors = hasOneSignalErrors(data.errors);
+
+    if (!response.ok || !notificationId || hasErrors) {
+      const errorsValue = hasErrors
+        ? data.errors
+        : 'No recipients matched in OneSignal';
+      const errorMessage = formatOneSignalErrors(errorsValue);
+
+      return res.status(400).json({
         success: false,
-        error:
-          'Notification could not be delivered right now. Ensure recipients have enabled order alerts.',
+        id: '',
+        recipients: 0,
+        error: errorMessage,
+        errors: errorsValue,
+        raw: data,
       });
     }
 
     return res.status(200).json({
       success: true,
-      id: result.id || '',
-      recipients: typeof result.recipients === 'number' ? result.recipients : 0,
+      id: notificationId,
+      recipients: typeof data.recipients === 'number' ? data.recipients : 0,
     });
-  } catch {
+  } catch (err) {
+    console.error('[send-notification] Unexpected error:', err);
     return res.status(500).json({
       success: false,
+      id: '',
+      recipients: 0,
       error: 'Unable to send notification right now. Please try again.',
     });
   }

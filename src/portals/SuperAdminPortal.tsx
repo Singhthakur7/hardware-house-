@@ -758,7 +758,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         url: bcUrl,
       });
 
-      if (result.success) {
+      if (result.success && result.id) {
         const countLabel =
           typeof result.recipients === 'number' && result.recipients > 0
             ? ` (${result.recipients} recipient${result.recipients === 1 ? '' : 's'} reached)`
@@ -784,14 +784,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         ]);
         setBcTitle('');
         setBcMessage('');
-        onShowToast('Broadcast notification sent!', 'success');
+        onShowToast(
+          `Broadcast sent to ${audienceLabel}${countLabel}!`,
+          'success'
+        );
       } else {
+        const errorMessage =
+          result.error || 'No recipients matched in OneSignal';
         setBroadcastFeedback({
           type: 'error',
-          text:
-            result.error ||
-            'Could not deliver notification right now. Please try again.',
+          text: errorMessage,
         });
+        onShowToast(errorMessage, 'error');
       }
     } finally {
       setIsSendingBroadcast(false);
