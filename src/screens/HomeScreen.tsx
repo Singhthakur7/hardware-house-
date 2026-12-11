@@ -625,29 +625,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               )}
             </section>
 
-            {/* Subtle Footer Links for Role Navigation Shell (/vendor & /admin) */}
+            {/* Subtle Storefront Footer */}
             {onOpenPortal && (
               <footer className="mt-7 pt-4 border-t border-neutral-100 px-4 text-center">
                 <p className="text-[11px] text-neutral-400">
-                  {settings.storeName} · {settings.location} · Wholesale &amp; Retail Supply
+                  Hardware House · Sabji Mandi, Jaiganj, Aligarh, UP - 202001 · Wholesale &amp; Retail Supply
                 </p>
-                <div className="mt-1.5 flex items-center justify-center gap-3 text-[11px] text-neutral-400">
-                  <button
-                    type="button"
-                    onClick={() => onOpenPortal('vendor-admin')}
-                    className="hover:text-[#E85D1A] transition font-medium"
-                  >
-                    Vendor Panel
-                  </button>
-                  <span aria-hidden="true">·</span>
-                  <button
-                    type="button"
-                    onClick={() => onOpenPortal('super-admin')}
-                    className="hover:text-[#E85D1A] transition font-medium"
-                  >
-                    Super Admin
-                  </button>
-                </div>
               </footer>
             )}
           </>
