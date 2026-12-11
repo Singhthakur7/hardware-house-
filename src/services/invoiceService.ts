@@ -718,7 +718,7 @@ export function buildSubOrderInvoiceSnapshot(params: {
     params.paymentMethodLabel ||
     (finalCodPayable <= 0
       ? 'Prepaid — Full Amount Paid Online'
-      : 'Partial COD — 2× Delivery Advance Paid');
+      : 'Partial COD — Advance Paid Online');
 
   const platformState = getPlatformStateInfo(params.settings);
 
@@ -822,9 +822,17 @@ export function ensureSubOrderInvoiceSnapshot(
     masterOrder.customerName ||
     ''
   ).trim();
+  const isPendingUnconfirmed =
+    !subOrder.stockConfirmed &&
+    (subOrder.status === 'New Order' || !subOrder.status);
+  const resolvedSubInvNo = isPendingUnconfirmed
+    ? ''
+    : String(subOrder.buyerInvoiceNo || subOrder.invoiceNumber || '').trim();
   if (
+    !isPendingUnconfirmed &&
     subOrder.invoiceSnapshot &&
     subOrder.invoiceSnapshot.invoiceNumber &&
+    subOrder.invoiceSnapshot.invoiceNumber.trim() === resolvedSubInvNo &&
     Math.round(subOrder.invoiceSnapshot.totals?.grandTotal ?? -1) ===
       Math.round(subOrder.grandTotal ?? -2) &&
     (subOrder.invoiceSnapshot.items?.length ?? -1) === availableCount &&
@@ -842,10 +850,7 @@ export function ensureSubOrderInvoiceSnapshot(
     return subOrder.invoiceSnapshot;
   }
 
-  const invNo =
-    subOrder.buyerInvoiceNo ||
-    subOrder.invoiceNumber ||
-    formatBuyerInvoiceNumber(fallbackIndex, subOrder.createdAt || masterOrder.createdAt);
+  const invNo = resolvedSubInvNo;
   const gstEnabled = Boolean(
     masterOrder.gstEnabled ??
       ((subOrder.taxAmount && subOrder.taxAmount > 0) ||
@@ -904,7 +909,7 @@ export function ensureSubOrderInvoiceSnapshot(
           : 'Prepaid — Full Amount Paid Online'
         : masterOrder.paymentMethodChoice
         ? `Partial COD (${masterOrder.paymentMethodChoice})`
-        : 'Partial COD — 2× Delivery Advance Paid',
+        : 'Partial COD — Advance Paid Online',
     gstEnabled,
     gstPercent,
     gstinNumber:
@@ -931,8 +936,23 @@ export function buildMasterOrderCombinedSnapshot(
   const currentAddress = getPlatformAddress(settings);
   const currentGstin = getPlatformGstin(settings, order.gstinNumber);
 
+  const firstConfirmedSubInv = subOrders
+    .map((s) =>
+      !s.stockConfirmed && (s.status === 'New Order' || !s.status)
+        ? ''
+        : String(s.buyerInvoiceNo || s.invoiceNumber || '').trim()
+    )
+    .find(Boolean);
+  const resolvedMasterInv =
+    firstConfirmedSubInv ||
+    (subOrders.length === 0
+      ? String(order.buyerInvoiceNo || order.invoiceNumber || '').trim()
+      : '');
+
   if (
     order.masterInvoiceSnapshot &&
+    (order.masterInvoiceSnapshot.invoiceNumber || '').trim() ===
+      resolvedMasterInv &&
     Math.round(order.masterInvoiceSnapshot.totals?.grandTotal ?? -1) ===
       Math.round((order.grandTotal || order.total) ?? -2) &&
     (order.masterInvoiceSnapshot.items?.length ?? -1) === availableResolvedCount &&
@@ -973,10 +993,7 @@ export function buildMasterOrderCombinedSnapshot(
     order.remainingCodBalance ?? Math.max(0, order.grandTotal - advancePaid);
 
   return buildSubOrderInvoiceSnapshot({
-    invoiceNumber:
-      order.buyerInvoiceNo ||
-      order.invoiceNumber ||
-      formatBuyerInvoiceNumber(1, order.createdAt),
+    invoiceNumber: resolvedMasterInv,
     masterOrderId: order.id,
     subOrderId: `${order.id} (${subOrders.length} Shipments)`,
     createdAt: order.createdAt,
@@ -1010,7 +1027,7 @@ export function buildMasterOrderCombinedSnapshot(
           : 'Prepaid — Full Amount Paid Online'
         : order.paymentMethodChoice
         ? `Partial COD (${order.paymentMethodChoice})`
-        : 'Partial COD — 2× Delivery Advance Paid',
+        : 'Partial COD — Advance Paid Online',
     gstEnabled,
     gstPercent,
     gstinNumber: order.gstinNumber || settings.gstSettings?.gstinNumber,

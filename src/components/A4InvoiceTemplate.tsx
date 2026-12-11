@@ -509,7 +509,7 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
         {/* Highlighted Payment Settlement Box */}
         <div className="border-2 border-slate-900 rounded-lg p-3 bg-slate-50 space-y-1.5 tabular-nums">
           <div className="flex items-center justify-between text-xs font-bold text-emerald-800">
-            <span>Less: Advance Paid Online (2× Delivery Charge):</span>
+            <span>Less: Advance Paid Online:</span>
             <span>- {formatRupees(snapshot.totals.advancePaidOnline)}</span>
           </div>
           {snapshot.totals.advanceUpiRef && (

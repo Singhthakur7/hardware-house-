@@ -942,7 +942,7 @@ export function buildSubOrdersForMasterOrder(
       : 'Prepaid — Full Amount Paid Online'
     : paymentMethodChoice
     ? `Partial COD (${paymentMethodChoice})`
-    : 'Partial COD — 2× Delivery Advance Paid';
+    : 'Partial COD — Advance Paid Online';
 
   vendorGroups.forEach((groupItems, vId) => {
     const vendorObj = vendors.find(
@@ -1287,13 +1287,17 @@ export function normalizeOrder(
         }
       : rawSub;
     const seqNum = fallbackBaseInvSeq + idx;
-    const rawAssignedInv = String(
-      sub.buyerInvoiceNo ||
-        sub.invoiceNumber ||
-        sub.invoiceSnapshot?.buyerInvoiceNo ||
-        sub.invoiceSnapshot?.invoiceNumber ||
-        ''
-    ).trim();
+    const isSubPendingUnconfirmed =
+      !sub.stockConfirmed && (sub.status === 'New Order' || !sub.status);
+    const rawAssignedInv = isSubPendingUnconfirmed
+      ? ''
+      : String(
+          sub.buyerInvoiceNo ||
+            sub.invoiceNumber ||
+            sub.invoiceSnapshot?.buyerInvoiceNo ||
+            sub.invoiceSnapshot?.invoiceNumber ||
+            ''
+        ).trim();
     const snap = rawAssignedInv
       ? ensureSubOrderInvoiceSnapshot(
           { ...sub, invoiceNumber: rawAssignedInv, buyerInvoiceNo: rawAssignedInv },
@@ -1309,7 +1313,13 @@ export function normalizeOrder(
           settings,
           seqNum
         )
-      : sub.invoiceSnapshot;
+      : sub.invoiceSnapshot
+      ? {
+          ...sub.invoiceSnapshot,
+          invoiceNumber: '',
+          buyerInvoiceNo: '',
+        }
+      : undefined;
     return {
       ...sub,
       invoiceNumber: rawAssignedInv,
@@ -1319,11 +1329,17 @@ export function normalizeOrder(
   });
 
   const firstAssignedSubInv = existingSubOrders
-    .map((s) => String(s.buyerInvoiceNo || s.invoiceNumber || '').trim())
+    .map((s) =>
+      !s.stockConfirmed && (s.status === 'New Order' || !s.status)
+        ? ''
+        : String(s.buyerInvoiceNo || s.invoiceNumber || '').trim()
+    )
     .find(Boolean);
   const invoiceNumber =
     firstAssignedSubInv ||
-    String(raw.buyerInvoiceNo || raw.invoiceNumber || '').trim() ||
+    (existingSubOrders.length === 0
+      ? String(raw.buyerInvoiceNo || raw.invoiceNumber || '').trim()
+      : '') ||
     '';
 
   const deliveryCharge =
@@ -1704,16 +1720,20 @@ function mapSubOrderRowToVendorSubOrder(
       (Boolean(row.shipping_label_unlocked) || subStatus !== 'New Order')
   );
 
-  const buyerInvoiceNo = String(
-    row.buyer_invoice_no ||
-      row.invoice_number ||
-      snapshot?.buyerInvoiceNo ||
-      snapshot?.invoiceNumber ||
-      ''
-  );
-  const vendorInvoiceNo = String(
-    row.vendor_invoice_no || snapshot?.vendorInvoiceNo || ''
-  );
+  const isPendingUnconfirmedSub =
+    !stockConfirmed && (subStatus === 'New Order' || !subStatus);
+  const buyerInvoiceNo = isPendingUnconfirmedSub
+    ? ''
+    : String(
+        row.buyer_invoice_no ||
+          row.invoice_number ||
+          snapshot?.buyerInvoiceNo ||
+          snapshot?.invoiceNumber ||
+          ''
+      ).trim();
+  const vendorInvoiceNo = isPendingUnconfirmedSub
+    ? ''
+    : String(row.vendor_invoice_no || snapshot?.vendorInvoiceNo || '').trim();
   const poRefNo = String(row.po_ref_no || snapshot?.poRefNo || '');
 
   const baseSub: VendorSubOrder = {
@@ -1956,25 +1976,28 @@ function mapMasterAndSubOrdersToOrder(
       ? (masterRow.invoice_snapshot as InvoiceSnapshot)
       : undefined;
 
+  const firstConfirmedSubInv = subOrders
+    .map((s) =>
+      !s.stockConfirmed && (s.status === 'New Order' || !s.status)
+        ? ''
+        : String(s.buyerInvoiceNo || s.invoiceNumber || '').trim()
+    )
+    .find(Boolean);
+  const resolvedMasterInvNo =
+    firstConfirmedSubInv ||
+    (subOrders.length === 0
+      ? String(masterSnapshot?.invoiceNumber || '').trim()
+      : '');
+
   return normalizeOrder(
     {
       id: masterId,
       dbId,
       orderId: masterId,
       masterOrderNumber: masterId,
-      invoiceNumber:
-        subOrders
-          .map((s) => String(s.buyerInvoiceNo || s.invoiceNumber || '').trim())
-          .find(Boolean) ||
-        String(masterSnapshot?.invoiceNumber || '').trim() ||
-        '',
-      buyerInvoiceNo:
-        subOrders
-          .map((s) => String(s.buyerInvoiceNo || s.invoiceNumber || '').trim())
-          .find(Boolean) ||
-        String(masterSnapshot?.invoiceNumber || '').trim() ||
-        undefined,
-      masterInvoiceSnapshot: masterSnapshot,
+      invoiceNumber: resolvedMasterInvNo,
+      buyerInvoiceNo: resolvedMasterInvNo || undefined,
+      masterInvoiceSnapshot: resolvedMasterInvNo ? masterSnapshot : undefined,
       createdAt:
         (masterRow.created_at as string) || new Date().toISOString(),
       customerId: (masterRow.customer_id as string) || undefined,
