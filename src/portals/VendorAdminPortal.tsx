@@ -2156,7 +2156,28 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           {activeDispatchMode === 'courier_label' && (
                             <div className="mt-1.5 text-xs text-slate-600 space-y-0.5">
                               <p>
-                                Buyer: <strong className="text-slate-900">{masterOrder.customerName}</strong> ·{' '}
+                                Buyer:{' '}
+                                <strong className="text-slate-900">
+                                  {masterOrder.customerShopName &&
+                                  masterOrder.customerShopName.trim().toLowerCase() !==
+                                    masterOrder.customerName.trim().toLowerCase()
+                                    ? `${masterOrder.customerShopName} (${masterOrder.customerName})`
+                                    : masterOrder.customerName}
+                                </strong>
+                                {(subOrder.buyerGstin ||
+                                  masterOrder.buyerGstin ||
+                                  subOrder.invoiceSnapshot?.customerDetails?.gstin) && (
+                                  <>
+                                    {' '}·{' '}
+                                    <span className="font-mono font-bold text-slate-700">
+                                      GSTIN:{' '}
+                                      {subOrder.buyerGstin ||
+                                        masterOrder.buyerGstin ||
+                                        subOrder.invoiceSnapshot?.customerDetails?.gstin}
+                                    </span>
+                                  </>
+                                )}{' '}
+                                ·{' '}
                                 <span className="font-semibold">
                                   {extractCityStatePincode(
                                     masterOrder.customerAddress,
@@ -2190,8 +2211,28 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           {activeDispatchMode === 'self_transport' && (
                             <div className="mt-1.5 text-xs text-slate-700 space-y-0.5">
                               <p>
-                                Buyer: <strong>{masterOrder.customerName}</strong> ·
-                                Delivery: {masterOrder.customerAddress}
+                                Buyer:{' '}
+                                <strong>
+                                  {masterOrder.customerShopName &&
+                                  masterOrder.customerShopName.trim().toLowerCase() !==
+                                    masterOrder.customerName.trim().toLowerCase()
+                                    ? `${masterOrder.customerShopName} (${masterOrder.customerName})`
+                                    : masterOrder.customerName}
+                                </strong>
+                                {(subOrder.buyerGstin ||
+                                  masterOrder.buyerGstin ||
+                                  subOrder.invoiceSnapshot?.customerDetails?.gstin) && (
+                                  <>
+                                    {' '}·{' '}
+                                    <span className="font-mono font-bold text-slate-800">
+                                      GSTIN:{' '}
+                                      {subOrder.buyerGstin ||
+                                        masterOrder.buyerGstin ||
+                                        subOrder.invoiceSnapshot?.customerDetails?.gstin}
+                                    </span>
+                                  </>
+                                )}{' '}
+                                · Delivery: {masterOrder.customerAddress}
                               </p>
                               <p className="text-[11px] font-bold text-amber-800">
                                 Buyer Contact (Via Platform):{' '}
@@ -2634,6 +2675,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                       masterOrder,
                                       settings,
                                       courierPartners: settings.courierPartners,
+                                      hideBuyerPhone: true,
                                     });
                                     onShowToast(
                                       `Downloaded AWB Shipping Label PDF (${subOrder.subOrderId})!`,
@@ -2672,6 +2714,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                       mode: activeDispatchMode,
                                       numBoxes: currentBoxes,
                                       priceMode: 'selling',
+                                      hideBuyerPhone: true,
                                     });
                                     onShowToast(
                                       `Downloaded Pickup Challan PDF (${currentBoxes} box${currentBoxes > 1 ? 'es' : ''})!`,
@@ -2704,28 +2747,28 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   <span>Invoice to Vendor (PDF)</span>
                                 </button>
 
-                                {settings.allowVendorPrintBuyerInvoice && (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      const buyerSnap = ensureSubOrderInvoiceSnapshot(
-                                        effectiveSubOrder,
-                                        masterOrder,
-                                        settings,
-                                        1
-                                      );
-                                      await generateInvoicePDF(buyerSnap);
-                                      onShowToast(
-                                        `Downloaded Buyer Tax Invoice PDF for Box Insert (${subOrder.subOrderId})!`,
-                                        'success'
-                                      );
-                                    }}
-                                    className="h-9 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                                  >
-                                    <Download className="w-3.5 h-3.5" />
-                                    <span>Buyer Tax Invoice (Box Insert)</span>
-                                  </button>
-                                )}
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const buyerSnap = ensureSubOrderInvoiceSnapshot(
+                                      effectiveSubOrder,
+                                      masterOrder,
+                                      settings,
+                                      1
+                                    );
+                                    await generateInvoicePDF(buyerSnap, undefined, {
+                                      hideBuyerPhone: true,
+                                    });
+                                    onShowToast(
+                                      `Downloaded Buyer Tax Invoice PDF (${subOrder.subOrderId})!`,
+                                      'success'
+                                    );
+                                  }}
+                                  className="h-9 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>Buyer Tax Invoice (PDF)</span>
+                                </button>
 
                                 {activeDispatchMode !== 'courier_label' && (
                                   <button

@@ -30,6 +30,7 @@ import {
   formatRupees,
   openExternalSafe,
 } from '../services/storeService';
+import { isValidIndianGstin, normalizeIndianGstin } from '../lib/customerAuth';
 
 interface CheckoutPaymentScreenProps {
   b2bEval: B2BCartEvaluation;
@@ -44,6 +45,7 @@ interface CheckoutPaymentScreenProps {
     customerName: string;
     email?: string;
     shopName?: string;
+    buyerGstin?: string;
     mobile: string;
     address: string;
     paymentMode: PaymentMode;
@@ -225,6 +227,12 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
   const [customerName, setCustomerName] = useState(profile.name || '');
   const [email, setEmail] = useState(profile.email || '');
   const [shopName, setShopName] = useState(profile.shopName || '');
+  const [buyerGstin, setBuyerGstin] = useState(
+    profile.gstin ? normalizeIndianGstin(profile.gstin) : ''
+  );
+  const [showGstBox, setShowGstBox] = useState<boolean>(
+    Boolean(profile.gstin && profile.gstin.trim())
+  );
   const [mobile, setMobile] = useState(profile.phone || '');
   const [address, setAddress] = useState(profile.address || '');
   const [editingAddress, setEditingAddress] = useState<boolean>(
@@ -242,6 +250,10 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
     if (profile.name) setCustomerName(profile.name);
     if (profile.email) setEmail(profile.email);
     if (profile.shopName) setShopName(profile.shopName);
+    if (profile.gstin) {
+      setBuyerGstin(normalizeIndianGstin(profile.gstin));
+      setShowGstBox(true);
+    }
     if (profile.phone) setMobile(profile.phone);
     if (profile.address) {
       setAddress(profile.address);
@@ -316,6 +328,15 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
       return false;
     }
 
+    const cleanGstin = showGstBox ? normalizeIndianGstin(buyerGstin) : '';
+    if (cleanGstin && !isValidIndianGstin(cleanGstin)) {
+      onShowToast(
+        'Please enter a valid 15-character GSTIN (e.g., 09ABCDE1234F1Z5) or clear the GSTIN field.',
+        'error'
+      );
+      return false;
+    }
+
     return true;
   };
 
@@ -362,10 +383,13 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
           ? `CARD-${cardLastFour.replace(/\D/g, '').slice(-4) || 'VERIFIED'}-${Date.now().toString().slice(-5)}`
           : `UPI-${Date.now().toString().slice(-7)}`);
 
+      const cleanGstin = showGstBox ? normalizeIndianGstin(buyerGstin) : '';
+
       await onPlaceOrder({
         customerName: customerName.trim(),
         email: email.trim().toLowerCase() || profile.email,
         shopName: shopName.trim() || customerName.trim(),
+        buyerGstin: cleanGstin || undefined,
         mobile: mobile.replace(/\D/g, '').slice(-10),
         address: address.trim(),
         paymentMode: selectedMode,
@@ -549,6 +573,79 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
                 placeholder="Shop / Site Delivery Address, City & Pincode"
                 className="w-full p-3 rounded-xl border border-neutral-200 text-[13px] text-neutral-900 focus:outline-none focus:border-[#D96B27] resize-none"
               />
+            </div>
+          )}
+        </section>
+
+        {/* Optional Buyer GST Details Card (For B2B Tax Invoice Input Tax Credit) */}
+        <section className="bg-white rounded-2xl border border-neutral-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-4 py-3 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="w-7 h-7 rounded-lg bg-orange-50 text-[#D96B27] flex items-center justify-center shrink-0">
+                <Building2 className="w-3.5 h-3.5" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[12.5px] font-bold text-neutral-900 leading-tight">
+                  Add GST Details for Tax Invoice (Optional)
+                </p>
+                <p className="text-[11px] text-neutral-500 truncate">
+                  {buyerGstin && showGstBox
+                    ? `GSTIN: ${buyerGstin}`
+                    : 'Claim GST input credit on your B2B Tax Invoice'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={showGstBox}
+              onClick={() => setShowGstBox((v) => !v)}
+              className={`w-10 h-5.5 rounded-full transition-colors p-0.5 shrink-0 ${
+                showGstBox ? 'bg-[#EB6116]' : 'bg-neutral-300'
+              }`}
+            >
+              <span
+                className={`block w-4.5 h-4.5 rounded-full bg-white shadow-xs transition-transform ${
+                  showGstBox ? 'translate-x-4.5' : 'translate-x-0'
+                }`}
+              />
+            </button>
+          </div>
+
+          {showGstBox && (
+            <div className="pt-1 space-y-2 border-t border-neutral-100">
+              <div>
+                <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                  Business / Firm Name (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={shopName}
+                  onChange={(e) => setShopName(e.target.value)}
+                  placeholder="e.g. Sharma Hardware & Plywood"
+                  className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-[13px] text-neutral-900 focus:outline-none focus:border-[#D96B27]"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-neutral-600 mb-1">
+                  GSTIN (15-digit GST Number)
+                </label>
+                <input
+                  type="text"
+                  maxLength={15}
+                  value={buyerGstin}
+                  onChange={(e) =>
+                    setBuyerGstin(normalizeIndianGstin(e.target.value))
+                  }
+                  placeholder="e.g. 09ABCDE1234F1Z5"
+                  className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-[13px] font-mono uppercase tracking-wide text-neutral-900 focus:outline-none focus:border-[#D96B27]"
+                />
+                {buyerGstin.length > 0 && !isValidIndianGstin(buyerGstin) && (
+                  <p className="mt-1 text-[11px] font-semibold text-rose-600">
+                    Must be a valid 15-character Indian GSTIN (e.g., 09ABCDE1234F1Z5).
+                  </p>
+                )}
+              </div>
             </div>
           )}
         </section>

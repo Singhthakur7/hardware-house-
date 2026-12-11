@@ -2093,10 +2093,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             <p className="text-xs text-neutral-400 mt-1">
                               Buyer:{' '}
                               <strong className="text-white">
-                                {order.customerName}
+                                {order.customerShopName &&
+                                order.customerShopName.trim().toLowerCase() !==
+                                  order.customerName.trim().toLowerCase()
+                                  ? `${order.customerShopName} (${order.customerName})`
+                                  : order.customerName}
                               </strong>{' '}
-                              (+91 {order.customerPhone}) ·{' '}
-                              {order.customerAddress}
+                              (+91 {order.customerPhone})
+                              {order.buyerGstin && (
+                                <>
+                                  {' '}·{' '}
+                                  <span className="font-mono font-bold text-amber-300">
+                                    GSTIN: {order.buyerGstin}
+                                  </span>
+                                </>
+                              )}{' '}
+                              · {order.customerAddress}
                             </p>
                           </div>
 
@@ -2774,8 +2786,23 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             </span>
                           </div>
                           <p className="text-xs text-neutral-300 mt-1">
-                            <strong>{order.customerName}</strong> · +91{' '}
-                            {order.phone} · {order.address}
+                            <strong>
+                              {order.customerShopName &&
+                              order.customerShopName.trim().toLowerCase() !==
+                                order.customerName.trim().toLowerCase()
+                                ? `${order.customerShopName} (${order.customerName})`
+                                : order.customerName}
+                            </strong>{' '}
+                            · +91 {order.phone}
+                            {order.buyerGstin && (
+                              <>
+                                {' '}·{' '}
+                                <span className="font-mono font-bold text-amber-300">
+                                  GSTIN: {order.buyerGstin}
+                                </span>
+                              </>
+                            )}{' '}
+                            · {order.address}
                           </p>
                           {order.rtoReason && (
                             <p className="text-[11px] text-orange-300 font-semibold mt-1">
@@ -3131,6 +3158,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                             courierPartners.length > 0
                                               ? courierPartners
                                               : settings.courierPartners,
+                                          hideBuyerPhone: false,
                                         });
                                         onShowToast(
                                           `Downloaded AWB Label PDF (${sub.subOrderId})!`,

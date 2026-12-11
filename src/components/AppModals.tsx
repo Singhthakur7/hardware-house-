@@ -5,6 +5,7 @@ import {
   StoreSettings,
   UserProfile,
 } from '../types/store';
+import { isValidIndianGstin, normalizeIndianGstin } from '../lib/customerAuth';
 
 interface NotificationsModalProps {
   notifications: NotificationItem[];
@@ -174,16 +175,27 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
 }) => {
   const [name, setName] = useState(profile.name);
   const [email, setEmail] = useState(profile.email || '');
+  const [shopName, setShopName] = useState(profile.shopName || '');
+  const [gstin, setGstin] = useState(profile.gstin || '');
+  const [gstinError, setGstinError] = useState('');
   const [phone, setPhone] = useState(profile.phone);
   const [address, setAddress] = useState(profile.address);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return;
+    const cleanGstin = normalizeIndianGstin(gstin);
+    if (cleanGstin && !isValidIndianGstin(cleanGstin)) {
+      setGstinError('Enter a valid 15-character GSTIN (e.g., 09ABCDE1234F1Z5) or leave blank.');
+      return;
+    }
+    setGstinError('');
     onSave({
       ...profile,
       name: name.trim(),
       email: email.trim().toLowerCase() || profile.email,
+      shopName: shopName.trim(),
+      gstin: cleanGstin,
       phone: phone.replace(/\D/g, '').slice(-10) || profile.phone,
       address: address.trim(),
     });
@@ -191,9 +203,9 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 backdrop-blur-[1px] animate-fade-in">
-      <div className="w-full max-w-[430px] bg-white rounded-t-3xl animate-slide-up shadow-2xl">
-        <div className="w-10 h-1.5 rounded-full bg-neutral-300 mx-auto mt-3 mb-1" />
-        <div className="px-5 py-3 border-b border-neutral-100 flex items-center justify-between">
+      <div className="w-full max-w-[430px] max-h-[90dvh] flex flex-col bg-white rounded-t-3xl animate-slide-up shadow-2xl">
+        <div className="w-10 h-1.5 rounded-full bg-neutral-300 mx-auto mt-3 mb-1 shrink-0" />
+        <div className="px-5 py-3 border-b border-neutral-100 flex items-center justify-between shrink-0">
           <h2 className="text-[16px] font-bold text-neutral-900">Edit Profile</h2>
           <button
             type="button"
@@ -205,7 +217,7 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4 safe-bottom">
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5 overflow-y-auto safe-bottom">
           <div>
             <label className="block text-xs font-semibold text-neutral-700 mb-1">
               Full Name
@@ -217,6 +229,44 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
               onChange={(e) => setName(e.target.value)}
               className="w-full h-11 px-3.5 rounded-xl border border-neutral-200 text-sm focus:outline-none focus:border-[#E85D1A]"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-neutral-700 mb-1">
+              Business / Firm Name <span className="text-neutral-400 font-normal">(Optional)</span>
+            </label>
+            <input
+              type="text"
+              value={shopName}
+              onChange={(e) => setShopName(e.target.value)}
+              placeholder="e.g. Sharma Hardware & Plywood"
+              className="w-full h-11 px-3.5 rounded-xl border border-neutral-200 text-sm focus:outline-none focus:border-[#E85D1A]"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-neutral-700 mb-1">
+              GSTIN (15-digit GST Number){' '}
+              <span className="text-neutral-400 font-normal">(Optional)</span>
+            </label>
+            <input
+              type="text"
+              maxLength={15}
+              value={gstin}
+              onChange={(e) => {
+                setGstin(normalizeIndianGstin(e.target.value));
+                if (gstinError) setGstinError('');
+              }}
+              placeholder="e.g. 09ABCDE1234F1Z5"
+              className="w-full h-11 px-3.5 rounded-xl border border-neutral-200 text-sm font-mono uppercase tracking-wide focus:outline-none focus:border-[#E85D1A]"
+            />
+            {gstinError ? (
+              <p className="mt-1 text-[11px] font-semibold text-rose-600">
+                {gstinError}
+              </p>
+            ) : (
+              <p className="mt-1 text-[11px] text-neutral-400">
+                Saved GSTIN auto-fills at checkout &amp; prints on your Tax Invoice PDF.
+              </p>
+            )}
           </div>
           <div>
             <label className="block text-xs font-semibold text-neutral-700 mb-1">

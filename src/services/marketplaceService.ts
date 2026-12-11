@@ -888,6 +888,8 @@ export function buildSubOrdersForMasterOrder(
     name?: string;
     phone?: string;
     address?: string;
+    shopName?: string;
+    gstin?: string;
   },
   settings: StoreSettings = INITIAL_SETTINGS,
   advanceUpiRef?: string,
@@ -983,6 +985,7 @@ export function buildSubOrdersForMasterOrder(
       sellerGstin:
         settings.gstSettings?.gstinNumber || INITIAL_GST_SETTINGS.gstinNumber,
       sellerAddress: settings.platformAddress || settings.address,
+      buyerGstin: customerDetails?.gstin?.trim() || undefined,
       buyerAddress: customerDetails?.address,
     });
 
@@ -1052,9 +1055,11 @@ export function buildSubOrdersForMasterOrder(
       vendorPickupPincode,
       vendorPhone,
       customerName: customerDetails?.name || 'Hardware Retailer',
+      customerShopName: customerDetails?.shopName || customerDetails?.name,
       customerPhone: customerDetails?.phone || '',
       customerAddress:
         customerDetails?.address || 'Dadri, Greater Noida, UP',
+      customerGstin: customerDetails?.gstin?.trim() || undefined,
       items: mappedItems,
       subtotal,
       deliveryCharge,
@@ -1094,8 +1099,10 @@ export function buildSubOrdersForMasterOrder(
       vendorAddress,
       vendorPickupPincode,
       customerName: customerDetails?.name,
+      customerShopName: customerDetails?.shopName || customerDetails?.name,
       customerPhone: customerDetails?.phone,
       customerAddress: customerDetails?.address,
+      buyerGstin: customerDetails?.gstin?.trim() || undefined,
       items: mappedItems,
       subtotal,
       vendorSubtotal,
@@ -1228,7 +1235,13 @@ export function normalizeOrder(
           settings.logisticsSettings?.partnerName || 'Delhivery B2B Surface',
           raw.createdAt,
           fallbackBaseInvSeq,
-          { name: customerName, phone, address },
+          {
+            name: customerName,
+            shopName: raw.customerShopName,
+            phone,
+            address,
+            gstin: raw.buyerGstin,
+          },
           settings,
           raw.advanceUpiRef
         );
@@ -1330,6 +1343,11 @@ export function normalizeOrder(
     phone,
     customerAddress: address,
     customerPincode: raw.customerPincode,
+    buyerGstin:
+      raw.buyerGstin ||
+      raw.masterInvoiceSnapshot?.customerDetails?.gstin ||
+      existingSubOrders[0]?.buyerGstin ||
+      undefined,
     address,
     paymentMode,
     paymentMethod: paymentMode,
@@ -1707,8 +1725,16 @@ function mapSubOrderRowToVendorSubOrder(
       snapshot?.vendorDetails?.pickupPincode ||
       '203207',
     customerName: snapshot?.customerDetails?.name,
+    customerShopName:
+      (row.buyer_business_name as string) ||
+      snapshot?.customerDetails?.shopName ||
+      undefined,
     customerPhone: snapshot?.customerDetails?.phone,
     customerAddress: snapshot?.customerDetails?.address,
+    buyerGstin:
+      (row.buyer_gstin as string) ||
+      snapshot?.customerDetails?.gstin ||
+      undefined,
     items,
     subtotal,
     vendorSubtotal,
@@ -1926,6 +1952,11 @@ function mapMasterAndSubOrdersToOrder(
       customerAddress: (masterRow.customer_address as string) || '',
       address: (masterRow.customer_address as string) || '',
       customerPincode: (masterRow.customer_pincode as string) || undefined,
+      buyerGstin:
+        (masterRow.buyer_gstin as string) ||
+        masterSnapshot?.customerDetails?.gstin ||
+        subOrders[0]?.buyerGstin ||
+        undefined,
       paymentMode: ((masterRow.payment_mode as string) ||
         'Partial COD (2x Delivery Advance)') as PaymentMode,
       paymentMethod: ((masterRow.payment_mode as string) ||
@@ -2884,6 +2915,7 @@ export const marketplaceService = {
     name: string;
     email?: string;
     shopName?: string;
+    gstin?: string;
     phone: string;
     address?: string;
     pincode?: string;
@@ -2910,6 +2942,9 @@ export const marketplaceService = {
     if (profile.shopName !== undefined && profile.shopName.trim()) {
       basePayload.shop_name = profile.shopName.trim();
     }
+    if (profile.gstin !== undefined) {
+      basePayload.buyer_gstin = profile.gstin.trim().toUpperCase();
+    }
     if (profile.address !== undefined && profile.address.trim()) {
       basePayload.address = profile.address.trim();
     }
@@ -2927,10 +2962,14 @@ export const marketplaceService = {
         .update(basePayload)
         .eq('id', custId);
 
-      // Safe fallback if email column is not yet added in remote table
-      if (updateErr && 'email' in basePayload) {
-        const { email: _ignored, ...withoutEmail } = basePayload;
-        await supabase.from('customers').update(withoutEmail).eq('id', custId);
+      // Safe fallback if buyer_gstin or email column is not yet added in remote table
+      if (updateErr && ('buyer_gstin' in basePayload || 'email' in basePayload)) {
+        const {
+          buyer_gstin: _ignoredGstin,
+          email: _ignoredEmail,
+          ...minimalUpdate
+        } = basePayload;
+        await supabase.from('customers').update(minimalUpdate).eq('id', custId);
       }
       return custId;
     }
@@ -2945,6 +2984,9 @@ export const marketplaceService = {
       ...(profile.email?.trim()
         ? { email: profile.email.trim().toLowerCase() }
         : {}),
+      ...(profile.gstin?.trim()
+        ? { buyer_gstin: profile.gstin.trim().toUpperCase() }
+        : {}),
     };
 
     const { data: inserted, error: insertErr } = await supabase
@@ -2953,11 +2995,15 @@ export const marketplaceService = {
       .select('id')
       .maybeSingle();
 
-    if (insertErr && 'email' in insertPayload) {
-      const { email: _ignored, ...withoutEmail } = insertPayload;
+    if (insertErr && ('buyer_gstin' in insertPayload || 'email' in insertPayload)) {
+      const {
+        buyer_gstin: _ignoredGstin,
+        email: _ignoredEmail,
+        ...minimalInsert
+      } = insertPayload;
       const { data: retryInserted } = await supabase
         .from('customers')
-        .insert(withoutEmail)
+        .insert(minimalInsert)
         .select('id')
         .maybeSingle();
       return (retryInserted as { id?: string } | null)?.id;
@@ -3135,6 +3181,7 @@ export const marketplaceService = {
       name: profile.name,
       email: profile.email,
       shopName: profile.shopName || profile.name,
+      gstin: profile.gstin?.trim().toUpperCase() || undefined,
       phone: profile.phone,
       address: profile.address,
       pincode: customerPincode,
@@ -3245,8 +3292,10 @@ export const marketplaceService = {
       nextInvoiceSequenceStart,
       {
         name: profile.name,
+        shopName: profile.shopName || profile.name,
         phone: profile.phone,
         address: profile.address,
+        gstin: profile.gstin?.trim().toUpperCase() || undefined,
       },
       settings,
       combinedPaymentRef || advanceUpiRef,
@@ -3308,6 +3357,7 @@ export const marketplaceService = {
         customerAddress: profile.address,
         address: profile.address,
         customerPincode,
+        buyerGstin: profile.gstin?.trim().toUpperCase() || undefined,
         paymentMode: cleanPaymentMode,
         paymentMethod: cleanPaymentMode,
         paymentMethodChoice,
@@ -3343,6 +3393,7 @@ export const marketplaceService = {
       customer_id: customerId || null,
       customer_name: profile.name,
       customer_shop_name: profile.shopName || profile.name,
+      buyer_gstin: profile.gstin?.trim().toUpperCase() || '',
       customer_phone: profile.phone,
       customer_address: profile.address,
       customer_pincode: customerPincode,
@@ -3372,6 +3423,7 @@ export const marketplaceService = {
     if (masterErr && isMissingColumnOrSchemaError(masterErr)) {
       const {
         master_order_number: _mon,
+        buyer_gstin: _bg,
         commission_rate: _cr,
         admin_commission_amount: _ac,
         vendor_net_payout: _vp,
@@ -3444,6 +3496,9 @@ export const marketplaceService = {
       razorpay_payment_id: sub.razorpayPaymentId || '',
       razorpay_order_id: sub.razorpayOrderId || '',
       invoice_snapshot: sub.invoiceSnapshot || {},
+      buyer_gstin: sub.buyerGstin || profile.gstin?.trim().toUpperCase() || '',
+      buyer_business_name:
+        sub.customerShopName || profile.shopName || profile.name || '',
       commission_rate: sub.commissionRate ?? 0,
       admin_commission_amount: sub.adminCommissionAmount ?? 0,
       vendor_net_payout: sub.vendorNetPayout ?? sub.vendorSubtotal ?? sub.grandTotal,
@@ -3474,6 +3529,8 @@ export const marketplaceService = {
           cod_payable: _cp,
           razorpay_payment_id: _rpi,
           razorpay_order_id: _roi,
+          buyer_gstin: _sbg,
+          buyer_business_name: _sbbn,
           commission_rate: _cr,
           admin_commission_amount: _ac,
           vendor_net_payout: _vp,

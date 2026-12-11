@@ -108,6 +108,22 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
                       {profile.email || customerSession.email}
                     </p>
                   )}
+                  {(profile.shopName || customerSession.shop_name) &&
+                    (profile.shopName || customerSession.shop_name || '')
+                      .trim()
+                      .toLowerCase() !==
+                      (profile.name || customerSession.name || '')
+                        .trim()
+                        .toLowerCase() && (
+                      <p className="text-[11.5px] font-semibold text-white/95 truncate mt-0.5">
+                        {profile.shopName || customerSession.shop_name}
+                      </p>
+                    )}
+                  {(profile.gstin || customerSession.buyer_gstin) && (
+                    <p className="mt-1 inline-flex items-center px-2 py-0.5 rounded-md bg-white/18 text-[10.5px] font-mono font-bold text-white tracking-wide">
+                      GSTIN: {profile.gstin || customerSession.buyer_gstin}
+                    </p>
+                  )}
                 </div>
 
                 <button

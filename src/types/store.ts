@@ -387,8 +387,10 @@ export interface VendorSubOrder {
   vendorPincode?: string;
   vendorPickupPincode?: string;
   customerName?: string;
+  customerShopName?: string;
   customerPhone?: string;
   customerAddress?: string;
+  buyerGstin?: string;
   items: OrderItemSnapshot[];
   itemCount?: number;
   estimatedWeightKg: number;
@@ -458,6 +460,7 @@ export interface Order {
   customerAddress: string;
   address: string;
   customerPincode?: string;
+  buyerGstin?: string;
   paymentMode: PaymentMode;
   paymentMethod: PaymentMode;
   paymentMethodChoice?: PaymentMethodChoice;
@@ -502,6 +505,7 @@ export interface UserProfile {
   name: string;
   email?: string;
   shopName?: string;
+  gstin?: string;
   phone: string;
   address: string;
   pincode?: string;
@@ -515,6 +519,7 @@ export interface CustomerAuthSession {
   name: string;
   email: string;
   shop_name?: string;
+  buyer_gstin?: string;
   address?: string;
   city?: string;
   pincode?: string;

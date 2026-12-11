@@ -181,6 +181,11 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                 defaultGstPercent: defaultGstRate,
                 sellerGstin: settings.gstSettings?.gstinNumber,
                 sellerAddress: settings.platformAddress || settings.address,
+                buyerGstin:
+                  sub.buyerGstin ||
+                  masterOrder.buyerGstin ||
+                  sub.invoiceSnapshot?.customerDetails?.gstin ||
+                  undefined,
                 buyerAddress: masterOrder.customerAddress,
                 enableRoundOff: true,
               });
@@ -373,7 +378,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
       settings,
       row.splitIdx
     );
-    generateInvoicePDF(snap);
+    void generateInvoicePDF(snap, undefined, { hideBuyerPhone: !isAdmin });
     onShowToast(`Downloaded Buyer Tax Invoice (${row.buyerInvoiceNo})`, 'success');
   };
 
@@ -713,19 +718,17 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                       >
                         <Download className="w-3.5 h-3.5" />
                         <span>
-                          {isAdmin ? 'Vendor PDF' : 'Download PDF'}
+                          {isAdmin ? 'Vendor PDF' : 'Vendor Bill PDF'}
                         </span>
                       </button>
-                      {isAdmin && (
-                        <button
-                          type="button"
-                          onClick={() => handleDownloadBuyerInvoice(row)}
-                          className="flex-1 h-9 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>Buyer PDF</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadBuyerInvoice(row)}
+                        className="flex-1 h-9 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Buyer Tax Invoice</span>
+                      </button>
                       {isAdmin && onViewOrder && (
                         <button
                           type="button"
@@ -876,18 +879,16 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                               className="h-8 px-2.5 rounded-lg bg-[#E85D1A] hover:bg-[#D45012] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                             >
                               <Download className="w-3 h-3" />
-                              <span>{isAdmin ? 'Vendor PDF' : 'Download PDF'}</span>
+                              <span>{isAdmin ? 'Vendor PDF' : 'Vendor Bill'}</span>
                             </button>
-                            {isAdmin && (
-                              <button
-                                type="button"
-                                onClick={() => handleDownloadBuyerInvoice(row)}
-                                className="h-8 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>Buyer PDF</span>
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadBuyerInvoice(row)}
+                              className="h-8 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>Buyer Tax Invoice</span>
+                            </button>
                             {isAdmin && onViewOrder && (
                               <button
                                 type="button"

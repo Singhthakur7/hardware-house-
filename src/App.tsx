@@ -187,6 +187,7 @@ export default function App() {
           email: verified.email,
           phone: verified.phone,
           shopName: verified.shop_name || prev.profile.shopName || '',
+          gstin: verified.buyer_gstin || prev.profile.gstin || '',
           address: verified.address || prev.profile.address || '',
           city: verified.city || prev.profile.city || '',
           pincode: verified.pincode || prev.profile.pincode || '',
@@ -332,6 +333,7 @@ export default function App() {
           email: session.email,
           phone: session.phone,
           shopName: session.shop_name || prev.profile.shopName || '',
+          gstin: session.buyer_gstin || prev.profile.gstin || '',
           address: session.address || prev.profile.address || '',
           city: session.city || prev.profile.city || '',
           pincode: session.pincode || prev.profile.pincode || '',
@@ -770,6 +772,7 @@ export default function App() {
       customerName: string;
       email?: string;
       shopName?: string;
+      buyerGstin?: string;
       mobile: string;
       address: string;
       paymentMode: PaymentMode;
@@ -872,6 +875,13 @@ export default function App() {
         store.profile.shopName ||
         customerSession?.shop_name ||
         details.customerName;
+      const resolvedBuyerGstin = (
+        details.buyerGstin !== undefined
+          ? details.buyerGstin
+          : store.profile.gstin || customerSession?.buyer_gstin || ''
+      )
+        .trim()
+        .toUpperCase();
       const pinMatch = details.address.match(/\b(\d{6})\b/);
       const resolvedPincode =
         (pinMatch ? pinMatch[1] : undefined) ||
@@ -886,6 +896,7 @@ export default function App() {
             name: details.customerName,
             email: resolvedEmail,
             shopName: resolvedShopName,
+            gstin: resolvedBuyerGstin || undefined,
             phone: details.mobile,
             address: details.address,
             pincode: resolvedPincode || undefined,
@@ -902,11 +913,12 @@ export default function App() {
         identifyCustomerPushUser(details.mobile);
         triggerNewOrderPushAlerts(createdOrder);
 
-        // Persist updated delivery address & shop details into the active customer session for future checkouts
+        // Persist updated delivery address, shop & GSTIN details into the active customer session for future checkouts
         const updatedSess = updateCustomerSessionFields({
           name: details.customerName,
           email: resolvedEmail,
           shop_name: resolvedShopName,
+          buyer_gstin: resolvedBuyerGstin,
           address: details.address,
           pincode: resolvedPincode,
         });
@@ -924,6 +936,7 @@ export default function App() {
             name: details.customerName,
             email: resolvedEmail,
             shopName: resolvedShopName,
+            gstin: resolvedBuyerGstin,
             phone: details.mobile,
             address: details.address,
             pincode: resolvedPincode || prev.profile.pincode,
@@ -1012,6 +1025,7 @@ export default function App() {
         name: updated.name,
         email: updated.email,
         shop_name: updated.shopName,
+        buyer_gstin: updated.gstin || '',
         phone: updated.phone,
         address: updated.address,
         pincode: updated.pincode,
@@ -1024,6 +1038,7 @@ export default function App() {
         name: updated.name,
         email: updated.email,
         shopName: updated.shopName || updated.name,
+        gstin: updated.gstin || '',
         phone: updated.phone,
         address: updated.address,
         pincode: updated.pincode,

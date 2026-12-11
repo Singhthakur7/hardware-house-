@@ -193,12 +193,25 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
           Billing &amp; Shipping Address (Buyer / Hardware Retailer)
         </p>
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <p className="text-xs sm:text-[13px] font-black text-slate-950">
-            {snapshot.customerDetails.name}
-          </p>
-          <p className="text-[11.5px] font-mono font-bold text-slate-800">
-            Phone: +91 {snapshot.customerDetails.phone.replace(/^91/, '')}
-          </p>
+          <div>
+            <p className="text-xs sm:text-[13px] font-black text-slate-950">
+              {snapshot.customerDetails.shopName &&
+              snapshot.customerDetails.shopName.trim().toLowerCase() !==
+                snapshot.customerDetails.name.trim().toLowerCase()
+                ? `${snapshot.customerDetails.shopName} (${snapshot.customerDetails.name})`
+                : snapshot.customerDetails.name}
+            </p>
+            {snapshot.customerDetails.gstin?.trim() && (
+              <p className="text-[11px] font-mono font-bold text-slate-900 mt-0.5">
+                Buyer GSTIN: {snapshot.customerDetails.gstin.trim()}
+              </p>
+            )}
+          </div>
+          {snapshot.customerDetails.phone && (
+            <p className="text-[11.5px] font-mono font-bold text-slate-800">
+              Phone: +91 {snapshot.customerDetails.phone.replace(/^91/, '')}
+            </p>
+          )}
         </div>
         <p className="text-[11.5px] text-slate-700 leading-snug">
           Delivery Address: {snapshot.customerDetails.address}

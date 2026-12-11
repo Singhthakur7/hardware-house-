@@ -8,6 +8,7 @@ export interface VerifiedCustomerRecord {
   name?: string | null;
   email?: string | null;
   shop_name?: string | null;
+  buyer_gstin?: string | null;
   address?: string | null;
   city?: string | null;
   pincode?: string | null;
@@ -57,6 +58,21 @@ export function isValidEmailAddress(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed);
 }
 
+export const INDIAN_GSTIN_REGEX =
+  /^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1}$/;
+
+export function normalizeIndianGstin(raw: string): string {
+  return String(raw || '')
+    .toUpperCase()
+    .replace(/[^0-9A-Z]/g, '')
+    .slice(0, 15);
+}
+
+export function isValidIndianGstin(raw: string): boolean {
+  const clean = normalizeIndianGstin(raw);
+  return INDIAN_GSTIN_REGEX.test(clean);
+}
+
 export function isCustomerSessionComplete(
   session: Partial<CustomerAuthSession> | null | undefined
 ): boolean {
@@ -85,6 +101,7 @@ export function loadCustomerSession(): CustomerAuthSession | null {
       name: (parsed.name || '').trim(),
       email: (parsed.email || '').trim().toLowerCase(),
       shop_name: parsed.shop_name || '',
+      buyer_gstin: parsed.buyer_gstin ? normalizeIndianGstin(parsed.buyer_gstin) : '',
       address: parsed.address || '',
       city: parsed.city || '',
       pincode: parsed.pincode || '',
@@ -101,6 +118,7 @@ export function saveCustomerSession(session: CustomerAuthSession): CustomerAuthS
     phone: normalizeIndianPhone(session.phone),
     name: session.name.trim(),
     email: (session.email || '').trim().toLowerCase(),
+    buyer_gstin: session.buyer_gstin ? normalizeIndianGstin(session.buyer_gstin) : '',
     verifiedAt: session.verifiedAt || new Date().toISOString(),
   };
   try {
@@ -259,6 +277,7 @@ export async function completeNewCustomerProfile(params: {
       name: cleanName,
       email: cleanEmail,
       shopName: params.existingCustomer?.shop_name || undefined,
+      gstin: params.existingCustomer?.buyer_gstin || undefined,
       address: params.existingCustomer?.address || undefined,
       city: params.existingCustomer?.city || undefined,
       pincode: params.existingCustomer?.pincode || undefined,
@@ -276,6 +295,9 @@ export async function completeNewCustomerProfile(params: {
     name: cleanName,
     email: cleanEmail,
     shop_name: params.existingCustomer?.shop_name || '',
+    buyer_gstin: params.existingCustomer?.buyer_gstin
+      ? normalizeIndianGstin(params.existingCustomer.buyer_gstin)
+      : '',
     address: params.existingCustomer?.address || '',
     city: params.existingCustomer?.city || '',
     pincode: params.existingCustomer?.pincode || '',

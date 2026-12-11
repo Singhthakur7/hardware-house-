@@ -18,8 +18,6 @@ import {
   getPlatformLegalName,
   getPlatformStateInfo,
   getPlatformSupportPhone,
-  maskBuyerPhoneInvoice,
-  maskBuyerPhonePickup,
 } from './dispatchPrivacyService';
 import {
   calculateGstBilling,
@@ -606,8 +604,10 @@ export function buildSubOrderInvoiceSnapshot(params: {
   vendorPickupPincode: string;
   vendorPhone: string;
   customerName: string;
+  customerShopName?: string;
   customerPhone: string;
   customerAddress: string;
+  customerGstin?: string;
   items: OrderItemSnapshot[];
   subtotal: number;
   deliveryCharge: number;
@@ -642,6 +642,7 @@ export function buildSubOrderInvoiceSnapshot(params: {
     enableRoundOff: true,
     sellerGstin: platformGstin,
     sellerAddress: platformAddress,
+    buyerGstin: params.customerGstin?.trim() || undefined,
     buyerAddress: params.customerAddress,
   });
 
@@ -700,9 +701,10 @@ export function buildSubOrderInvoiceSnapshot(params: {
     },
     customerDetails: {
       name: params.customerName,
-      shopName: params.customerName,
+      shopName: (params.customerShopName || params.customerName || '').trim(),
       address: params.customerAddress,
       phone: params.customerPhone,
+      gstin: params.customerGstin?.trim() || '',
     },
     items: lineItems,
     gstState: {
@@ -751,6 +753,20 @@ export function ensureSubOrderInvoiceSnapshot(
   const currentEmail = getPlatformEmail(settings);
   const currentLegal = getPlatformLegalName(settings);
   const currentCin = getPlatformCin(settings);
+  const resolvedBuyerGstin = (
+    subOrder.buyerGstin ||
+    masterOrder.buyerGstin ||
+    subOrder.invoiceSnapshot?.customerDetails?.gstin ||
+    ''
+  ).trim();
+  const resolvedBuyerShop = (
+    subOrder.customerShopName ||
+    masterOrder.customerShopName ||
+    subOrder.invoiceSnapshot?.customerDetails?.shopName ||
+    subOrder.customerName ||
+    masterOrder.customerName ||
+    ''
+  ).trim();
   if (
     subOrder.invoiceSnapshot &&
     subOrder.invoiceSnapshot.invoiceNumber &&
@@ -760,7 +776,11 @@ export function ensureSubOrderInvoiceSnapshot(
     (subOrder.invoiceSnapshot.platformLogoUrl || '') === currentLogo &&
     (subOrder.invoiceSnapshot.platformEmail || '') === currentEmail &&
     (subOrder.invoiceSnapshot.platformLegalName || '') === currentLegal &&
-    (subOrder.invoiceSnapshot.platformCin || '') === currentCin
+    (subOrder.invoiceSnapshot.platformCin || '') === currentCin &&
+    (subOrder.invoiceSnapshot.customerDetails?.gstin || '').trim() ===
+      resolvedBuyerGstin &&
+    (subOrder.invoiceSnapshot.customerDetails?.shopName || '').trim() ===
+      resolvedBuyerShop
   ) {
     return subOrder.invoiceSnapshot;
   }
@@ -793,6 +813,7 @@ export function ensureSubOrderInvoiceSnapshot(
     vendorPhone: subOrder.vendorPhone || '917830831124',
     customerName:
       subOrder.customerName || masterOrder.customerName || 'Hardware Retailer',
+    customerShopName: resolvedBuyerShop || undefined,
     customerPhone:
       subOrder.customerPhone ||
       masterOrder.customerPhone ||
@@ -803,6 +824,7 @@ export function ensureSubOrderInvoiceSnapshot(
       masterOrder.customerAddress ||
       masterOrder.address ||
       'Dadri, Greater Noida',
+    customerGstin: resolvedBuyerGstin || undefined,
     items: subOrder.items || [],
     subtotal: subOrder.subtotal,
     deliveryCharge: subOrder.deliveryCharge,
@@ -901,8 +923,14 @@ export function buildMasterOrderCombinedSnapshot(
     vendorPickupPincode: firstVendorPin,
     vendorPhone: settings.displayPhone || '+91 7830831124',
     customerName: order.customerName,
+    customerShopName: order.customerShopName || order.customerName,
     customerPhone: order.customerPhone || order.phone,
     customerAddress: order.customerAddress || order.address,
+    customerGstin:
+      order.buyerGstin ||
+      order.masterInvoiceSnapshot?.customerDetails?.gstin ||
+      subOrders[0]?.buyerGstin ||
+      undefined,
     items: resolvedItems,
     subtotal: order.subtotal,
     deliveryCharge: order.deliveryCharge,
@@ -934,7 +962,8 @@ export function buildMasterOrderCombinedSnapshot(
 // =========================================================================
 export async function generateInvoicePDF(
   snapshot: InvoiceSnapshot,
-  fileNameOverride?: string
+  fileNameOverride?: string,
+  options?: { hideBuyerPhone?: boolean }
 ): Promise<void> {
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -1086,6 +1115,13 @@ export async function generateInvoicePDF(
   leftY += shipFromLines.length * 3.8;
 
   // Right: BUYER
+  const hideBuyerPhone = Boolean(options?.hideBuyerPhone);
+  const buyerDisplayName = (snapshot.customerDetails.name || 'Hardware Buyer').trim();
+  const buyerShopName = (snapshot.customerDetails.shopName || '').trim();
+  const showDistinctShop =
+    Boolean(buyerShopName) &&
+    buyerShopName.toLowerCase() !== buyerDisplayName.toLowerCase();
+
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
@@ -1094,15 +1130,23 @@ export async function generateInvoicePDF(
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.8);
-  doc.text(snapshot.customerDetails.name || 'Hardware Buyer', midX, rightY);
-  rightY += 4.2;
+  doc.text(showDistinctShop ? buyerShopName : buyerDisplayName, midX, rightY);
+  rightY += 4.1;
+
+  if (showDistinctShop) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.1);
+    doc.setTextColor(30, 41, 59);
+    doc.text(`Attn: ${buyerDisplayName}`, midX, rightY);
+    rightY += 3.9;
+  }
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.1);
   doc.setTextColor(30, 41, 59);
-  if (snapshot.customerDetails.phone) {
+  if (!hideBuyerPhone && snapshot.customerDetails.phone) {
     doc.text(
-      `Ph: ${maskBuyerPhoneInvoice(snapshot.customerDetails.phone)}`,
+      `Ph: ${snapshot.customerDetails.phone}`,
       midX,
       rightY
     );
@@ -1193,6 +1237,7 @@ export async function generateInvoicePDF(
     sellerStateCode: snapshot.gstState?.sellerStateCode,
     sellerState: snapshot.gstState?.sellerStateName,
     sellerAddress: platformAddress,
+    buyerGstin: snapshot.customerDetails?.gstin?.trim() || undefined,
     buyerStateCode: snapshot.gstState?.buyerStateCode,
     buyerState: snapshot.gstState?.buyerStateName,
     buyerAddress: snapshot.customerDetails?.address,
@@ -1497,8 +1542,15 @@ export async function generateAwbShippingLabelPDF(params: {
   masterOrder?: Order | null;
   settings: StoreSettings;
   courierPartners?: CourierPartner[];
+  hideBuyerPhone?: boolean;
 }): Promise<void> {
-  const { subOrder, masterOrder, settings, courierPartners } = params;
+  const {
+    subOrder,
+    masterOrder,
+    settings,
+    courierPartners,
+    hideBuyerPhone = true,
+  } = params;
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -1527,10 +1579,26 @@ export async function generateAwbShippingLabelPDF(params: {
       .slice(-8)
       .toUpperCase()}`;
 
-  const buyerName = (
+  const buyerShop = (
+    masterOrder?.customerShopName ||
+    subOrder.customerShopName ||
+    subOrder.invoiceSnapshot?.customerDetails?.shopName ||
+    ''
+  ).trim();
+  const buyerPerson = (
     masterOrder?.customerName ||
     subOrder.customerName ||
     'VERIFIED BUYER'
+  ).trim();
+  const buyerName =
+    buyerShop && buyerShop.toLowerCase() !== buyerPerson.toLowerCase()
+      ? `${buyerShop} (${buyerPerson})`
+      : buyerPerson;
+  const buyerPhoneRaw = (
+    masterOrder?.customerPhone ||
+    masterOrder?.phone ||
+    subOrder.customerPhone ||
+    ''
   ).trim();
   const buyerAddress = (
     masterOrder?.customerAddress ||
@@ -1684,17 +1752,20 @@ export async function generateAwbShippingLabelPDF(params: {
   doc.text(nameClip.slice(0, 2), boxX + 3, y + 9.6);
 
   const phoneLineY = y + (nameClip.length > 1 ? 16.5 : 13.8);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(51, 65, 85);
-  // Match reference `awb.pdf`: print "Phone:" label strictly blank so buyer mobile is NEVER exposed
-  doc.text('Phone:', boxX + 3, phoneLineY);
+  let addrStartY = phoneLineY;
+  if (!hideBuyerPhone && buyerPhoneRaw) {
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    doc.setTextColor(51, 65, 85);
+    doc.text(`Phone: ${buyerPhoneRaw}`, boxX + 3, phoneLineY);
+    addrStartY = phoneLineY + 4.2;
+  }
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.8);
   doc.setTextColor(30, 41, 59);
   const addrLines = doc.splitTextToSize(buyerAddress, boxW * 0.67 - 6);
-  doc.text(addrLines.slice(0, 3), boxX + 3, phoneLineY + 4.2);
+  doc.text(addrLines.slice(0, 3), boxX + 3, addrStartY);
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.4);
@@ -2107,6 +2178,7 @@ export async function generatePickupChallanPDF(params: {
   numBoxes?: number;
   priceMode?: 'vendor' | 'selling';
   courierPartners?: CourierPartner[];
+  hideBuyerPhone?: boolean;
 }): Promise<void> {
   const {
     subOrder,
@@ -2115,6 +2187,7 @@ export async function generatePickupChallanPDF(params: {
     numBoxes,
     priceMode = 'selling',
     courierPartners,
+    hideBuyerPhone = false,
   } = params;
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -2273,15 +2346,30 @@ export async function generatePickupChallanPDF(params: {
   doc.text(vAddrLines, margin, leftY);
   leftY += vAddrLines.length * 3.8;
 
-  // Right: SHIP TO (Buyer) with STRICTLY MASKED Mobile Number (70xxxxxx73)
-  const buyerName =
+  // Right: SHIP TO (Buyer) — STRICTLY HIDE buyer phone for Vendors; show full phone for Super Admin
+  const buyerPerson =
     masterOrder?.customerName || subOrder.customerName || 'Verified Buyer';
-  const buyerPhoneRaw =
+  const buyerShop = (
+    masterOrder?.customerShopName ||
+    subOrder.customerShopName ||
+    subOrder.invoiceSnapshot?.customerDetails?.shopName ||
+    ''
+  ).trim();
+  const showDistinctChallanShop =
+    Boolean(buyerShop) &&
+    buyerShop.toLowerCase() !== buyerPerson.trim().toLowerCase();
+  const buyerGstin = (
+    subOrder.buyerGstin ||
+    masterOrder?.buyerGstin ||
+    subOrder.invoiceSnapshot?.customerDetails?.gstin ||
+    ''
+  ).trim();
+  const buyerPhoneRaw = (
     masterOrder?.customerPhone ||
     masterOrder?.phone ||
     subOrder.customerPhone ||
-    '';
-  const maskedBuyerMobile = maskBuyerPhonePickup(buyerPhoneRaw);
+    ''
+  ).trim();
   const buyerAddr =
     masterOrder?.customerAddress ||
     masterOrder?.address ||
@@ -2296,14 +2384,24 @@ export async function generatePickupChallanPDF(params: {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.8);
-  doc.text(buyerName, midX, rightY);
+  doc.text(showDistinctChallanShop ? buyerShop : buyerPerson, midX, rightY);
   rightY += 4.1;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.1);
   doc.setTextColor(30, 41, 59);
-  doc.text(maskedBuyerMobile, midX, rightY);
-  rightY += 4;
+  if (showDistinctChallanShop) {
+    doc.text(`Attn: ${buyerPerson}`, midX, rightY);
+    rightY += 3.9;
+  }
+  if (!hideBuyerPhone && buyerPhoneRaw) {
+    doc.text(`Ph: ${buyerPhoneRaw}`, midX, rightY);
+    rightY += 4;
+  }
+  if (buyerGstin) {
+    doc.text(`GSTIN: ${buyerGstin}`, midX, rightY);
+    rightY += 3.9;
+  }
 
   const bAddrLines = doc.splitTextToSize(buyerAddr, contentW * 0.46);
   doc.text(bAddrLines, midX, rightY);
