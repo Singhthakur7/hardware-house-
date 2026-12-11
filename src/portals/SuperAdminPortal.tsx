@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -18,11 +18,13 @@ import {
   EyeOff,
   FileText,
   FileVideo,
+  Image as ImageIcon,
   ImagePlus,
   KeyRound,
   Landmark,
   Layers,
   LayoutDashboard,
+  Link2,
   Loader2,
   LogOut,
   Megaphone,
@@ -46,6 +48,7 @@ import {
   Sun,
   Trash2,
   Truck,
+  Upload,
   Users,
   Video,
   Wallet,
@@ -139,6 +142,14 @@ import { BillsInvoicesTab } from '../components/BillsInvoicesTab';
 import { IntegrationsTab } from '../components/IntegrationsTab';
 import { WalletRequestsTab } from '../components/WalletRequestsTab';
 import { walletService } from '../services/walletService';
+import {
+  createBanner,
+  deleteBanner,
+  fetchAllBanners,
+  StorefrontBanner,
+  toggleBannerStatus,
+  uploadBannerImageToCloudinary,
+} from '../services/bannerService';
 
 type SuperTab =
   | 'dashboard'
@@ -152,6 +163,7 @@ type SuperTab =
   | 'products'
   | 'stock'
   | 'analytics'
+  | 'banners'
   | 'notifications'
   | 'logistics'
   | 'integrations'
@@ -401,6 +413,144 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       active = false;
     };
   }, [isAuthed]);
+
+  // --- Banners Management State (Cloudinary Upload + Supabase `banners` table) ---
+  const [bannersList, setBannersList] = useState<StorefrontBanner[]>([]);
+  const [bannersLoading, setBannersLoading] = useState(false);
+  const [bannersError, setBannersError] = useState('');
+  const [bannerUploading, setBannerUploading] = useState(false);
+  const [bannerSaving, setBannerSaving] = useState(false);
+  const [bannerImageUrl, setBannerImageUrl] = useState('');
+  const [bannerTitle, setBannerTitle] = useState('');
+  const [bannerTargetLink, setBannerTargetLink] = useState('');
+  const [bannerSortOrder, setBannerSortOrder] = useState('0');
+  const [bannerIsActive, setBannerIsActive] = useState(true);
+  const [bannerActionId, setBannerActionId] = useState<string | null>(null);
+  const [bannerDeleteConfirmId, setBannerDeleteConfirmId] = useState<
+    string | null
+  >(null);
+  const bannerFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const loadBanners = useCallback(async () => {
+    setBannersLoading(true);
+    setBannersError('');
+    try {
+      const rows = await fetchAllBanners();
+      setBannersList(rows);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Could not load banners.';
+      setBannersError(msg);
+    } finally {
+      setBannersLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isAuthed || activeTab !== 'banners') return;
+    void loadBanners();
+  }, [isAuthed, activeTab, loadBanners]);
+
+  const handleBannerFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setBannerUploading(true);
+    try {
+      const uploaded = await uploadBannerImageToCloudinary(file);
+      setBannerImageUrl(uploaded.secureUrl);
+      onShowToast('Banner image uploaded to Cloudinary!', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Failed to upload banner image to Cloudinary.';
+      onShowToast(msg, 'error');
+    } finally {
+      setBannerUploading(false);
+    }
+  };
+
+  const handleSaveBanner = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!bannerImageUrl.trim()) {
+      onShowToast('Please upload a banner image first.', 'error');
+      return;
+    }
+
+    setBannerSaving(true);
+    try {
+      const parsedSort = Number.parseInt(bannerSortOrder, 10);
+      const created = await createBanner({
+        imageUrl: bannerImageUrl.trim(),
+        title: bannerTitle.trim(),
+        targetLink: bannerTargetLink.trim(),
+        sortOrder: Number.isFinite(parsedSort) ? parsedSort : 0,
+        isActive: bannerIsActive,
+      });
+
+      setBannersList((prev) =>
+        [created, ...prev].sort((a, b) => {
+          if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+          return (
+            new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          );
+        })
+      );
+      setBannersError('');
+      setBannerImageUrl('');
+      setBannerTitle('');
+      setBannerTargetLink('');
+      setBannerSortOrder('0');
+      setBannerIsActive(true);
+      onShowToast('Banner saved successfully!', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Could not save banner.';
+      onShowToast(msg, 'error');
+    } finally {
+      setBannerSaving(false);
+    }
+  };
+
+  const handleToggleBannerStatus = async (banner: StorefrontBanner) => {
+    setBannerActionId(banner.id);
+    try {
+      const updated = await toggleBannerStatus(banner.id, !banner.isActive);
+      setBannersList((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
+      onShowToast(
+        updated.isActive ? 'Banner activated.' : 'Banner set to inactive.',
+        'info'
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Could not update banner status.';
+      onShowToast(msg, 'error');
+    } finally {
+      setBannerActionId(null);
+    }
+  };
+
+  const handleDeleteBanner = async (bannerId: string) => {
+    setBannerActionId(bannerId);
+    try {
+      await deleteBanner(bannerId);
+      setBannersList((prev) => prev.filter((item) => item.id !== bannerId));
+      setBannerDeleteConfirmId(null);
+      onShowToast('Banner deleted.', 'success');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Could not delete banner.';
+      onShowToast(msg, 'error');
+    } finally {
+      setBannerActionId(null);
+    }
+  };
   const [pushPerm, setPushPerm] = useState<PushPermissionStatus>(() =>
     getPushPermissionStatus()
   );
@@ -2017,6 +2167,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 id: 'analytics' as SuperTab,
                 label: 'Analytics',
                 Icon: BarChart3,
+              },
+              {
+                id: 'banners' as SuperTab,
+                label: 'Banners',
+                Icon: ImageIcon,
               },
               {
                 id: 'notifications' as SuperTab,
@@ -5327,6 +5482,422 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </form>
         )}
 
+        {/* ==================== TAB: BANNERS MANAGEMENT (CLOUDINARY + SUPABASE) ==================== */}
+        {activeTab === 'banners' && (
+          <div className="space-y-6">
+            {/* Header Bar */}
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-base sm:text-lg font-extrabold text-white flex items-center gap-2">
+                  <ImageIcon className="w-5 h-5 text-[#E85D1A]" />
+                  <span>Storefront Banners</span>
+                </h2>
+                <p className="text-xs text-neutral-400 mt-0.5">
+                  Upload promotional banner images directly to Cloudinary and
+                  manage active homepage banners in Supabase.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-950/70 border border-emerald-800/60 text-emerald-300 text-xs font-bold">
+                  {bannersList.filter((b) => b.isActive).length} Active /{' '}
+                  {bannersList.length} Total
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void loadBanners()}
+                  disabled={bannersLoading}
+                  className="h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs font-bold text-neutral-200 flex items-center gap-1.5 disabled:opacity-50 transition"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${bannersLoading ? 'animate-spin' : ''}`}
+                  />
+                  <span>Refresh</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Add New Banner Form Card */}
+            <form
+              onSubmit={handleSaveBanner}
+              className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 sm:p-5 space-y-5"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                  <ImagePlus className="w-4 h-4 text-[#E85D1A]" />
+                  <span>Upload &amp; Add New Banner</span>
+                </h3>
+                {bannerImageUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setBannerImageUrl('')}
+                    disabled={bannerUploading || bannerSaving}
+                    className="text-xs font-semibold text-rose-400 hover:text-rose-300 flex items-center gap-1"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    <span>Clear Image</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                {/* Left: Cloudinary Image Upload & Live Preview */}
+                <div className="lg:col-span-5 space-y-3">
+                  <input
+                    ref={bannerFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleBannerFileChange}
+                    className="hidden"
+                  />
+
+                  {bannerImageUrl ? (
+                    <div className="space-y-2.5">
+                      <div className="relative rounded-xl overflow-hidden border border-neutral-700 bg-neutral-950 aspect-[16/7]">
+                        <img
+                          src={bannerImageUrl}
+                          alt={bannerTitle || 'Uploaded banner preview'}
+                          className="w-full h-full object-cover"
+                        />
+                        {bannerUploading && (
+                          <div className="absolute inset-0 bg-black/70 flex flex-col items-center justify-center gap-2">
+                            <Loader2 className="w-6 h-6 text-[#E85D1A] animate-spin" />
+                            <span className="text-xs font-bold text-white">
+                              Uploading new image...
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => bannerFileInputRef.current?.click()}
+                          disabled={bannerUploading || bannerSaving}
+                          className="h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 text-xs font-bold text-neutral-200 flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-[#E85D1A]" />
+                          <span>Replace Image</span>
+                        </button>
+                        <div className="min-w-0 flex-1 px-2.5 py-1.5 rounded-lg bg-neutral-950 border border-neutral-800 text-[11px] text-neutral-400 truncate">
+                          {bannerImageUrl}
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => bannerFileInputRef.current?.click()}
+                      disabled={bannerUploading || bannerSaving}
+                      className="w-full aspect-[16/7] rounded-xl border-2 border-dashed border-neutral-700 hover:border-[#E85D1A] bg-neutral-950/70 flex flex-col items-center justify-center gap-2 p-4 text-center transition disabled:opacity-60"
+                    >
+                      {bannerUploading ? (
+                        <>
+                          <Loader2 className="w-7 h-7 text-[#E85D1A] animate-spin" />
+                          <span className="text-xs font-bold text-white">
+                            Uploading image to Cloudinary...
+                          </span>
+                          <span className="text-[11px] text-neutral-400">
+                            Please wait while we generate your secure image URL
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <div className="w-11 h-11 rounded-xl bg-[#E85D1A]/15 border border-[#E85D1A]/30 flex items-center justify-center">
+                            <Upload className="w-5 h-5 text-[#E85D1A]" />
+                          </div>
+                          <span className="text-xs font-extrabold text-white">
+                            Click to Choose Banner Image
+                          </span>
+                          <span className="text-[11px] text-neutral-400">
+                            JPG, PNG, or WebP (max 10 MB) &middot; Recommended
+                            16:6 wide ratio
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {/* Right: Banner Metadata Inputs */}
+                <div className="lg:col-span-7 space-y-3.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-[11px] font-bold text-neutral-300 mb-1">
+                        Title (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={bannerTitle}
+                        onChange={(e) => setBannerTitle(e.target.value)}
+                        placeholder="e.g. Bulk Fasteners Monsoon Sale"
+                        maxLength={120}
+                        className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#E85D1A]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-bold text-neutral-300 mb-1">
+                        Target Category / Link (Optional)
+                      </label>
+                      <div className="relative">
+                        <Link2 className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          list="admin-banner-category-suggestions"
+                          value={bannerTargetLink}
+                          onChange={(e) => setBannerTargetLink(e.target.value)}
+                          placeholder="Category ID or https://..."
+                          maxLength={300}
+                          className="w-full h-10 pl-8 pr-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#E85D1A]"
+                        />
+                        <datalist id="admin-banner-category-suggestions">
+                          {categories.map((cat) => (
+                            <option key={cat.id} value={cat.id}>
+                              {cat.name}
+                            </option>
+                          ))}
+                        </datalist>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 items-center">
+                    <div>
+                      <label className="block text-[11px] font-bold text-neutral-300 mb-1">
+                        Sort Order (Lower shows first)
+                      </label>
+                      <input
+                        type="number"
+                        value={bannerSortOrder}
+                        onChange={(e) => setBannerSortOrder(e.target.value)}
+                        min={-999}
+                        max={9999}
+                        className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white focus:outline-none focus:border-[#E85D1A]"
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between h-10 px-3.5 mt-0 sm:mt-4 rounded-xl bg-neutral-950 border border-neutral-800">
+                      <span className="text-xs font-bold text-neutral-200">
+                        Active on Storefront
+                      </span>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={bannerIsActive}
+                        onClick={() => setBannerIsActive((prev) => !prev)}
+                        className={`relative inline-flex h-6 w-11 items-center rounded-full transition ${
+                          bannerIsActive ? 'bg-emerald-600' : 'bg-neutral-700'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white transition ${
+                            bannerIsActive ? 'translate-x-6' : 'translate-x-1'
+                          }`}
+                        />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="pt-1 flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={
+                        !bannerImageUrl || bannerUploading || bannerSaving
+                      }
+                      className="w-full sm:w-auto h-10 px-5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-extrabold flex items-center justify-center gap-2 shadow-lg shadow-orange-600/20 transition"
+                    >
+                      {bannerSaving ? (
+                        <>
+                          <Loader2 className="w-4 h-4 animate-spin" />
+                          <span>Saving Banner...</span>
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-4 h-4" />
+                          <span>Save Banner</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </form>
+
+            {/* Saved Banners Grid */}
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-extrabold text-white">
+                  Saved Banners ({bannersList.length})
+                </h3>
+                <span className="text-[11px] text-neutral-400">
+                  Ordered by Sort Order (ascending)
+                </span>
+              </div>
+
+              {bannersError && (
+                <div className="rounded-xl border border-amber-800/60 bg-amber-950/80 p-3.5 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="text-xs text-amber-300 space-y-1">
+                    <p className="font-bold">{bannersError}</p>
+                  </div>
+                </div>
+              )}
+
+              {bannersLoading && bannersList.length === 0 ? (
+                <div className="py-12 flex flex-col items-center justify-center gap-2 text-neutral-400">
+                  <Loader2 className="w-6 h-6 text-[#E85D1A] animate-spin" />
+                  <span className="text-xs font-semibold">
+                    Loading saved banners...
+                  </span>
+                </div>
+              ) : bannersList.length === 0 ? (
+                <div className="py-12 rounded-xl border border-dashed border-neutral-800 bg-neutral-950/60 flex flex-col items-center justify-center gap-2 text-center px-4">
+                  <ImageIcon className="w-8 h-8 text-neutral-500" />
+                  <p className="text-xs font-bold text-neutral-300">
+                    No banners uploaded yet
+                  </p>
+                  <p className="text-[11px] text-neutral-500 max-w-sm">
+                    Upload your first banner image above and click Save Banner
+                    to store it in Supabase.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {bannersList.map((banner) => {
+                    const isBusy = bannerActionId === banner.id;
+                    const confirmingDelete =
+                      bannerDeleteConfirmId === banner.id;
+                    return (
+                      <div
+                        key={banner.id}
+                        className="rounded-2xl border border-neutral-800 bg-neutral-950 overflow-hidden flex flex-col"
+                      >
+                        <div className="relative aspect-[16/7] bg-neutral-900 overflow-hidden">
+                          <img
+                            src={banner.imageUrl}
+                            alt={banner.title || 'Storefront banner'}
+                            loading="lazy"
+                            className={`w-full h-full object-cover transition ${
+                              banner.isActive ? '' : 'opacity-50 grayscale'
+                            }`}
+                          />
+                          <div className="absolute top-2 left-2 flex items-center gap-1.5">
+                            <span
+                              className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                banner.isActive
+                                  ? 'bg-emerald-950/80 border-emerald-700 text-emerald-300'
+                                  : 'bg-neutral-900/90 border-neutral-700 text-neutral-400'
+                              }`}
+                            >
+                              {banner.isActive ? 'ACTIVE' : 'INACTIVE'}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-black/75 text-white border border-white/10">
+                              Order #{banner.sortOrder}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+                          <div className="space-y-1 min-w-0">
+                            <p className="text-xs font-extrabold text-white truncate">
+                              {banner.title || 'Untitled Banner'}
+                            </p>
+                            {banner.targetLink ? (
+                              <p className="text-[11px] text-neutral-400 truncate flex items-center gap-1">
+                                <Link2 className="w-3 h-3 shrink-0 text-[#E85D1A]" />
+                                <span className="truncate">
+                                  {banner.targetLink}
+                                </span>
+                              </p>
+                            ) : (
+                              <p className="text-[11px] text-neutral-500">
+                                No target link set
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="pt-2.5 border-t border-neutral-800 flex items-center justify-between gap-2">
+                            {/* Active / Inactive Switch */}
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={banner.isActive}
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleToggleBannerStatus(banner)
+                              }
+                              className="flex items-center gap-2 text-xs font-bold text-neutral-200 disabled:opacity-50"
+                            >
+                              <span
+                                className={`relative inline-flex h-5 w-9 items-center rounded-full transition ${
+                                  banner.isActive
+                                    ? 'bg-emerald-600'
+                                    : 'bg-neutral-700'
+                                }`}
+                              >
+                                <span
+                                  className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition ${
+                                    banner.isActive
+                                      ? 'translate-x-4.5'
+                                      : 'translate-x-0.5'
+                                  }`}
+                                />
+                              </span>
+                              <span className="text-[11px]">
+                                {banner.isActive ? 'Active' : 'Inactive'}
+                              </span>
+                            </button>
+
+                            {/* Delete with inline confirm */}
+                            {confirmingDelete ? (
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() =>
+                                    void handleDeleteBanner(banner.id)
+                                  }
+                                  className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold flex items-center gap-1 disabled:opacity-50"
+                                >
+                                  {isBusy ? (
+                                    <Loader2 className="w-3 h-3 animate-spin" />
+                                  ) : (
+                                    <Trash2 className="w-3 h-3" />
+                                  )}
+                                  <span>Confirm</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => setBannerDeleteConfirmId(null)}
+                                  className="h-7 px-2 rounded-lg bg-neutral-800 text-neutral-300 text-[11px] font-semibold"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  setBannerDeleteConfirmId(banner.id)
+                                }
+                                className="h-8 px-2.5 rounded-lg bg-rose-950/60 hover:bg-rose-900 border border-rose-800/60 text-rose-300 text-[11px] font-bold flex items-center gap-1 transition disabled:opacity-50"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Delete</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* ==================== TAB: NOTIFICATIONS / MANUAL BROADCAST ==================== */}
         {activeTab === 'notifications' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
@@ -6581,6 +7152,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     id: 'analytics' as SuperTab,
                     label: 'Product Analytics',
                     Icon: BarChart3,
+                  },
+                  {
+                    id: 'banners' as SuperTab,
+                    label: 'Banners',
+                    Icon: ImageIcon,
                   },
                   {
                     id: 'notifications' as SuperTab,

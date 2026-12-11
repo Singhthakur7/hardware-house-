@@ -21,6 +21,10 @@ import {
 } from '../types/store';
 import { BrandLogo, HardwareArtwork } from '../components/HardwareArtwork';
 import { ProductCard } from '../components/ProductCard';
+import {
+  fetchActiveBanners,
+  StorefrontBanner,
+} from '../services/bannerService';
 
 interface HomeScreenProps {
   settings: StoreSettings;
@@ -97,6 +101,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [quickCategoryFilter, setQuickCategoryFilter] = useState<string>('all');
   const [activeSlide, setActiveSlide] = useState(0);
+  const [liveBanners, setLiveBanners] = useState<StorefrontBanner[]>([]);
   const [alertsBannerDismissed, setAlertsBannerDismissed] = useState(false);
   const touchStartX = useRef<number | null>(null);
 
@@ -105,21 +110,43 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     [notifications]
   );
 
+  // Fetch live active Cloudinary image banners from Supabase (safe fallback to default banners)
+  useEffect(() => {
+    let mounted = true;
+    void fetchActiveBanners()
+      .then((rows) => {
+        if (mounted && rows.length > 0) {
+          setLiveBanners(rows);
+          setActiveSlide(0);
+        }
+      })
+      .catch(() => {
+        // Gracefully keep default INITIAL_BANNERS if fetch fails
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const usingLiveBanners = liveBanners.length > 0;
+  const totalSlides = usingLiveBanners ? liveBanners.length : banners.length;
+  const safeActiveSlide = totalSlides > 0 ? activeSlide % totalSlides : 0;
+
   // Auto-slide promotional hardware banners every 4 seconds
   useEffect(() => {
-    if (banners.length <= 1) return;
+    if (totalSlides <= 1) return;
     const timer = setInterval(() => {
-      setActiveSlide((prev) => (prev + 1) % banners.length);
+      setActiveSlide((prev) => (prev + 1) % totalSlides);
     }, 4000);
     return () => clearInterval(timer);
-  }, [banners.length]);
+  }, [totalSlides]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.touches?.[0]?.clientX ?? null;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
-    if (touchStartX.current === null || banners.length <= 1) return;
+    if (touchStartX.current === null || totalSlides <= 1) return;
     const endX = e.changedTouches?.[0]?.clientX;
     if (typeof endX !== 'number') {
       touchStartX.current = null;
@@ -128,12 +155,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     const diff = touchStartX.current - endX;
     if (Math.abs(diff) > 36) {
       if (diff > 0) {
-        setActiveSlide((prev) => (prev + 1) % banners.length);
+        setActiveSlide((prev) => (prev + 1) % totalSlides);
       } else {
-        setActiveSlide((prev) => (prev - 1 + banners.length) % banners.length);
+        setActiveSlide((prev) => (prev - 1 + totalSlides) % totalSlides);
       }
     }
     touchStartX.current = null;
+  };
+
+  const resolveBannerCategoryTarget = (rawLink: string): string | null => {
+    const trimmed = rawLink.trim();
+    if (!trimmed || /^https?:\/\//i.test(trimmed)) return null;
+    if (trimmed.toLowerCase() === 'all') return 'all';
+    const lower = trimmed.toLowerCase();
+    const matched = categories.find(
+      (c) =>
+        c.id.toLowerCase() === lower || c.name.trim().toLowerCase() === lower
+    );
+    return matched ? matched.id : trimmed;
   };
 
   const trimmedQuery = searchQuery.trim().toLowerCase();
@@ -384,68 +423,100 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               )}
 
             {/* Auto-Sliding Promotional Banner Carousel */}
-            {banners.length > 0 && (
+            {usingLiveBanners ? (
               <section className="px-4 pt-4">
                 <div
-                  className="relative overflow-hidden rounded-2xl shadow-sm"
+                  className="relative overflow-hidden rounded-2xl shadow-sm bg-neutral-100"
                   onTouchStart={handleTouchStart}
                   onTouchEnd={handleTouchEnd}
                 >
                   <div
                     className="flex transition-transform duration-500 ease-out"
-                    style={{ transform: `translateX(-${activeSlide * 100}%)` }}
+                    style={{
+                      transform: `translateX(-${safeActiveSlide * 100}%)`,
+                    }}
                   >
-                    {banners.map((banner) => (
-                      <div
-                        key={banner.id}
-                        onClick={() => onOpenCategory(banner.targetCategoryId)}
-                        role="button"
-                        tabIndex={0}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter')
-                            onOpenCategory(banner.targetCategoryId);
-                        }}
-                        style={{
-                          background: `linear-gradient(135deg, ${banner.accentFrom} 0%, ${banner.accentTo} 100%)`,
-                        }}
-                        className="min-w-full h-[156px] p-4 flex items-center justify-between gap-3 relative overflow-hidden cursor-pointer"
-                      >
-                        <div className="flex-1 z-10 min-w-0">
-                          <span className="inline-block text-[10px] font-extrabold tracking-wider text-[#FACC15] mb-1">
-                            {banner.badge}
-                          </span>
-                          <h2 className="text-[17px] font-extrabold text-white leading-tight">
-                            {banner.title}
-                          </h2>
-                          <p className="mt-1 text-[11.5px] text-white/85 leading-snug line-clamp-2">
-                            {banner.subtitle}
-                          </p>
-                          <span className="mt-2.5 inline-flex items-center gap-1 bg-white text-[#E85D1A] text-[11px] font-bold px-3 py-1.5 rounded-lg shadow-xs">
-                            {banner.ctaText}
-                            <ArrowRight className="w-3.5 h-3.5" />
-                          </span>
+                    {liveBanners.map((banner) => {
+                      const rawTarget = (banner.targetLink || '').trim();
+                      const isExternalUrl = /^https?:\/\//i.test(rawTarget);
+                      const categoryTarget =
+                        resolveBannerCategoryTarget(rawTarget);
+
+                      if (isExternalUrl) {
+                        return (
+                          <a
+                            key={banner.id}
+                            href={rawTarget}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            aria-label={
+                              banner.title || 'Hardware House Promotion'
+                            }
+                            className="min-w-full w-full shrink-0 aspect-[16/7] max-h-[220px] relative overflow-hidden block"
+                          >
+                            <img
+                              src={banner.imageUrl}
+                              alt={banner.title || 'Hardware House Promotion'}
+                              className="w-full h-full object-cover block"
+                            />
+                          </a>
+                        );
+                      }
+
+                      if (categoryTarget) {
+                        return (
+                          <div
+                            key={banner.id}
+                            onClick={() => onOpenCategory(categoryTarget)}
+                            role="button"
+                            tabIndex={0}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                onOpenCategory(categoryTarget);
+                              }
+                            }}
+                            aria-label={
+                              banner.title || 'Hardware House Promotion'
+                            }
+                            className="min-w-full w-full shrink-0 aspect-[16/7] max-h-[220px] relative overflow-hidden cursor-pointer block"
+                          >
+                            <img
+                              src={banner.imageUrl}
+                              alt={banner.title || 'Hardware House Promotion'}
+                              className="w-full h-full object-cover block"
+                            />
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={banner.id}
+                          className="min-w-full w-full shrink-0 aspect-[16/7] max-h-[220px] relative overflow-hidden block"
+                        >
+                          <img
+                            src={banner.imageUrl}
+                            alt={banner.title || 'Hardware House Promotion'}
+                            className="w-full h-full object-cover block"
+                          />
                         </div>
-                        <div className="w-[106px] h-[106px] rounded-2xl bg-white/95 p-2 shadow-md shrink-0 z-10 flex items-center justify-center">
-                          <HardwareArtwork artworkKey={banner.artworkKey} />
-                        </div>
-                        {/* Subtle decorative geometric arc */}
-                        <div className="absolute -right-8 -bottom-10 w-36 h-36 rounded-full bg-white/10 pointer-events-none" />
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
 
-                {/* Carousel Dot Indicators */}
-                {banners.length > 1 && (
+                {/* Carousel Dot Indicators (only when multiple active banners exist) */}
+                {liveBanners.length > 1 && (
                   <div className="mt-2.5 flex items-center justify-center gap-1.5">
-                    {banners.map((b, idx) => (
+                    {liveBanners.map((b, idx) => (
                       <button
                         key={b.id}
                         type="button"
                         aria-label={`Banner ${idx + 1}`}
                         onClick={() => setActiveSlide(idx)}
                         className={`h-1.5 rounded-full transition-all ${
-                          idx === activeSlide
+                          idx === safeActiveSlide
                             ? 'w-5 bg-[#E85D1A]'
                             : 'w-1.5 bg-neutral-300'
                         }`}
@@ -454,6 +525,82 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   </div>
                 )}
               </section>
+            ) : (
+              banners.length > 0 && (
+                <section className="px-4 pt-4">
+                  <div
+                    className="relative overflow-hidden rounded-2xl shadow-sm"
+                    onTouchStart={handleTouchStart}
+                    onTouchEnd={handleTouchEnd}
+                  >
+                    <div
+                      className="flex transition-transform duration-500 ease-out"
+                      style={{
+                        transform: `translateX(-${safeActiveSlide * 100}%)`,
+                      }}
+                    >
+                      {banners.map((banner) => (
+                        <div
+                          key={banner.id}
+                          onClick={() =>
+                            onOpenCategory(banner.targetCategoryId)
+                          }
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter')
+                              onOpenCategory(banner.targetCategoryId);
+                          }}
+                          style={{
+                            background: `linear-gradient(135deg, ${banner.accentFrom} 0%, ${banner.accentTo} 100%)`,
+                          }}
+                          className="min-w-full h-[156px] p-4 flex items-center justify-between gap-3 relative overflow-hidden cursor-pointer"
+                        >
+                          <div className="flex-1 z-10 min-w-0">
+                            <span className="inline-block text-[10px] font-extrabold tracking-wider text-[#FACC15] mb-1">
+                              {banner.badge}
+                            </span>
+                            <h2 className="text-[17px] font-extrabold text-white leading-tight">
+                              {banner.title}
+                            </h2>
+                            <p className="mt-1 text-[11.5px] text-white/85 leading-snug line-clamp-2">
+                              {banner.subtitle}
+                            </p>
+                            <span className="mt-2.5 inline-flex items-center gap-1 bg-white text-[#E85D1A] text-[11px] font-bold px-3 py-1.5 rounded-lg shadow-xs">
+                              {banner.ctaText}
+                              <ArrowRight className="w-3.5 h-3.5" />
+                            </span>
+                          </div>
+                          <div className="w-[106px] h-[106px] rounded-2xl bg-white/95 p-2 shadow-md shrink-0 z-10 flex items-center justify-center">
+                            <HardwareArtwork artworkKey={banner.artworkKey} />
+                          </div>
+                          {/* Subtle decorative geometric arc */}
+                          <div className="absolute -right-8 -bottom-10 w-36 h-36 rounded-full bg-white/10 pointer-events-none" />
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Carousel Dot Indicators */}
+                  {banners.length > 1 && (
+                    <div className="mt-2.5 flex items-center justify-center gap-1.5">
+                      {banners.map((b, idx) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          aria-label={`Banner ${idx + 1}`}
+                          onClick={() => setActiveSlide(idx)}
+                          className={`h-1.5 rounded-full transition-all ${
+                            idx === safeActiveSlide
+                              ? 'w-5 bg-[#E85D1A]'
+                              : 'w-1.5 bg-neutral-300'
+                          }`}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )
             )}
 
             {/* Shop by Categories — 4-Column Visual Grid (Exact Video Match) */}
