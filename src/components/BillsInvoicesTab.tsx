@@ -1,0 +1,768 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Calendar,
+  Download,
+  FileText,
+  Receipt,
+  Search,
+} from 'lucide-react';
+import {
+  Order,
+  Product,
+  StoreSettings,
+  Vendor,
+  VendorSubOrder,
+} from '../types/store';
+import {
+  isOrderItemAvailable,
+  isZeroCommissionStatus,
+  roundCurrency,
+} from '../services/commissionService';
+import {
+  ensureSubOrderInvoiceSnapshot,
+  formatPoRefNumber,
+  formatVendorSelfBillingInvoiceNo,
+  generateInvoicePDF,
+  generateInvoiceToVendorPDF,
+} from '../services/invoiceService';
+import { formatRupees } from '../services/storeService';
+import {
+  buildProductGstMap,
+  calculateGstBilling,
+  mapOrderItemsToGstInputs,
+  round2,
+} from '../utils/gstCalculator';
+
+type QuickDatePreset = 'all' | 'today' | 'last_7_days' | 'this_month' | 'custom';
+
+interface BillsInvoicesTabProps {
+  mode: 'vendor' | 'admin';
+  orders: Order[];
+  vendors?: Vendor[];
+  activeVendor?: Vendor;
+  products?: Product[];
+  settings: StoreSettings;
+  onShowToast: (msg: string, type?: 'success' | 'error' | 'info') => void;
+}
+
+interface InvoiceRowEntry {
+  key: string;
+  dateKey: string; // YYYY-MM-DD
+  dateLabel: string; // e.g. 10 Dec 2026
+  createdAtMs: number;
+  vendorInvoiceNo: string;
+  buyerInvoiceNo: string;
+  subOrderId: string;
+  poRefNo: string;
+  vendorId: string;
+  vendorCode: string;
+  vendorName: string;
+  customerName: string;
+  status: string;
+  taxableValue: number;
+  gstAmount: number;
+  netPayableVendorTp: number;
+  isVoided: boolean;
+  masterOrder: Order;
+  subOrder: VendorSubOrder;
+  splitIdx: number;
+}
+
+function toIsoDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
+  mode,
+  orders,
+  vendors = [],
+  activeVendor,
+  products = [],
+  settings,
+  onShowToast,
+}) => {
+  const isAdmin = mode === 'admin';
+
+  const [preset, setPreset] = useState<QuickDatePreset>('all');
+  const [customFrom, setCustomFrom] = useState('');
+  const [customTo, setCustomTo] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [vendorFilter, setVendorFilter] = useState('all');
+
+  const productGstMap = useMemo(() => buildProductGstMap(products), [products]);
+
+  const allInvoiceRows = useMemo<InvoiceRowEntry[]>(() => {
+    const defaultGstRate = Number(
+      settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18
+    );
+    const list: InvoiceRowEntry[] = [];
+
+    orders.forEach((masterOrder) => {
+      const subs = masterOrder.subOrders || [];
+      subs.forEach((sub, idx) => {
+        if (!isAdmin && activeVendor) {
+          const matchesVendor =
+            sub.vendorId === activeVendor.id ||
+            sub.vendorId === activeVendor.vendorId ||
+            (activeVendor.vendorCode &&
+              sub.vendorCode?.toUpperCase() ===
+                activeVendor.vendorCode.toUpperCase());
+          if (!matchesVendor) return;
+        }
+
+        const rawDate = new Date(sub.createdAt || masterOrder.createdAt);
+        const safeDate = Number.isNaN(rawDate.getTime()) ? new Date() : rawDate;
+        const dateKey = toIsoDate(safeDate);
+        const dateLabel = safeDate.toLocaleDateString('en-IN', {
+          day: '2-digit',
+          month: 'short',
+          year: 'numeric',
+        });
+
+        const isVoided =
+          isZeroCommissionStatus(sub.status) ||
+          isZeroCommissionStatus(masterOrder.orderStatus);
+
+        const vendorObj =
+          vendors.find(
+            (v) => v.id === sub.vendorId || v.vendorId === sub.vendorId
+          ) || activeVendor;
+
+        const availableItems = (sub.items || []).filter((it) =>
+          isOrderItemAvailable(it)
+        );
+
+        let taxableSum = 0;
+        let gstSum = 0;
+        let tpGrossSum = 0;
+
+        if (!isVoided) {
+          if (availableItems.length > 0) {
+            const vendorBilling = calculateGstBilling({
+              side: 'vendor',
+              items: mapOrderItemsToGstInputs(
+                sub.items || [],
+                'vendor',
+                defaultGstRate,
+                productGstMap
+              ),
+              shippingInclGst: 0,
+              gstEnabled: true,
+              defaultGstPercent: defaultGstRate,
+              sellerGstin: vendorObj?.gstin,
+              sellerAddress: vendorObj?.address || sub.vendorAddress,
+              buyerGstin: settings.gstSettings?.gstinNumber,
+              buyerAddress: settings.platformAddress || settings.address,
+            });
+            taxableSum = vendorBilling.subTotalExclGst;
+            gstSum = vendorBilling.totalTaxAmt;
+            tpGrossSum = vendorBilling.grandTotal;
+          } else {
+            const fallbackTp = roundCurrency(
+              sub.vendorSubtotal ?? sub.subtotal ?? 0
+            );
+            tpGrossSum = fallbackTp;
+            taxableSum =
+              defaultGstRate > 0
+                ? round2(fallbackTp / (1 + defaultGstRate / 100))
+                : fallbackTp;
+            gstSum = round2(tpGrossSum - taxableSum);
+          }
+        }
+
+        const vCode = (
+          sub.vendorCode ||
+          activeVendor?.vendorCode ||
+          'V001'
+        ).toUpperCase();
+        const fallbackSeq = sub.hhSeq || idx + 1;
+        const vendorInvoiceNo =
+          sub.vendorInvoiceNo ||
+          sub.invoiceSnapshot?.vendorInvoiceNo ||
+          formatVendorSelfBillingInvoiceNo(vCode, fallbackSeq, safeDate);
+        const buyerInvoiceNo =
+          sub.buyerInvoiceNo ||
+          sub.invoiceNumber ||
+          sub.invoiceSnapshot?.buyerInvoiceNo ||
+          sub.invoiceSnapshot?.invoiceNumber ||
+          vendorInvoiceNo;
+        const poRefNo =
+          sub.poRefNo ||
+          sub.invoiceSnapshot?.poRefNo ||
+          formatPoRefNumber(vCode, fallbackSeq, safeDate);
+
+        list.push({
+          key: `${masterOrder.id}-${sub.subOrderId}-${idx}`,
+          dateKey,
+          dateLabel,
+          createdAtMs: safeDate.getTime(),
+          vendorInvoiceNo,
+          buyerInvoiceNo,
+          subOrderId: sub.subOrderId,
+          poRefNo,
+          vendorId: sub.vendorId,
+          vendorCode: vCode,
+          vendorName: sub.vendorName || activeVendor?.shopName || 'Vendor',
+          customerName: masterOrder.customerName,
+          status: sub.status,
+          taxableValue: taxableSum,
+          gstAmount: gstSum,
+          netPayableVendorTp: tpGrossSum,
+          isVoided,
+          masterOrder,
+          subOrder: sub,
+          splitIdx: idx + 1,
+        });
+      });
+    });
+
+    return list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+  }, [orders, isAdmin, activeVendor, productGstMap, settings]);
+
+  const filteredRows = useMemo(() => {
+    const today = new Date();
+    const todayStr = toIsoDate(today);
+
+    const sevenDaysAgo = new Date(today);
+    sevenDaysAgo.setDate(today.getDate() - 6);
+    const sevenDaysAgoStr = toIsoDate(sevenDaysAgo);
+
+    const monthStartStr = `${today.getFullYear()}-${String(
+      today.getMonth() + 1
+    ).padStart(2, '0')}-01`;
+
+    const q = searchQuery.trim().toLowerCase();
+
+    return allInvoiceRows.filter((row) => {
+      if (isAdmin && vendorFilter !== 'all') {
+        if (
+          row.vendorId !== vendorFilter &&
+          row.vendorCode.toLowerCase() !== vendorFilter.toLowerCase()
+        ) {
+          return false;
+        }
+      }
+
+      if (preset === 'today' && row.dateKey !== todayStr) return false;
+      if (preset === 'last_7_days' && row.dateKey < sevenDaysAgoStr)
+        return false;
+      if (preset === 'this_month' && row.dateKey < monthStartStr) return false;
+      if (preset === 'custom') {
+        if (customFrom && row.dateKey < customFrom) return false;
+        if (customTo && row.dateKey > customTo) return false;
+      }
+
+      if (q) {
+        const hay = `${row.vendorInvoiceNo} ${row.buyerInvoiceNo} ${row.subOrderId} ${row.poRefNo} ${row.vendorCode} ${row.vendorName}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+
+      return true;
+    });
+  }, [
+    allInvoiceRows,
+    isAdmin,
+    vendorFilter,
+    preset,
+    customFrom,
+    customTo,
+    searchQuery,
+  ]);
+
+  // Group filtered rows by Date (descending)
+  const groupedByDate = useMemo(() => {
+    const groups: Array<{
+      dateKey: string;
+      dateLabel: string;
+      rows: InvoiceRowEntry[];
+      dayTotalTp: number;
+    }> = [];
+    const map = new Map<string, (typeof groups)[number]>();
+
+    filteredRows.forEach((row) => {
+      let grp = map.get(row.dateKey);
+      if (!grp) {
+        grp = {
+          dateKey: row.dateKey,
+          dateLabel: row.dateLabel,
+          rows: [],
+          dayTotalTp: 0,
+        };
+        map.set(row.dateKey, grp);
+        groups.push(grp);
+      }
+      grp.rows.push(row);
+      grp.dayTotalTp = roundCurrency(grp.dayTotalTp + row.netPayableVendorTp);
+    });
+
+    return groups;
+  }, [filteredRows]);
+
+  const totals = useMemo(() => {
+    return filteredRows.reduce(
+      (acc, r) => ({
+        taxable: roundCurrency(acc.taxable + r.taxableValue),
+        gst: roundCurrency(acc.gst + r.gstAmount),
+        netPayable: roundCurrency(acc.netPayable + r.netPayableVendorTp),
+      }),
+      { taxable: 0, gst: 0, netPayable: 0 }
+    );
+  }, [filteredRows]);
+
+  const handleDownloadVendorInvoice = (row: InvoiceRowEntry) => {
+    const matchedVendor =
+      activeVendor ||
+      vendors.find(
+        (v) =>
+          v.id === row.vendorId ||
+          v.vendorId === row.vendorId ||
+          v.vendorCode?.toUpperCase() === row.vendorCode
+      );
+    void generateInvoiceToVendorPDF({
+      subOrder: row.subOrder,
+      masterOrder: row.masterOrder,
+      settings,
+      vendorGstin: matchedVendor?.gstin,
+    });
+    onShowToast(`Downloaded Purchase Tax Invoice (${row.vendorInvoiceNo})`, 'success');
+  };
+
+  const handleDownloadBuyerInvoice = (row: InvoiceRowEntry) => {
+    const snap = ensureSubOrderInvoiceSnapshot(
+      row.subOrder,
+      row.masterOrder,
+      settings,
+      row.splitIdx
+    );
+    generateInvoicePDF(snap);
+    onShowToast(`Downloaded Buyer Tax Invoice (${row.buyerInvoiceNo})`, 'success');
+  };
+
+  const cardSurface = isAdmin
+    ? 'bg-neutral-900 border border-neutral-800 text-neutral-100'
+    : 'bg-white border border-neutral-200 text-neutral-900';
+
+  const inputClass = isAdmin
+    ? 'h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white focus:outline-none focus:border-[#E85D1A]'
+    : 'h-9 px-3 rounded-xl bg-neutral-50 border border-neutral-200 text-xs text-neutral-900 focus:outline-none focus:border-[#E85D1A]';
+
+  return (
+    <div className="space-y-4">
+      {/* Header + Summary Strip */}
+      <div
+        className={`rounded-2xl p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+          isAdmin
+            ? 'bg-neutral-900 border border-neutral-800 text-white'
+            : 'bg-slate-900 text-white'
+        }`}
+      >
+        <div>
+          <h2 className="text-sm sm:text-base font-extrabold flex items-center gap-2">
+            <Receipt className="w-4 h-4 text-[#E85D1A]" />
+            <span>Date-Wise Bills &amp; Tax Invoices</span>
+          </h2>
+          <p className="text-xs text-slate-300 mt-0.5">
+            {isAdmin
+              ? 'All generated Vendor Purchase & Buyer Tax Invoices sorted date-wise with taxable value, GST breakdown, and instant PDF downloads.'
+              : 'All self-billing purchase tax invoices raised by Hardware House at your TP (incl. GST), grouped date-wise.'}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-3 gap-2.5 sm:gap-3 shrink-0 tabular-nums">
+          <div className="bg-white/5 border border-white/10 rounded-xl px-3 py-2">
+            <span className="text-[10px] text-slate-400 font-bold uppercase block">
+              Taxable (Ex. GST)
+            </span>
+            <span className="text-xs sm:text-sm font-extrabold text-white">
+              {formatRupees(totals.taxable)}
+            </span>
+          </div>
+          <div className="bg-white/5 border border-white/10 rounded-xl px-3 py-2">
+            <span className="text-[10px] text-slate-400 font-bold uppercase block">
+              GST Amount
+            </span>
+            <span className="text-xs sm:text-sm font-extrabold text-amber-300">
+              {formatRupees(totals.gst)}
+            </span>
+          </div>
+          <div className="bg-emerald-500/15 border border-emerald-500/30 rounded-xl px-3 py-2">
+            <span className="text-[10px] text-emerald-300 font-bold uppercase block">
+              Net Payable (TP)
+            </span>
+            <span className="text-xs sm:text-sm font-extrabold text-emerald-300">
+              {formatRupees(totals.netPayable)}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {/* Filters Toolbar */}
+      <div className={`${cardSurface} rounded-2xl p-3.5 sm:p-4 space-y-3`}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', label: 'All Dates' },
+              { id: 'today', label: 'Today' },
+              { id: 'last_7_days', label: 'Last 7 Days' },
+              { id: 'this_month', label: 'This Month' },
+              { id: 'custom', label: 'Custom Date Range' },
+            ] as Array<{ id: QuickDatePreset; label: string }>
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setPreset(tab.id)}
+              className={`h-8 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                preset === tab.id
+                  ? 'bg-[#E85D1A] text-white shadow-xs'
+                  : isAdmin
+                  ? 'bg-neutral-950 border border-neutral-800 text-neutral-300 hover:text-white'
+                  : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <div className="relative sm:col-span-2">
+            <Search
+              className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ${
+                isAdmin ? 'text-neutral-500' : 'text-neutral-400'
+              }`}
+            />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search Invoice No, Sub-Order ID, PO Ref..."
+              className={`w-full pl-9 ${inputClass}`}
+            />
+          </div>
+
+          {isAdmin && (
+            <select
+              value={vendorFilter}
+              onChange={(e) => setVendorFilter(e.target.value)}
+              className={`w-full ${inputClass}`}
+            >
+              <option value="all">All Vendors</option>
+              {vendors.map((v) => (
+                <option key={v.id} value={v.id}>
+                  [{v.vendorCode}] {v.shopName}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {preset === 'custom' && (
+            <div className="grid grid-cols-2 gap-2 sm:col-span-2 lg:col-span-2">
+              <div className="relative">
+                <Calendar className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="date"
+                  value={customFrom}
+                  onChange={(e) => setCustomFrom(e.target.value)}
+                  aria-label="From date"
+                  className={`w-full pl-8 ${inputClass}`}
+                />
+              </div>
+              <div className="relative">
+                <Calendar className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="date"
+                  value={customTo}
+                  onChange={(e) => setCustomTo(e.target.value)}
+                  aria-label="To date"
+                  className={`w-full pl-8 ${inputClass}`}
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Date-Wise Grouped Invoices List */}
+      {groupedByDate.length === 0 ? (
+        <div
+          className={`${cardSurface} rounded-2xl p-10 text-center space-y-2`}
+        >
+          <FileText
+            className={`w-8 h-8 mx-auto ${
+              isAdmin ? 'text-neutral-600' : 'text-neutral-300'
+            }`}
+          />
+          <p className="text-xs font-bold">
+            No bills or invoices found for the selected filter.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {groupedByDate.map((group) => (
+            <div
+              key={group.dateKey}
+              className={`${cardSurface} rounded-2xl overflow-hidden`}
+            >
+              {/* Date Group Header */}
+              <div
+                className={`px-4 py-2.5 border-b flex flex-wrap items-center justify-between gap-2 ${
+                  isAdmin
+                    ? 'bg-neutral-950/80 border-neutral-800'
+                    : 'bg-slate-50 border-neutral-200'
+                }`}
+              >
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-3.5 h-3.5 text-[#E85D1A]" />
+                  <span className="text-xs font-extrabold">
+                    {group.dateLabel}
+                  </span>
+                  <span
+                    className={`text-[10.5px] font-bold px-2 py-0.5 rounded-full ${
+                      isAdmin
+                        ? 'bg-neutral-800 text-neutral-300'
+                        : 'bg-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {group.rows.length} invoice{group.rows.length === 1 ? '' : 's'}
+                  </span>
+                </div>
+                <span className="text-xs font-extrabold tabular-nums text-emerald-500">
+                  Day Total (TP): {formatRupees(group.dayTotalTp)}
+                </span>
+              </div>
+
+              {/* Mobile Cards (< 768px) */}
+              <div
+                className={`block md:hidden divide-y ${
+                  isAdmin ? 'divide-neutral-800/80' : 'divide-neutral-100'
+                }`}
+              >
+                {group.rows.map((row) => (
+                  <div key={row.key} className="p-3.5 space-y-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="font-mono font-extrabold text-[#E85D1A] break-all">
+                          {row.vendorInvoiceNo}
+                        </p>
+                        <p
+                          className={`font-mono text-[11px] mt-0.5 break-all ${
+                            isAdmin ? 'text-neutral-300' : 'text-slate-700'
+                          }`}
+                        >
+                          {row.subOrderId}
+                        </p>
+                        <p
+                          className={`font-mono text-[10.5px] mt-0.5 break-all ${
+                            isAdmin ? 'text-neutral-500' : 'text-neutral-500'
+                          }`}
+                        >
+                          PO: {row.poRefNo}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-bold ${
+                          row.isVoided
+                            ? 'bg-rose-500/15 text-rose-500'
+                            : 'bg-emerald-500/15 text-emerald-600'
+                        }`}
+                      >
+                        {row.status}
+                      </span>
+                    </div>
+
+                    {isAdmin && (
+                      <p className="text-[11px] font-bold text-neutral-200">
+                        [{row.vendorCode}] {row.vendorName}
+                      </p>
+                    )}
+
+                    <div
+                      className={`grid grid-cols-3 gap-2 rounded-xl p-2.5 tabular-nums ${
+                        isAdmin
+                          ? 'bg-neutral-950 border border-neutral-800'
+                          : 'bg-neutral-50 border border-neutral-200/80'
+                      }`}
+                    >
+                      <div>
+                        <span className="text-[10px] text-neutral-500 block">
+                          Taxable
+                        </span>
+                        <span className="font-bold">
+                          {formatRupees(row.taxableValue)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[10px] text-neutral-500 block">
+                          GST
+                        </span>
+                        <span className="font-bold">
+                          {formatRupees(row.gstAmount)}
+                        </span>
+                      </div>
+                      <div className="text-right">
+                        <span className="text-[10px] text-neutral-500 block">
+                          Net Payable
+                        </span>
+                        <span className="font-extrabold text-emerald-500">
+                          {row.isVoided
+                            ? '₹0'
+                            : formatRupees(row.netPayableVendorTp)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadVendorInvoice(row)}
+                        className="flex-1 h-9 px-3 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>
+                          {isAdmin ? 'Vendor TP PDF' : 'Download PDF'}
+                        </span>
+                      </button>
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadBuyerInvoice(row)}
+                          className="flex-1 h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Buyer Tax PDF</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Table (>= 768px) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[820px]">
+                  <thead>
+                    <tr
+                      className={`border-b text-[11px] uppercase tracking-wider ${
+                        isAdmin
+                          ? 'bg-neutral-950/60 border-neutral-800 text-neutral-400'
+                          : 'bg-neutral-50 border-neutral-200 text-neutral-500'
+                      }`}
+                    >
+                      <th className="px-4 py-2.5 font-bold">Date</th>
+                      <th className="px-3 py-2.5 font-bold">Invoice No</th>
+                      <th className="px-3 py-2.5 font-bold">Sub-Order ID</th>
+                      <th className="px-3 py-2.5 font-bold">PO Ref</th>
+                      {isAdmin && (
+                        <th className="px-3 py-2.5 font-bold">Vendor</th>
+                      )}
+                      <th className="px-3 py-2.5 font-bold text-right">
+                        Taxable Value (Ex. GST)
+                      </th>
+                      <th className="px-3 py-2.5 font-bold text-right">
+                        GST Amt
+                      </th>
+                      <th className="px-3 py-2.5 font-bold text-right">
+                        Net Payable (Vendor TP)
+                      </th>
+                      <th className="px-4 py-2.5 font-bold text-right">
+                        Download PDF
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody
+                    className={`divide-y text-xs ${
+                      isAdmin ? 'divide-neutral-800/80' : 'divide-neutral-100'
+                    }`}
+                  >
+                    {group.rows.map((row) => (
+                      <tr
+                        key={row.key}
+                        className={
+                          isAdmin
+                            ? 'hover:bg-neutral-800/40'
+                            : 'hover:bg-neutral-50/80'
+                        }
+                      >
+                        <td className="px-4 py-3 whitespace-nowrap font-mono text-[11.5px]">
+                          {row.dateLabel}
+                        </td>
+                        <td className="px-3 py-3 font-mono font-extrabold text-[#E85D1A] whitespace-nowrap">
+                          {row.vendorInvoiceNo}
+                          {isAdmin && row.buyerInvoiceNo !== row.vendorInvoiceNo && (
+                            <span className="block text-[10px] font-normal text-neutral-400">
+                              Buyer: {row.buyerInvoiceNo}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-3 py-3 font-mono font-bold whitespace-nowrap">
+                          {row.subOrderId}
+                        </td>
+                        <td
+                          className={`px-3 py-3 font-mono text-[11px] whitespace-nowrap ${
+                            isAdmin ? 'text-neutral-300' : 'text-neutral-600'
+                          }`}
+                        >
+                          {row.poRefNo}
+                        </td>
+                        {isAdmin && (
+                          <td className="px-3 py-3 whitespace-nowrap font-bold">
+                            [{row.vendorCode}] {row.vendorName}
+                          </td>
+                        )}
+                        <td className="px-3 py-3 text-right font-semibold tabular-nums">
+                          {formatRupees(row.taxableValue)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-semibold tabular-nums">
+                          {formatRupees(row.gstAmount)}
+                        </td>
+                        <td className="px-3 py-3 text-right font-extrabold tabular-nums">
+                          {row.isVoided ? (
+                            <span className="text-neutral-400">₹0 (Void)</span>
+                          ) : (
+                            <span
+                              className={
+                                isAdmin ? 'text-emerald-400' : 'text-emerald-700'
+                              }
+                            >
+                              {formatRupees(row.netPayableVendorTp)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadVendorInvoice(row)}
+                              className="h-8 px-3 rounded-lg bg-[#E85D1A] hover:bg-[#D45012] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>{isAdmin ? 'Vendor PDF' : 'Download PDF'}</span>
+                            </button>
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadBuyerInvoice(row)}
+                                className="h-8 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-neutral-100 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Buyer PDF</span>
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

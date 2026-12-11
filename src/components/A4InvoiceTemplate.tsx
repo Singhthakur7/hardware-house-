@@ -16,6 +16,10 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
   snapshot,
 }) => {
   const gstOn = snapshot.gstState.gstEnabled;
+  const isInterstate = snapshot.gstState.supplyType === 'interstate';
+  const roundOff = snapshot.totals.roundOff ?? 0;
+  const subTotalExclGst =
+    snapshot.totals.subTotalExclGst ?? snapshot.totals.subtotal;
 
   return (
     <div className="bg-white text-slate-950 border-2 border-slate-900 rounded-xl overflow-hidden text-left shadow-xs print:border-2 print:rounded-none">
@@ -213,15 +217,24 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
               <th className="py-2 px-2 text-center">HSN</th>
               <th className="py-2 px-2 text-right">Qty</th>
               <th className="py-2 px-2 text-right">
-                {gstOn ? 'Rate' : 'Unit Price'}
+                {gstOn ? 'Rate (incl. GST)' : 'Unit Price'}
               </th>
               {gstOn && (
                 <>
-                  <th className="py-2 px-2 text-right">CGST</th>
-                  <th className="py-2 px-2 text-right">SGST</th>
+                  <th className="py-2 px-2 text-right">Rate (Ex. GST)</th>
+                  {isInterstate ? (
+                    <th className="py-2 px-2 text-right">IGST</th>
+                  ) : (
+                    <>
+                      <th className="py-2 px-2 text-right">CGST</th>
+                      <th className="py-2 px-2 text-right">SGST</th>
+                    </>
+                  )}
                 </>
               )}
-              <th className="py-2 px-2.5 text-right">Line Total</th>
+              <th className="py-2 px-2.5 text-right">
+                {gstOn ? 'Amount (Ex. GST)' : 'Line Total'}
+              </th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
@@ -234,6 +247,11 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
                   ? 'Hardware House'
                   : item.brand || 'Hardware House';
               const displayHsn = (item.hsnCode || '').trim() || '-';
+              const rateIncl = item.rateInclGst ?? item.unitRate;
+              const gstPct =
+                item.gstPercent ??
+                item.igstPercent ??
+                (item.cgstPercent + item.sgstPercent);
 
               return (
                 <tr key={`${item.srNo}-${item.productId}`} className="bg-white">
@@ -262,30 +280,122 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
                     {item.qty}
                   </td>
                   <td className="py-2.5 px-2 text-right font-mono text-slate-800 align-top whitespace-nowrap">
-                    {formatRupees(item.unitRate)}
+                    {formatRupees(rateIncl)}
                   </td>
                   {gstOn && (
                     <>
                       <td className="py-2.5 px-2 text-right font-mono text-slate-700 align-top whitespace-nowrap">
-                        {formatRupees(item.cgstAmount)}
-                        <span className="block text-[9px] text-slate-500">
-                          ({item.cgstPercent}%)
-                        </span>
+                        {formatRupees(item.unitRate)}
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-slate-700 align-top whitespace-nowrap">
-                        {formatRupees(item.sgstAmount)}
-                        <span className="block text-[9px] text-slate-500">
-                          ({item.sgstPercent}%)
-                        </span>
-                      </td>
+                      {isInterstate ? (
+                        <td className="py-2.5 px-2 text-right font-mono text-slate-700 align-top whitespace-nowrap">
+                          {formatRupees(item.igstAmount ?? item.cgstAmount + item.sgstAmount)}
+                          <span className="block text-[9px] text-slate-500">
+                            ({gstPct}%)
+                          </span>
+                        </td>
+                      ) : (
+                        <>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-700 align-top whitespace-nowrap">
+                            {formatRupees(item.cgstAmount)}
+                            <span className="block text-[9px] text-slate-500">
+                              ({item.cgstPercent}%)
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-2 text-right font-mono text-slate-700 align-top whitespace-nowrap">
+                            {formatRupees(item.sgstAmount)}
+                            <span className="block text-[9px] text-slate-500">
+                              ({item.sgstPercent}%)
+                            </span>
+                          </td>
+                        </>
+                      )}
                     </>
                   )}
                   <td className="py-2.5 px-2.5 text-right font-mono font-black text-slate-950 align-top whitespace-nowrap">
-                    {formatRupees(gstOn ? item.lineTotal : item.taxableValue)}
+                    {formatRupees(item.taxableValue)}
                   </td>
                 </tr>
               );
             })}
+            {snapshot.totals.deliveryCharge > 0 && (
+              <tr className="bg-slate-50/70">
+                <td className="py-2 px-2.5 font-mono text-slate-500">—</td>
+                <td className="py-2 px-2.5 font-bold text-slate-900">
+                  Shipping charges
+                </td>
+                <td className="py-2 px-2 text-center font-mono text-slate-700">
+                  996812
+                </td>
+                <td className="py-2 px-2 text-right font-mono text-slate-900">
+                  1
+                </td>
+                <td className="py-2 px-2 text-right font-mono text-slate-800">
+                  {formatRupees(snapshot.totals.deliveryCharge)}
+                </td>
+                {gstOn && (
+                  <>
+                    <td className="py-2 px-2 text-right font-mono text-slate-700">
+                      {formatRupees(
+                        snapshot.totals.shippingExclGst ??
+                          Number((snapshot.totals.deliveryCharge / 1.18).toFixed(2))
+                      )}
+                    </td>
+                    {isInterstate ? (
+                      <td className="py-2 px-2 text-right font-mono text-slate-700">
+                        {formatRupees(
+                          Number(
+                            (
+                              snapshot.totals.deliveryCharge -
+                              (snapshot.totals.shippingExclGst ??
+                                Number((snapshot.totals.deliveryCharge / 1.18).toFixed(2)))
+                            ).toFixed(2)
+                          )
+                        )}
+                        <span className="block text-[9px] text-slate-500">(18%)</span>
+                      </td>
+                    ) : (
+                      <>
+                        <td className="py-2 px-2 text-right font-mono text-slate-700">
+                          {formatRupees(
+                            Number(
+                              (
+                                (snapshot.totals.deliveryCharge -
+                                  (snapshot.totals.shippingExclGst ??
+                                    Number((snapshot.totals.deliveryCharge / 1.18).toFixed(2)))) /
+                                2
+                              ).toFixed(2)
+                            )
+                          )}
+                          <span className="block text-[9px] text-slate-500">(9%)</span>
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono text-slate-700">
+                          {formatRupees(
+                            Number(
+                              (
+                                (snapshot.totals.deliveryCharge -
+                                  (snapshot.totals.shippingExclGst ??
+                                    Number((snapshot.totals.deliveryCharge / 1.18).toFixed(2)))) /
+                                2
+                              ).toFixed(2)
+                            )
+                          )}
+                          <span className="block text-[9px] text-slate-500">(9%)</span>
+                        </td>
+                      </>
+                    )}
+                  </>
+                )}
+                <td className="py-2 px-2.5 text-right font-mono font-bold text-slate-950">
+                  {formatRupees(
+                    gstOn
+                      ? snapshot.totals.shippingExclGst ??
+                          Number((snapshot.totals.deliveryCharge / 1.18).toFixed(2))
+                      : snapshot.totals.deliveryCharge
+                  )}
+                </td>
+              </tr>
+            )}
           </tbody>
         </table>
       </div>
@@ -306,39 +416,48 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
           {/* Right Totals Summary */}
           <div className="space-y-1 text-xs tabular-nums">
             <div className="flex justify-between text-slate-700">
-              <span>Items Subtotal:</span>
+              <span>{gstOn ? 'Sub-total (excl. GST):' : 'Items Subtotal:'}</span>
               <span className="font-bold text-slate-950">
-                {formatRupees(snapshot.totals.subtotal)}
+                {formatRupees(subTotalExclGst)}
               </span>
             </div>
-            {gstOn && (
-              <>
+            {gstOn &&
+              (isInterstate ? (
                 <div className="flex justify-between text-slate-600 text-[11px]">
-                  <span>
-                    CGST ({Number((snapshot.gstState.gstPercent / 2).toFixed(1))}%):
-                  </span>
+                  <span>IGST (Interstate Supply):</span>
                   <span className="font-semibold text-slate-900">
-                    {formatRupees(snapshot.gstState.cgstAmount)}
+                    {formatRupees(
+                      snapshot.gstState.igstAmount ?? snapshot.gstState.taxAmount
+                    )}
                   </span>
                 </div>
-                <div className="flex justify-between text-slate-600 text-[11px]">
-                  <span>
-                    SGST ({Number((snapshot.gstState.gstPercent / 2).toFixed(1))}%):
-                  </span>
-                  <span className="font-semibold text-slate-900">
-                    {formatRupees(snapshot.gstState.sgstAmount)}
-                  </span>
-                </div>
-              </>
+              ) : (
+                <>
+                  <div className="flex justify-between text-slate-600 text-[11px]">
+                    <span>CGST (Intrastate Supply):</span>
+                    <span className="font-semibold text-slate-900">
+                      {formatRupees(snapshot.gstState.cgstAmount)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-slate-600 text-[11px]">
+                    <span>SGST (Intrastate Supply):</span>
+                    <span className="font-semibold text-slate-900">
+                      {formatRupees(snapshot.gstState.sgstAmount)}
+                    </span>
+                  </div>
+                </>
+              ))}
+            {Math.abs(roundOff) > 0.001 && (
+              <div className="flex justify-between text-slate-600 text-[11px]">
+                <span>Round off:</span>
+                <span className="font-semibold text-slate-900">
+                  {roundOff < 0 ? '-' : '+'}
+                  {formatRupees(Math.abs(roundOff))}
+                </span>
+              </div>
             )}
-            <div className="flex justify-between text-slate-700">
-              <span>Delivery / Shipping Charge:</span>
-              <span className="font-bold text-slate-950">
-                {formatRupees(snapshot.totals.deliveryCharge)}
-              </span>
-            </div>
             <div className="pt-1.5 border-t border-slate-900 flex justify-between items-baseline text-sm font-black text-slate-950">
-              <span>GRAND TOTAL:</span>
+              <span>TOTAL (INR):</span>
               <span>{formatRupees(snapshot.totals.grandTotal)}</span>
             </div>
           </div>

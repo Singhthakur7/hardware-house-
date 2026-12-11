@@ -13,10 +13,29 @@ import {
   extractPincode,
   getPlatformAddress,
   getPlatformBrandName,
+  getPlatformCin,
   getPlatformEmail,
+  getPlatformLegalName,
+  getPlatformStateInfo,
   getPlatformSupportPhone,
-  maskBuyerPhoneLast4,
+  maskBuyerPhoneInvoice,
+  maskBuyerPhonePickup,
 } from './dispatchPrivacyService';
+import {
+  calculateGstBilling,
+  GstBillingBreakdown,
+  mapOrderItemsToGstInputs,
+  round2 as gstRound2,
+  SHIPPING_GST_PERCENT,
+  SHIPPING_SAC_CODE,
+} from '../utils/gstCalculator';
+import {
+  resolveCourierBranding,
+  ResolvedCourierBranding,
+} from '../utils/courierBranding';
+
+export { resolveCourierBranding };
+export type { ResolvedCourierBranding };
 
 const ONES = [
   '',
@@ -90,22 +109,78 @@ export function numberToIndianRupeesWords(amount: number): string {
   return `Rupees ${parts.join(' ')} Only`;
 }
 
+/**
+ * Computes Indian Financial Year strings (April 1 -> March 31).
+ * Example: April 2026 - March 2027 => { compact: "2627", hyphen: "26-27" }
+ */
+export function getIndianFinancialYear(dateInput?: Date | string): {
+  compact: string;
+  hyphen: string;
+} {
+  const dt = dateInput ? new Date(dateInput) : new Date();
+  const safeDate = Number.isNaN(dt.getTime()) ? new Date() : dt;
+  const year = safeDate.getFullYear();
+  const month = safeDate.getMonth(); // 0 = Jan, 3 = April
+  const startYear = month >= 3 ? year : year - 1;
+  const endYear = startYear + 1;
+  const yy1 = String(startYear % 100).padStart(2, '0');
+  const yy2 = String(endYear % 100).padStart(2, '0');
+  return {
+    compact: `${yy1}${yy2}`,
+    hyphen: `${yy1}-${yy2}`,
+  };
+}
+
+export function formatBuyerInvoiceNumber(
+  seqNumber: number,
+  dateInput?: Date | string
+): string {
+  const { compact } = getIndianFinancialYear(dateInput);
+  return `HH/${compact}/${String(Math.max(1, seqNumber)).padStart(5, '0')}`;
+}
+
+export function formatVendorSelfBillingInvoiceNo(
+  vendorCode: string,
+  seqNumber: number,
+  dateInput?: Date | string
+): string {
+  const { compact } = getIndianFinancialYear(dateInput);
+  const cleanCode = (vendorCode || 'V001').trim().toUpperCase();
+  return `${cleanCode}/${compact}/${String(Math.max(1, seqNumber)).padStart(5, '0')}`;
+}
+
+export function formatPoRefNumber(
+  vendorCode: string,
+  seqNumber: number,
+  dateInput?: Date | string
+): string {
+  const { hyphen } = getIndianFinancialYear(dateInput);
+  const cleanCode = (vendorCode || 'V001').trim().toUpperCase();
+  return `PO/HH/${cleanCode}/${hyphen}/${String(Math.max(1, seqNumber)).padStart(5, '0')}`;
+}
+
 export function getNextVendorInvoiceSequenceStart(existingOrders: Order[]): number {
   let maxSeq = 0;
 
   const extractSeq = (invStr?: string) => {
     if (!invStr) return;
-    const match = invStr.match(/INV-HH-2026-0*(\d+)/i);
-    if (match) {
-      const num = parseInt(match[1], 10);
+    const fyMatch = invStr.match(/HH\/\d{4}\/0*(\d+)/i);
+    if (fyMatch) {
+      const num = parseInt(fyMatch[1], 10);
+      if (num > maxSeq) maxSeq = num;
+      return;
+    }
+    const legacyMatch = invStr.match(/INV-HH-\d{4}-0*(\d+)/i);
+    if (legacyMatch) {
+      const num = parseInt(legacyMatch[1], 10);
       if (num > maxSeq) maxSeq = num;
     }
   };
 
   existingOrders.forEach((order) => {
-    extractSeq(order.invoiceNumber);
+    extractSeq(order.buyerInvoiceNo || order.invoiceNumber);
     (order.subOrders || []).forEach((sub) => {
-      extractSeq(sub.invoiceNumber);
+      extractSeq(sub.buyerInvoiceNo || sub.invoiceNumber);
       extractSeq(sub.invoiceSnapshot?.invoiceNumber);
     });
   });
@@ -113,8 +188,11 @@ export function getNextVendorInvoiceSequenceStart(existingOrders: Order[]): numb
   return maxSeq + 1;
 }
 
-export function formatVendorInvoiceNumber(seqNumber: number): string {
-  return `INV-HH-2026-${String(Math.max(1, seqNumber)).padStart(4, '0')}`;
+export function formatVendorInvoiceNumber(
+  seqNumber: number,
+  dateInput?: Date | string
+): string {
+  return formatBuyerInvoiceNumber(seqNumber, dateInput);
 }
 
 export function formatInvoiceDateTime(isoOrText?: string): string {
@@ -189,50 +267,30 @@ function fmtRs(n: number): string {
 
 /**
  * Resolves the dynamically assigned Courier Partner name, code & logo URL
- * for a sub-order / master-order without ever hardcoding a sample courier logo.
+ * for a sub-order / master-order using `resolveCourierBranding`.
  */
 export function resolveCourierPartnerForOrder(
   subOrder?: Partial<VendorSubOrder> | null,
   masterOrder?: Partial<Order> | null,
   settings?: Partial<StoreSettings> | null,
   explicitPartners?: CourierPartner[]
-): { courierName: string; courierCode: string; courierLogoUrl: string } {
-  const rawName = (
-    subOrder?.courierName ||
-    subOrder?.courierPartner ||
-    subOrder?.logisticsPartner ||
-    masterOrder?.courierName ||
-    settings?.logisticsSettings?.partnerName ||
-    'Standard Courier'
-  ).trim();
-
-  const partners = explicitPartners || settings?.courierPartners || [];
-  const lower = rawName.toLowerCase();
-  const matched = partners.find(
-    (p) =>
-      p.name.trim().toLowerCase() === lower ||
-      p.code.trim().toLowerCase() === lower ||
-      lower.includes(p.name.trim().toLowerCase()) ||
-      lower.includes(p.code.trim().toLowerCase())
-  );
-
-  const courierLogoUrl = (
-    subOrder?.courierLogoUrl ||
-    masterOrder?.courierLogoUrl ||
-    matched?.logoUrl ||
-    ''
-  ).trim();
-
-  const courierCode = (
-    matched?.code ||
-    rawName.replace(/[^A-Za-z0-9]/g, '').slice(0, 10).toUpperCase() ||
-    'COURIER'
-  ).trim();
-
+): {
+  courierName: string;
+  courierCode: string;
+  courierLogoUrl: string;
+  shortPrefix: string;
+  hasLogo: boolean;
+} {
+  const resolved = resolveCourierBranding(subOrder, explicitPartners, {
+    masterOrder,
+    settings,
+  });
   return {
-    courierName: matched?.name || rawName,
-    courierCode,
-    courierLogoUrl,
+    courierName: resolved.courierName,
+    courierCode: resolved.courierCode.toUpperCase(),
+    courierLogoUrl: resolved.courierLogoUrl,
+    shortPrefix: resolved.shortPrefix,
+    hasLogo: resolved.hasLogo,
   };
 }
 
@@ -389,6 +447,52 @@ function drawFittedImageOrBadge(params: {
   }
 }
 
+// =========================================================================
+// STANDARDS-COMPLIANT ISO/IEC 15417 CODE 128B BARCODE ENCODER (SCANNABLE)
+// =========================================================================
+const CODE128_PATTERNS: string[] = [
+  '212222','222122','222221','121223','121322','131222','122213','122312','132212','221213',
+  '221312','231212','112232','122132','122231','113222','123122','123221','223211','221132',
+  '221231','213212','223112','312131','311222','321122','321221','312212','322112','322211',
+  '212123','212321','232121','111323','131123','131321','112313','132113','132311','211313',
+  '231113','231311','112133','112331','132131','113123','113321','133121','313121','211331',
+  '231131','213113','213311','213131','311123','311321','331121','312113','312311','332111',
+  '314111','221411','431111','111224','111422','121124','121421','141122','141221','112214',
+  '112412','122114','122411','142112','142211','241211','221114','413111','241112','134111',
+  '111242','121142','121241','114212','124112','124211','411212','421112','421211','212141',
+  '214121','412121','111143','111341','131141','114113','114311','411113','411311','113141',
+  '114131','311141','411131','211412','211214','211232','2331112',
+];
+
+function encodeCode128B(rawText: string): number[] {
+  // Sanitize to printable ASCII 32..126 supported by Code 128B
+  const sanitized = (rawText || 'HH0001')
+    .trim()
+    .replace(/[^\x20-\x7E]/g, '') || 'HH0001';
+
+  const START_B = 104;
+  const STOP = 106;
+  const codes: number[] = [START_B];
+  let checksum = START_B;
+
+  for (let i = 0; i < sanitized.length; i++) {
+    const val = Math.max(0, Math.min(94, sanitized.charCodeAt(i) - 32));
+    codes.push(val);
+    checksum += val * (i + 1);
+  }
+  codes.push(checksum % 103);
+  codes.push(STOP);
+
+  const widths: number[] = [];
+  codes.forEach((code) => {
+    const pat = CODE128_PATTERNS[code] || CODE128_PATTERNS[0];
+    for (let j = 0; j < pat.length; j++) {
+      widths.push(Number(pat[j]));
+    }
+  });
+  return widths;
+}
+
 function drawCrispBarcode(
   doc: jsPDF,
   x: number,
@@ -398,23 +502,19 @@ function drawCrispBarcode(
   codeText: string
 ) {
   const clean = (codeText || 'HH0001').trim();
-  // Deterministic Code-128-inspired crisp high-contrast bar pattern derived from codeText
-  const bars: number[] = [];
-  for (let i = 0; i < Math.max(18, clean.length * 3); i++) {
-    const ch = clean.charCodeAt(i % clean.length);
-    const pattern = ((ch * (i + 7)) % 7) + 1;
-    bars.push(pattern % 3 === 0 ? 1.8 : pattern % 2 === 0 ? 1.1 : 0.65);
-    bars.push(pattern % 4 === 0 ? 1.3 : 0.65);
-  }
-  const totalWeight = bars.reduce((a, b) => a + b, 0);
-  const scale = width / Math.max(1, totalWeight);
+  const modules = encodeCode128B(clean);
+  const totalModules = modules.reduce((a, b) => a + b, 0);
+  // Leave small horizontal quiet zones inside width for reliable scanning
+  const quietPad = Math.min(3, width * 0.04);
+  const usableW = Math.max(10, width - quietPad * 2);
+  const moduleW = usableW / Math.max(1, totalModules);
 
   doc.setFillColor(0, 0, 0);
-  let cursor = x;
-  bars.forEach((bw, idx) => {
-    const w = bw * scale;
+  let cursor = x + quietPad;
+  modules.forEach((m, idx) => {
+    const w = m * moduleW;
     if (idx % 2 === 0) {
-      doc.rect(cursor, y, Math.max(0.25, w), height, 'F');
+      doc.rect(cursor, y, Math.max(0.18, w), height, 'F');
     }
     cursor += w;
   });
@@ -444,49 +544,52 @@ function savePdfDocSafe(doc: jsPDF, fileName: string): void {
 function buildLineItemSnapshots(
   items: OrderItemSnapshot[],
   gstEnabled: boolean,
-  gstPercent: number
+  gstPercent: number,
+  breakdown?: GstBillingBreakdown
 ): InvoiceLineItemSnapshot[] {
-  const halfGst = Number((gstPercent / 2).toFixed(2));
   const availableItems = (items || []).filter((it) => isInvoiceItemAvailable(it));
-  return availableItems.map((item, idx) => {
-    const qty = Math.max(1, Number(item.qty || item.quantity || 1));
-    const unitRate = Number(
-      item.sellingPrice ?? item.selling_price ?? item.unitPrice ?? item.price ?? 0
-    );
-    const taxableValue = round2(
-      Number(item.total || item.subtotal || qty * unitRate)
-    );
-    const lineTax = gstEnabled ? round2((taxableValue * gstPercent) / 100) : 0;
-    const cgstAmount = gstEnabled ? round2(lineTax / 2) : 0;
-    const sgstAmount = gstEnabled ? round2(lineTax - cgstAmount) : 0;
+  const calc =
+    breakdown ||
+    calculateGstBilling({
+      side: 'buyer',
+      items: mapOrderItemsToGstInputs(availableItems, 'buyer', gstPercent),
+      shippingInclGst: 0,
+      gstEnabled,
+      defaultGstPercent: gstPercent,
+      enableRoundOff: false,
+    });
 
-    const rawHsn = String(item.hsnCode || item.hsn_code || '').trim();
+  return calc.lines.map((line, idx) => {
+    const rawItem = availableItems[idx];
     const safeBrand =
-      item.brand &&
-      item.vendorName &&
-      item.brand.trim().toLowerCase() === item.vendorName.trim().toLowerCase()
+      rawItem?.brand &&
+      rawItem?.vendorName &&
+      rawItem.brand.trim().toLowerCase() ===
+        rawItem.vendorName.trim().toLowerCase()
         ? 'Hardware House'
-        : item.brand || 'Hardware House';
+        : rawItem?.brand || 'Hardware House';
 
     return {
-      srNo: idx + 1,
-      productId: item.productId,
-      productName: item.productName || item.name || item.title,
-      variantLabel: item.variantLabel || item.unit || 'Standard Pack',
+      srNo: line.srNo,
+      productId: line.productId || rawItem?.productId || `item-${idx + 1}`,
+      productName: line.name,
+      variantLabel: line.variantLabel || rawItem?.unit || 'Standard Pack',
       brand: safeBrand,
-      unit: item.unit || item.variantLabel || '1 Unit',
-      sku:
-        item.sku ||
-        `HH-${(item.productId || 'ITEM').slice(-4).toUpperCase()}-0${idx + 1}`,
-      hsnCode: rawHsn || '-',
-      qty,
-      unitRate,
-      taxableValue,
-      cgstPercent: gstEnabled ? halfGst : 0,
-      cgstAmount,
-      sgstPercent: gstEnabled ? halfGst : 0,
-      sgstAmount,
-      lineTotal: round2(taxableValue + lineTax),
+      unit: rawItem?.unit || line.variantLabel || '1 Unit',
+      sku: line.sku,
+      hsnCode: line.hsnCode || '-',
+      qty: line.qty,
+      rateInclGst: line.rateInclGst,
+      gstPercent: line.gstPercent,
+      unitRate: line.rateExGst,
+      taxableValue: line.amountExGst,
+      igstPercent: line.igstPercent,
+      igstAmount: line.igstAmt,
+      cgstPercent: line.cgstPercent,
+      cgstAmount: line.cgstAmt,
+      sgstPercent: line.sgstPercent,
+      sgstAmount: line.sgstAmt,
+      lineTotal: line.lineGrossInclGst,
     };
   });
 }
@@ -520,34 +623,71 @@ export function buildSubOrderInvoiceSnapshot(params: {
   settings: StoreSettings;
 }): InvoiceSnapshot {
   const formattedDate = formatInvoiceDateTime(params.createdAt);
+  const platformAddress = getPlatformAddress(params.settings);
+  const platformGstin =
+    params.gstinNumber ||
+    params.settings.gstSettings?.gstinNumber ||
+    '09AABCH2026H1Z5';
+  const effectiveGstPct = Number(
+    params.gstPercent || params.settings.gstSettings?.defaultGstPercent || 18
+  );
+
+  // Use the single reusable Reverse-GST Billing Engine (Buyer Side: includes SAC 996812 18% shipping + whole-rupee round-off)
+  const billing = calculateGstBilling({
+    side: 'buyer',
+    items: mapOrderItemsToGstInputs(params.items, 'buyer', effectiveGstPct),
+    shippingInclGst: params.deliveryCharge,
+    gstEnabled: effectiveGstPct > 0,
+    defaultGstPercent: effectiveGstPct,
+    enableRoundOff: true,
+    sellerGstin: platformGstin,
+    sellerAddress: platformAddress,
+    buyerAddress: params.customerAddress,
+  });
+
   const lineItems = buildLineItemSnapshots(
     params.items,
-    params.gstEnabled,
-    params.gstPercent
+    billing.gstEnabled,
+    effectiveGstPct,
+    billing
   );
-  const cgstTotal = params.gstEnabled ? round2(params.taxAmount / 2) : 0;
-  const sgstTotal = params.gstEnabled ? round2(params.taxAmount - cgstTotal) : 0;
+
+  const finalGrandTotal =
+    billing.lines.length > 0 ? billing.grandTotal : round2(params.grandTotal);
+  const finalTaxAmt =
+    billing.lines.length > 0 ? billing.totalTaxAmt : round2(params.taxAmount);
+  const finalSubTotalExcl =
+    billing.lines.length > 0 ? billing.subTotalExclGst : round2(params.subtotal);
+  const finalCodPayable =
+    params.codBalancePayable <= 0
+      ? 0
+      : round2(Math.max(0, finalGrandTotal - params.advancePaidOnline));
+
   const resolvedPaymentLabel =
     params.paymentMethodLabel ||
-    (params.codBalancePayable <= 0
+    (finalCodPayable <= 0
       ? 'Prepaid — Full Amount Paid Online'
       : 'Partial COD — 2× Delivery Advance Paid');
 
+  const platformState = getPlatformStateInfo(params.settings);
+
   return {
     invoiceNumber: params.invoiceNumber,
-    invoiceType: params.gstEnabled
-      ? 'TAX INVOICE'
-      : 'BILL OF SUPPLY / ORDER INVOICE',
+    invoiceType: 'TAX INVOICE',
     masterOrderId: params.masterOrderId,
     subOrderId: params.subOrderId,
     orderDate: formattedDate,
     invoiceDate: formattedDate,
     paymentMethodLabel: resolvedPaymentLabel,
     platformName: getPlatformBrandName(params.settings),
+    platformLegalName: getPlatformLegalName(params.settings),
+    platformCin: getPlatformCin(params.settings),
+    platformStateName: platformState.stateName,
+    platformStateCode: platformState.stateCode,
     platformLogoUrl: params.settings.themeSettings?.logoUrl || '',
     platformEmail: getPlatformEmail(params.settings),
-    platformLocation: getPlatformAddress(params.settings),
-    platformAddress: getPlatformAddress(params.settings),
+    platformLocation: platformAddress,
+    platformAddress,
     platformSupportPhone: getPlatformSupportPhone(params.settings),
     vendorDetails: {
       vendorId: params.vendorId,
@@ -556,9 +696,7 @@ export function buildSubOrderInvoiceSnapshot(params: {
       address: params.vendorAddress,
       pickupPincode: params.vendorPickupPincode || '203207',
       phone: params.vendorPhone,
-      gstin: params.gstEnabled
-        ? params.gstinNumber || '09AABCH2026H1Z5'
-        : undefined,
+      gstin: platformGstin,
     },
     customerDetails: {
       name: params.customerName,
@@ -568,23 +706,33 @@ export function buildSubOrderInvoiceSnapshot(params: {
     },
     items: lineItems,
     gstState: {
-      gstEnabled: params.gstEnabled,
-      gstPercent: params.gstPercent,
-      cgstAmount: cgstTotal,
-      sgstAmount: sgstTotal,
-      taxAmount: params.taxAmount,
-      gstinNumber: params.gstEnabled
-        ? params.gstinNumber || '09AABCH2026H1Z5'
-        : undefined,
+      gstEnabled: billing.gstEnabled,
+      gstPercent: effectiveGstPct,
+      supplyType: billing.supplyType,
+      igstAmount: billing.igstTotal,
+      cgstAmount: billing.cgstTotal,
+      sgstAmount: billing.sgstTotal,
+      taxAmount: finalTaxAmt,
+      gstinNumber: platformGstin,
+      sellerStateCode: platformState.stateCode || billing.sellerStateCode,
+      sellerStateName: platformState.stateName || billing.sellerStateName,
+      buyerStateCode: billing.buyerStateCode,
+      buyerStateName: billing.buyerStateName,
     },
     totals: {
-      subtotal: params.subtotal,
-      deliveryCharge: params.deliveryCharge,
-      taxAmount: params.taxAmount,
-      grandTotal: params.grandTotal,
-      amountInWords: numberToIndianRupeesWords(params.grandTotal),
-      advancePaidOnline: params.advancePaidOnline,
-      codBalancePayable: params.codBalancePayable,
+      subtotal:
+        billing.lines.length > 0
+          ? billing.itemsGrossInclGst
+          : round2(params.subtotal),
+      subTotalExclGst: finalSubTotalExcl,
+      deliveryCharge: billing.shippingInclGst,
+      shippingExclGst: billing.shippingExclGst,
+      taxAmount: finalTaxAmt,
+      roundOff: billing.roundOff,
+      grandTotal: finalGrandTotal,
+      amountInWords: numberToIndianRupeesWords(finalGrandTotal),
+      advancePaidOnline: round2(params.advancePaidOnline),
+      codBalancePayable: finalCodPayable,
       advanceUpiRef: params.advanceUpiRef,
     },
   };
@@ -601,6 +749,8 @@ export function ensureSubOrderInvoiceSnapshot(
   ).length;
   const currentLogo = settings.themeSettings?.logoUrl || '';
   const currentEmail = getPlatformEmail(settings);
+  const currentLegal = getPlatformLegalName(settings);
+  const currentCin = getPlatformCin(settings);
   if (
     subOrder.invoiceSnapshot &&
     subOrder.invoiceSnapshot.invoiceNumber &&
@@ -608,13 +758,17 @@ export function ensureSubOrderInvoiceSnapshot(
       Math.round(subOrder.grandTotal ?? -2) &&
     (subOrder.invoiceSnapshot.items?.length ?? -1) === availableCount &&
     (subOrder.invoiceSnapshot.platformLogoUrl || '') === currentLogo &&
-    (subOrder.invoiceSnapshot.platformEmail || '') === currentEmail
+    (subOrder.invoiceSnapshot.platformEmail || '') === currentEmail &&
+    (subOrder.invoiceSnapshot.platformLegalName || '') === currentLegal &&
+    (subOrder.invoiceSnapshot.platformCin || '') === currentCin
   ) {
     return subOrder.invoiceSnapshot;
   }
 
   const invNo =
-    subOrder.invoiceNumber || formatVendorInvoiceNumber(fallbackIndex);
+    subOrder.buyerInvoiceNo ||
+    subOrder.invoiceNumber ||
+    formatBuyerInvoiceNumber(fallbackIndex, subOrder.createdAt || masterOrder.createdAt);
   const gstEnabled = Boolean(
     masterOrder.gstEnabled ??
       ((subOrder.taxAmount && subOrder.taxAmount > 0) ||
@@ -733,7 +887,10 @@ export function buildMasterOrderCombinedSnapshot(
     order.remainingCodBalance ?? Math.max(0, order.grandTotal - advancePaid);
 
   return buildSubOrderInvoiceSnapshot({
-    invoiceNumber: order.invoiceNumber || 'INV-HH-2026-0001',
+    invoiceNumber:
+      order.buyerInvoiceNo ||
+      order.invoiceNumber ||
+      formatBuyerInvoiceNumber(1, order.createdAt),
     masterOrderId: order.id,
     subOrderId: `${order.id} (${subOrders.length} Shipments)`,
     createdAt: order.createdAt,
@@ -791,6 +948,10 @@ export async function generateInvoicePDF(
   let y = 12;
 
   const platformBrand = (snapshot.platformName || 'Hardware House').trim();
+  const platformLegalName = (
+    snapshot.platformLegalName || platformBrand
+  ).trim();
+  const platformCin = (snapshot.platformCin || '').trim();
   const platformAddress =
     snapshot.platformAddress ||
     snapshot.platformLocation ||
@@ -798,8 +959,10 @@ export async function generateInvoicePDF(
   const platformEmail = snapshot.platformEmail || 'support@hardwarehouse.in';
   const platformPhone = snapshot.platformSupportPhone || '+91 7830831124';
   const platformGstin = snapshot.gstState?.gstinNumber || '09AABCH2026H1Z5';
-  const gstOn = Boolean(snapshot.gstState?.gstEnabled);
-  const gstPct = gstOn ? Number(snapshot.gstState?.gstPercent || 18) : 0;
+  const brandSubtitle =
+    platformLegalName.toLowerCase() !== platformBrand.toLowerCase()
+      ? `${platformBrand} by ${platformLegalName}`
+      : `${platformBrand} - B2B Hardware Marketplace`;
 
   // Ship From: Strictly ONLY Vendor Address & PIN Code (NO vendor name, phone, or GST)
   const rawVendorAddr = (
@@ -839,12 +1002,7 @@ export async function generateInvoicePDF(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.5);
   doc.setTextColor(71, 85, 105);
-  doc.text(
-    `${platformBrand} · B2B Multi-Vendor Hardware Marketplace`,
-    pageW / 2,
-    y + 11.5,
-    { align: 'center' }
-  );
+  doc.text(brandSubtitle, pageW / 2, y + 11.5, { align: 'center' });
 
   y += 15;
   doc.setDrawColor(15, 23, 42);
@@ -894,7 +1052,7 @@ export async function generateInvoicePDF(
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.6);
-  doc.text(platformBrand, margin, leftY);
+  doc.text(platformLegalName, margin, leftY);
   leftY += 4;
 
   doc.setFont('helvetica', 'normal');
@@ -906,9 +1064,11 @@ export async function generateInvoicePDF(
 
   doc.text(`GSTIN/UIN: ${platformGstin}`, margin, leftY);
   leftY += 3.8;
+  if (platformCin) {
+    doc.text(`CIN: ${platformCin}`, margin, leftY);
+    leftY += 3.8;
+  }
   doc.text(`E-Mail: ${platformEmail}`, margin, leftY);
-  leftY += 3.8;
-  doc.text(`Support: ${platformPhone}`, margin, leftY);
   leftY += 5.2;
 
   // Left: Ship From (ONLY Vendor Address & PIN — strictly NO vendor name or phone)
@@ -942,13 +1102,17 @@ export async function generateInvoicePDF(
   doc.setTextColor(30, 41, 59);
   if (snapshot.customerDetails.phone) {
     doc.text(
-      `Ph: ${maskBuyerPhoneLast4(snapshot.customerDetails.phone)}`,
+      `Ph: ${maskBuyerPhoneInvoice(snapshot.customerDetails.phone)}`,
       midX,
       rightY
     );
     rightY += 3.9;
   }
-  doc.text('GSTIN: —', midX, rightY);
+  doc.text(
+    `GSTIN: ${snapshot.customerDetails.gstin?.trim() || '-'}`,
+    midX,
+    rightY
+  );
   rightY += 3.9;
 
   const buyerAddrLines = doc.splitTextToSize(
@@ -992,46 +1156,54 @@ export async function generateInvoicePDF(
   doc.line(margin, y, pageW - margin, y);
   y += 4.2;
 
-  const hsnGroups = new Map<
-    string,
-    { hsn: string; taxable: number; gstPct: number; taxAmt: number }
-  >();
-  const addToHsnGroup = (
-    hsn: string,
-    taxable: number,
-    pct: number,
-    tax: number
-  ) => {
-    const key = `${hsn || '-'}::${pct}`;
-    const existing = hsnGroups.get(key) || {
-      hsn: hsn || '-',
-      taxable: 0,
-      gstPct: pct,
-      taxAmt: 0,
-    };
-    existing.taxable = round2(existing.taxable + taxable);
-    existing.taxAmt = round2(existing.taxAmt + tax);
-    hsnGroups.set(key, existing);
-  };
+  const defaultGstPct = Number(snapshot.gstState?.gstPercent || 18);
+  const deliveryCharge = gstRound2(snapshot.totals.deliveryCharge || 0);
 
-  let sumExclGst = 0;
-  let sumTax = 0;
+  // Recompute with the single reusable Reverse-GST Billing Engine for exact IGST vs CGST+SGST, SAC 996812 shipping & Round Off
+  const billing = calculateGstBilling({
+    side: 'buyer',
+    items: (snapshot.items || []).map((item) => {
+      const qty = Math.max(1, Number(item.qty || 1));
+      const itemGstPct =
+        typeof item.gstPercent === 'number' && !Number.isNaN(item.gstPercent)
+          ? item.gstPercent
+          : defaultGstPct;
+      const rateIncl =
+        typeof item.rateInclGst === 'number' && item.rateInclGst > 0
+          ? item.rateInclGst
+          : item.lineTotal && qty > 0
+          ? gstRound2(item.lineTotal / qty)
+          : gstRound2(item.unitRate * (1 + itemGstPct / 100));
+      return {
+        productId: item.productId,
+        sku: item.sku,
+        name: item.productName,
+        variantLabel: item.variantLabel,
+        hsnCode: item.hsnCode,
+        qty,
+        rateInclGst: rateIncl,
+        gstPercent: itemGstPct,
+      };
+    }),
+    shippingInclGst: deliveryCharge,
+    gstEnabled: defaultGstPct > 0,
+    defaultGstPercent: defaultGstPct,
+    enableRoundOff: true,
+    sellerGstin: platformGstin,
+    sellerStateCode: snapshot.gstState?.sellerStateCode,
+    sellerState: snapshot.gstState?.sellerStateName,
+    sellerAddress: platformAddress,
+    buyerStateCode: snapshot.gstState?.buyerStateCode,
+    buyerState: snapshot.gstState?.buyerStateName,
+    buyerAddress: snapshot.customerDetails?.address,
+  });
 
-  snapshot.items.forEach((item) => {
-    const qty = Math.max(1, Number(item.qty || 1));
-    const rateEx = round2(item.unitRate);
-    const amtEx = round2(item.taxableValue);
-    const lineTax = gstOn ? round2(item.cgstAmount + item.sgstAmount) : 0;
-    const rateIncl = gstOn ? round2(rateEx * (1 + gstPct / 100)) : rateEx;
-    const hsn = (item.hsnCode || '').trim() || '-';
+  const isInterstate = billing.supplyType === 'interstate';
 
-    sumExclGst = round2(sumExclGst + amtEx);
-    sumTax = round2(sumTax + lineTax);
-    addToHsnGroup(hsn, amtEx, gstPct, lineTax);
-
-    const skuLines = doc.splitTextToSize(item.sku || '-', 25);
-    const prodLabel = `${item.productName}${
-      item.variantLabel ? ` (${item.variantLabel})` : ''
+  billing.lines.forEach((line) => {
+    const skuLines = doc.splitTextToSize(line.sku || '-', 25);
+    const prodLabel = `${line.name}${
+      line.variantLabel ? ` (${line.variantLabel})` : ''
     }`;
     const prodLines = doc.splitTextToSize(prodLabel, 54);
     const rowLines = Math.max(skuLines.length, prodLines.length, 1);
@@ -1046,38 +1218,30 @@ export async function generateInvoicePDF(
     doc.setTextColor(15, 23, 42);
     doc.text(skuLines.slice(0, 2), colSku, y);
     doc.text(prodLines.slice(0, 2), colProd, y);
-    doc.text(hsn, colHsn, y);
-    doc.text(String(qty), colQty, y, { align: 'right' });
-    doc.text(fmtNum(rateIncl), colRateIncl, y, { align: 'right' });
-    doc.text(`${gstPct}%`, colGst, y, { align: 'right' });
-    doc.text(fmtNum(rateEx), colRateEx, y, { align: 'right' });
-    doc.text(fmtNum(amtEx), colAmtEx, y, { align: 'right' });
+    doc.text(line.hsnCode || '-', colHsn, y);
+    doc.text(String(line.qty), colQty, y, { align: 'right' });
+    doc.text(fmtNum(line.rateInclGst), colRateIncl, y, { align: 'right' });
+    doc.text(`${line.gstPercent}%`, colGst, y, { align: 'right' });
+    doc.text(fmtNum(line.rateExGst), colRateEx, y, { align: 'right' });
+    doc.text(fmtNum(line.amountExGst), colAmtEx, y, { align: 'right' });
 
     y += Math.max(2, Math.min(2, rowLines)) * 3.7 + 1.8;
   });
 
-  // Shipping charges row inside table (matches reference HSN 996812)
-  const deliveryCharge = round2(snapshot.totals.deliveryCharge || 0);
-  if (deliveryCharge > 0) {
-    const shipEx = gstOn
-      ? round2(deliveryCharge / (1 + gstPct / 100))
-      : deliveryCharge;
-    const shipTax = gstOn ? round2(deliveryCharge - shipEx) : 0;
-    sumExclGst = round2(sumExclGst + shipEx);
-    sumTax = round2(sumTax + shipTax);
-    addToHsnGroup('996812', shipEx, gstPct, shipTax);
-
+  // Shipping charges row inside table (SAC 996812 @ 18% GST — Buyer Invoice ONLY)
+  if (billing.shippingLine) {
+    const sh = billing.shippingLine;
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(7.5);
     doc.setTextColor(15, 23, 42);
     doc.text('—', colSku, y);
     doc.text('Shipping charges', colProd, y);
-    doc.text('996812', colHsn, y);
+    doc.text(SHIPPING_SAC_CODE, colHsn, y);
     doc.text('1', colQty, y, { align: 'right' });
-    doc.text(fmtNum(deliveryCharge), colRateIncl, y, { align: 'right' });
-    doc.text(`${gstPct}%`, colGst, y, { align: 'right' });
-    doc.text(fmtNum(shipEx), colRateEx, y, { align: 'right' });
-    doc.text(fmtNum(shipEx), colAmtEx, y, { align: 'right' });
+    doc.text(fmtNum(sh.rateInclGst), colRateIncl, y, { align: 'right' });
+    doc.text(`${SHIPPING_GST_PERCENT}%`, colGst, y, { align: 'right' });
+    doc.text(fmtNum(sh.rateExGst), colRateEx, y, { align: 'right' });
+    doc.text(fmtNum(sh.amountExGst), colAmtEx, y, { align: 'right' });
     y += 5.2;
   }
 
@@ -1089,21 +1253,37 @@ export async function generateInvoicePDF(
 
   // ================= 5. RIGHT-ALIGNED TOTALS BLOCK =================
   const totLabelX = margin + contentW * 0.56;
-  const grandTotal = round2(snapshot.totals.grandTotal || sumExclGst + sumTax);
-  const rawTotalBeforeRound = round2(sumExclGst + sumTax);
-  const roundOff = round2(grandTotal - rawTotalBeforeRound);
+  const grandTotal = billing.grandTotal;
+  const roundOff = billing.roundOff;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.4);
   doc.setTextColor(15, 23, 42);
   doc.text('Sub-total (excl. GST):', totLabelX, y);
-  doc.text(fmtNum(sumExclGst), pageW - margin, y, { align: 'right' });
+  doc.text(fmtNum(billing.subTotalExclGst), pageW - margin, y, {
+    align: 'right',
+  });
   y += 4.6;
 
-  if (gstOn) {
-    doc.text(`GST (${gstPct}%):`, totLabelX, y);
-    doc.text(fmtNum(sumTax), pageW - margin, y, { align: 'right' });
-    y += 4.6;
+  if (billing.gstEnabled) {
+    if (isInterstate) {
+      doc.text('IGST:', totLabelX, y);
+      doc.text(fmtNum(billing.igstTotal), pageW - margin, y, {
+        align: 'right',
+      });
+      y += 4.6;
+    } else {
+      doc.text('CGST:', totLabelX, y);
+      doc.text(fmtNum(billing.cgstTotal), pageW - margin, y, {
+        align: 'right',
+      });
+      y += 4.4;
+      doc.text('SGST:', totLabelX, y);
+      doc.text(fmtNum(billing.sgstTotal), pageW - margin, y, {
+        align: 'right',
+      });
+      y += 4.6;
+    }
   }
 
   if (Math.abs(roundOff) >= 0.01) {
@@ -1112,7 +1292,7 @@ export async function generateInvoicePDF(
     doc.line(totLabelX, y - 2.6, pageW - margin, y - 2.6);
     doc.text('Round off:', totLabelX, y + 1.5);
     doc.text(
-      `${roundOff < 0 ? '-' : ''}${fmtNum(Math.abs(roundOff))}`,
+      `${roundOff < 0 ? '-' : '+'}${fmtNum(Math.abs(roundOff))}`,
       pageW - margin,
       y + 1.5,
       { align: 'right' }
@@ -1132,19 +1312,24 @@ export async function generateInvoicePDF(
   y += 6.8;
 
   // Compact Partial COD / Advance payment clarity strip
+  const advPaid = gstRound2(snapshot.totals.advancePaidOnline || 0);
+  const codDue =
+    snapshot.totals.codBalancePayable <= 0
+      ? 0
+      : gstRound2(Math.max(0, grandTotal - advPaid));
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    `Advance Paid: ${fmtRs(snapshot.totals.advancePaidOnline || 0)}   |   COD Balance Due: ${fmtRs(snapshot.totals.codBalancePayable || 0)}`,
+    `Advance Paid: ${fmtRs(advPaid)}   |   COD Balance Due: ${fmtRs(codDue)}`,
     pageW - margin,
     y,
     { align: 'right' }
   );
   y += 7;
 
-  // ================= 6. HSN/SAC SUMMARY TABLE =================
-  if (y > 245) {
+  // ================= 6. HSN/SAC SUMMARY TABLE (Auto IGST vs CGST+SGST) =================
+  if (y > 240) {
     doc.addPage();
     y = 18;
   }
@@ -1154,47 +1339,98 @@ export async function generateInvoicePDF(
   doc.line(margin, y, pageW - margin, y);
   y += 4.5;
 
-  const hCol1 = margin;
-  const hCol2 = margin + 62;
-  const hCol3 = margin + 96;
-  const hCol4 = margin + 136;
-  const hCol5 = pageW - margin;
+  if (isInterstate) {
+    const hCol1 = margin;
+    const hCol2 = margin + 62;
+    const hCol3 = margin + 96;
+    const hCol4 = margin + 136;
+    const hCol5 = pageW - margin;
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.8);
-  doc.setTextColor(15, 23, 42);
-  doc.text('HSN/SAC', hCol1, y);
-  doc.text('Taxable Value', hCol2, y, { align: 'right' });
-  doc.text('GST%', hCol3, y, { align: 'right' });
-  doc.text('GST Amt', hCol4, y, { align: 'right' });
-  doc.text('Total Tax', hCol5, y, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text('HSN/SAC', hCol1, y);
+    doc.text('Taxable Value', hCol2, y, { align: 'right' });
+    doc.text('IGST%', hCol3, y, { align: 'right' });
+    doc.text('IGST Amt', hCol4, y, { align: 'right' });
+    doc.text('Total Tax', hCol5, y, { align: 'right' });
 
-  y += 2.2;
-  doc.setLineWidth(0.35);
-  doc.line(margin, y, pageW - margin, y);
-  y += 4.3;
+    y += 2.2;
+    doc.setLineWidth(0.35);
+    doc.line(margin, y, pageW - margin, y);
+    y += 4.3;
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  Array.from(hsnGroups.values()).forEach((grp) => {
-    doc.text(grp.hsn, hCol1, y);
-    doc.text(fmtNum(grp.taxable), hCol2, y, { align: 'right' });
-    doc.text(`${grp.gstPct}%`, hCol3, y, { align: 'right' });
-    doc.text(fmtNum(grp.taxAmt), hCol4, y, { align: 'right' });
-    doc.text(fmtNum(grp.taxAmt), hCol5, y, { align: 'right' });
-    y += 4.4;
-  });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    billing.hsnSummary.forEach((grp) => {
+      doc.text(grp.hsnCode, hCol1, y);
+      doc.text(fmtNum(grp.taxableValue), hCol2, y, { align: 'right' });
+      doc.text(`${grp.igstPercent}%`, hCol3, y, { align: 'right' });
+      doc.text(fmtNum(grp.igstAmt), hCol4, y, { align: 'right' });
+      doc.text(fmtNum(grp.totalTax), hCol5, y, { align: 'right' });
+      y += 4.4;
+    });
 
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.4);
-  doc.line(margin, y - 2, pageW - margin, y - 2);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.4);
+    doc.line(margin, y - 2, pageW - margin, y - 2);
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.text('Total', hCol1, y + 2);
-  doc.text(fmtNum(sumExclGst), hCol2, y + 2, { align: 'right' });
-  doc.text(fmtNum(sumTax), hCol4, y + 2, { align: 'right' });
-  doc.text(fmtNum(sumTax), hCol5, y + 2, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.text('Total', hCol1, y + 2);
+    doc.text(fmtNum(billing.subTotalExclGst), hCol2, y + 2, { align: 'right' });
+    doc.text(fmtNum(billing.igstTotal), hCol4, y + 2, { align: 'right' });
+    doc.text(fmtNum(billing.totalTaxAmt), hCol5, y + 2, { align: 'right' });
+  } else {
+    const hCol1 = margin;
+    const hCol2 = margin + 48;
+    const hCol3 = margin + 72;
+    const hCol4 = margin + 98;
+    const hCol5 = margin + 122;
+    const hCol6 = margin + 148;
+    const hCol7 = pageW - margin;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('HSN/SAC', hCol1, y);
+    doc.text('Taxable Value', hCol2, y, { align: 'right' });
+    doc.text('CGST%', hCol3, y, { align: 'right' });
+    doc.text('CGST Amt', hCol4, y, { align: 'right' });
+    doc.text('SGST%', hCol5, y, { align: 'right' });
+    doc.text('SGST Amt', hCol6, y, { align: 'right' });
+    doc.text('Total Tax', hCol7, y, { align: 'right' });
+
+    y += 2.2;
+    doc.setLineWidth(0.35);
+    doc.line(margin, y, pageW - margin, y);
+    y += 4.3;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    billing.hsnSummary.forEach((grp) => {
+      doc.text(grp.hsnCode, hCol1, y);
+      doc.text(fmtNum(grp.taxableValue), hCol2, y, { align: 'right' });
+      doc.text(`${grp.cgstPercent}%`, hCol3, y, { align: 'right' });
+      doc.text(fmtNum(grp.cgstAmt), hCol4, y, { align: 'right' });
+      doc.text(`${grp.sgstPercent}%`, hCol5, y, { align: 'right' });
+      doc.text(fmtNum(grp.sgstAmt), hCol6, y, { align: 'right' });
+      doc.text(fmtNum(grp.totalTax), hCol7, y, { align: 'right' });
+      y += 4.4;
+    });
+
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.4);
+    doc.line(margin, y - 2, pageW - margin, y - 2);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.text('Total', hCol1, y + 2);
+    doc.text(fmtNum(billing.subTotalExclGst), hCol2, y + 2, { align: 'right' });
+    doc.text(fmtNum(billing.cgstTotal), hCol4, y + 2, { align: 'right' });
+    doc.text(fmtNum(billing.sgstTotal), hCol6, y + 2, { align: 'right' });
+    doc.text(fmtNum(billing.totalTaxAmt), hCol7, y + 2, { align: 'right' });
+  }
 
   y += 4.4;
   doc.setLineWidth(0.5);
@@ -1214,6 +1450,14 @@ export async function generateInvoicePDF(
   doc.text('• All amounts are in INR (Rs.).', margin, y);
   y += 3.8;
   doc.text(
+    isInterstate
+      ? `• Interstate supply (${billing.sellerStateName} to ${billing.buyerStateName}) - IGST applicable.`
+      : `• Intrastate supply (${billing.sellerStateName}) - CGST + SGST applicable.`,
+    margin,
+    y
+  );
+  y += 3.8;
+  doc.text(
     `• Amount in Words: ${numberToIndianRupeesWords(grandTotal)}`,
     margin,
     y
@@ -1225,7 +1469,7 @@ export async function generateInvoicePDF(
   doc.setFontSize(7.4);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `${platformBrand}  |  ${platformEmail}  |  ${platformPhone}`,
+    `${brandSubtitle}  |  ${platformEmail}  |  ${platformPhone}`,
     pageW - margin,
     285.5,
     { align: 'right' }
@@ -1263,13 +1507,13 @@ export async function generateAwbShippingLabelPDF(params: {
 
   const brandName = getPlatformBrandName(settings);
   const platformAddress = getPlatformAddress(settings);
-  const { courierName, courierCode, courierLogoUrl } =
-    resolveCourierPartnerForOrder(
-      subOrder,
-      masterOrder,
-      settings,
-      courierPartners
-    );
+  const courierBrand = resolveCourierBranding(subOrder, courierPartners, {
+    masterOrder,
+    settings,
+  });
+  const courierName = courierBrand.courierName;
+  const courierCode = courierBrand.courierCode.toUpperCase();
+  const courierLogoUrl = courierBrand.courierLogoUrl;
 
   const awbNumber =
     (
@@ -1310,9 +1554,46 @@ export async function generateAwbShippingLabelPDF(params: {
       ? `${rawReturnAddr} - ${returnPin}`
       : rawReturnAddr;
 
-  const grandTotal = round2(subOrder.grandTotal || 0);
-  const codDue = round2(Math.max(0, subOrder.codBalanceToCollect ?? 0));
-  const isPrepaid = codDue <= 0;
+  // Recalculate available items total via Reverse-GST Billing Engine
+  const awbBilling = calculateGstBilling({
+    side: 'buyer',
+    items: mapOrderItemsToGstInputs(
+      subOrder.items || [],
+      'buyer',
+      Number(settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18)
+    ),
+    shippingInclGst: subOrder.deliveryCharge || 0,
+    gstEnabled: true,
+    defaultGstPercent: Number(
+      settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18
+    ),
+    enableRoundOff: true,
+    sellerGstin: settings.gstSettings?.gstinNumber,
+    sellerAddress: platformAddress,
+    buyerAddress,
+  });
+
+  const grandTotal =
+    awbBilling.lines.length > 0
+      ? awbBilling.grandTotal
+      : round2(subOrder.grandTotal || 0);
+  const advPaid = round2(subOrder.advanceAllocated ?? subOrder.advancePaid ?? 0);
+  const isPrepaid =
+    subOrder.paymentModeCode === 'PREPAID' ||
+    masterOrder?.paymentMode === 'Prepaid' ||
+    (subOrder.codPayable ?? subOrder.codBalanceToCollect ?? 0) <= 0;
+  const codDue = isPrepaid
+    ? 0
+    : round2(
+        subOrder.codPayable !== undefined
+          ? Math.max(0, subOrder.codPayable)
+          : Math.max(0, grandTotal - advPaid)
+      );
+  const routingDisplay =
+    (subOrder.routingCode || '').trim() ||
+    (isPrepaid
+      ? `${courierBrand.shortPrefix}/PREPAID`
+      : `${courierBrand.shortPrefix}/COD`);
 
   const [platformLogo, courierLogo] = await Promise.all([
     loadImageForPdf(settings.themeSettings?.logoUrl),
@@ -1351,8 +1632,9 @@ export async function generateAwbShippingLabelPDF(params: {
   drawFittedImageOrBadge({
     doc,
     asset: courierLogo,
-    fallbackText: courierName,
-    subText: courierCode !== courierName.toUpperCase() ? courierCode : undefined,
+    fallbackText: courierBrand.badgeText,
+    subText:
+      courierCode !== courierName.toUpperCase() ? courierCode : undefined,
     x: midHeaderX + 4,
     y: y + 3,
     maxW: boxW * 0.5 - 8,
@@ -1377,12 +1659,9 @@ export async function generateAwbShippingLabelPDF(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(13.5);
   doc.setTextColor(0, 0, 0);
-  doc.text(
-    isPrepaid ? `${courierCode.slice(0, 4)}/PREPAID` : `${courierCode.slice(0, 4)}/COD`,
-    boxX + boxW - 3.5,
-    y + row2H - 2.5,
-    { align: 'right' }
-  );
+  doc.text(routingDisplay, boxX + boxW - 3.5, y + row2H - 2.5, {
+    align: 'right',
+  });
 
   y += row2H;
 
@@ -1392,28 +1671,35 @@ export async function generateAwbShippingLabelPDF(params: {
   doc.rect(boxX, y, boxW, row3H);
   doc.line(splitPayX, y, splitPayX, y + row3H);
 
-  // Left: Ship To (Buyer Name, Address, PIN ONLY — Buyer Phone STRICTLY HIDDEN)
+  // Left: Ship To (Buyer Name, BLANK Phone: line, Address, PIN ONLY — Buyer Phone STRICTLY HIDDEN)
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   doc.setTextColor(51, 65, 85);
-  doc.text('Shipping Address:', boxX + 3, y + 5.2);
+  doc.text('Shipping Address:', boxX + 3, y + 4.8);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(10);
+  doc.setFontSize(9.8);
   doc.setTextColor(0, 0, 0);
   const nameClip = doc.splitTextToSize(buyerName.toUpperCase(), boxW * 0.67 - 6);
-  doc.text(nameClip.slice(0, 2), boxX + 3, y + 10.5);
+  doc.text(nameClip.slice(0, 2), boxX + 3, y + 9.6);
+
+  const phoneLineY = y + (nameClip.length > 1 ? 16.5 : 13.8);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  // Match reference `awb.pdf`: print "Phone:" label strictly blank so buyer mobile is NEVER exposed
+  doc.text('Phone:', boxX + 3, phoneLineY);
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
+  doc.setFontSize(7.8);
   doc.setTextColor(30, 41, 59);
   const addrLines = doc.splitTextToSize(buyerAddress, boxW * 0.67 - 6);
-  doc.text(addrLines.slice(0, 3), boxX + 3, y + (nameClip.length > 1 ? 18 : 15.5));
+  doc.text(addrLines.slice(0, 3), boxX + 3, phoneLineY + 4.2);
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.5);
+  doc.setFontSize(8.4);
   doc.setTextColor(0, 0, 0);
-  doc.text(`PIN: ${buyerPin}`, boxX + 3, y + row3H - 3.2);
+  doc.text(`PIN: ${buyerPin}`, boxX + 3, y + row3H - 2.8);
 
   // Right: Payment Box (COD / Prepaid + Remaining COD Amount + Total Order Amount)
   const payCenterX = splitPayX + (boxW - boxW * 0.67) / 2;
@@ -1452,13 +1738,18 @@ export async function generateAwbShippingLabelPDF(params: {
 
   y += row3H;
 
-  // ---------- ROW 4: Seller Band (Strictly Hardware House) ----------
+  // ---------- ROW 4: Seller Band (Strictly Hardware House + Dynamic Legal Name) ----------
+  const legalName = getPlatformLegalName(settings);
+  const sellerLabel =
+    legalName.toLowerCase() !== brandName.toLowerCase()
+      ? `Seller: ${brandName}, by ${legalName}`
+      : `Seller: ${brandName}`;
   const row4H = 14;
   doc.rect(boxX, y, boxW, row4H);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.2);
+  doc.setFontSize(8.1);
   doc.setTextColor(0, 0, 0);
-  doc.text(`Seller: ${brandName}`, boxX + 3, y + 5.2);
+  doc.text(sellerLabel, boxX + 3, y + 5.2);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
@@ -1815,13 +2106,15 @@ export async function generatePickupChallanPDF(params: {
   mode?: VendorDispatchMode;
   numBoxes?: number;
   priceMode?: 'vendor' | 'selling';
+  courierPartners?: CourierPartner[];
 }): Promise<void> {
   const {
     subOrder,
     masterOrder,
     settings,
     numBoxes,
-    priceMode = 'vendor',
+    priceMode = 'selling',
+    courierPartners,
   } = params;
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -1835,8 +2128,13 @@ export async function generatePickupChallanPDF(params: {
   let y = 12;
 
   const brandName = getPlatformBrandName(settings);
-  const { courierName, courierCode, courierLogoUrl } =
-    resolveCourierPartnerForOrder(subOrder, masterOrder, settings);
+  const courierBrand = resolveCourierBranding(subOrder, courierPartners, {
+    masterOrder,
+    settings,
+  });
+  const courierName = courierBrand.courierName;
+  const courierCode = courierBrand.courierCode.toUpperCase();
+  const courierLogoUrl = courierBrand.courierLogoUrl;
   const awbNumber =
     (
       subOrder.awbNumber ||
@@ -1902,7 +2200,7 @@ export async function generatePickupChallanPDF(params: {
   doc.setFontSize(7.8);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    'To be filled by Courier Pickup Executive (Kept by Seller as proof of pickup)',
+    'To be filled by courier pickup executive and kept by seller as proof of pickup',
     pageW / 2,
     y + 11.8,
     { align: 'center' }
@@ -1947,7 +2245,7 @@ export async function generatePickupChallanPDF(params: {
 
   y += 7;
 
-  // ================= 3. PICKUP FROM (SELLER) & DELIVER TO (BUYER — MASKED PHONE) =================
+  // ================= 3. PICKUP FROM (SELLER) & SHIP TO (BUYER — MASKED PHONE) =================
   const midX = margin + contentW * 0.52;
   const partyY = y;
   let leftY = partyY;
@@ -1975,7 +2273,7 @@ export async function generatePickupChallanPDF(params: {
   doc.text(vAddrLines, margin, leftY);
   leftY += vAddrLines.length * 3.8;
 
-  // Right: DELIVER TO (Buyer) with STRICTLY MASKED Mobile Number (XXXXXX1234)
+  // Right: SHIP TO (Buyer) with STRICTLY MASKED Mobile Number (70xxxxxx73)
   const buyerName =
     masterOrder?.customerName || subOrder.customerName || 'Verified Buyer';
   const buyerPhoneRaw =
@@ -1983,7 +2281,7 @@ export async function generatePickupChallanPDF(params: {
     masterOrder?.phone ||
     subOrder.customerPhone ||
     '';
-  const maskedBuyerMobile = maskBuyerPhoneLast4(buyerPhoneRaw);
+  const maskedBuyerMobile = maskBuyerPhonePickup(buyerPhoneRaw);
   const buyerAddr =
     masterOrder?.customerAddress ||
     masterOrder?.address ||
@@ -1993,7 +2291,7 @@ export async function generatePickupChallanPDF(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.5);
   doc.setTextColor(15, 23, 42);
-  doc.text('DELIVER TO (Buyer):', midX, rightY);
+  doc.text('SHIP TO (Buyer):', midX, rightY);
   rightY += 4.3;
 
   doc.setFont('helvetica', 'bold');
@@ -2043,60 +2341,60 @@ export async function generatePickupChallanPDF(params: {
   doc.line(margin, y, pageW - margin, y);
   y += 4.6;
 
-  let itemsSum = 0;
+  const challanBilling = calculateGstBilling({
+    side: priceMode === 'selling' ? 'buyer' : 'vendor',
+    items: mapOrderItemsToGstInputs(
+      subOrder.items || [],
+      priceMode === 'selling' ? 'buyer' : 'vendor',
+      Number(settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18)
+    ),
+    shippingInclGst: priceMode === 'selling' ? subOrder.deliveryCharge || 0 : 0,
+    gstEnabled: true,
+    defaultGstPercent: Number(
+      settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18
+    ),
+    enableRoundOff: priceMode === 'selling',
+    sellerGstin: settings.gstSettings?.gstinNumber,
+    sellerAddress: getPlatformAddress(settings),
+    buyerAddress: buyerAddr,
+  });
+
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
   doc.setTextColor(15, 23, 42);
 
-  availableItems.forEach((item, idx) => {
-    const qty = Math.max(1, Number(item.qty || item.quantity || 1));
-    const unitRate =
-      priceMode === 'selling'
-        ? Number(
-            item.sellingPrice ??
-              item.selling_price ??
-              item.unitPrice ??
-              item.price ??
-              0
-          )
-        : Number(
-            item.vendorPrice ??
-              item.vendor_price ??
-              item.unitPrice ??
-              item.price ??
-              0
-          );
-    const lineAmt = round2(unitRate * qty);
-    itemsSum = round2(itemsSum + lineAmt);
-
-    const nameTxt = `${item.productName || item.name || 'Hardware Item'}${
-      item.variantLabel ? ` (${item.variantLabel})` : ''
+  challanBilling.lines.forEach((line, idx) => {
+    const nameTxt = `${line.name}${
+      line.variantLabel ? ` (${line.variantLabel})` : ''
     }`;
     const nameLines = doc.splitTextToSize(nameTxt, 88);
-    const skuTxt = item.sku || `HH-${String(idx + 1).padStart(3, '0')}`;
+    const skuTxt = line.sku || `HH-${String(idx + 1).padStart(3, '0')}`;
 
     doc.text(String(idx + 1), cSr, y);
     doc.text(nameLines.slice(0, 2), cName, y);
     doc.text(skuTxt.slice(0, 24), cSku, y);
-    doc.text(String(qty), cQty, y, { align: 'right' });
-    doc.text(fmtRs(lineAmt), cAmt, y, { align: 'right' });
+    doc.text(String(line.qty), cQty, y, { align: 'right' });
+    doc.text(fmtRs(line.lineGrossInclGst), cAmt, y, { align: 'right' });
 
     y += Math.max(1, Math.min(2, nameLines.length)) * 4 + 1.4;
   });
 
-  // Shipping charges & Round off rows matching reference
-  const shippingAmt = round2(subOrder.deliveryCharge || 0);
-  const rawTotal = round2(itemsSum + shippingAmt);
-  const roundedTotal = Math.round(rawTotal);
-  const roundOff = round2(roundedTotal - rawTotal);
+  // Shipping charges & Round off rows ONLY on Buyer/Selling challan (never on Vendor TP challan)
+  if (priceMode === 'selling') {
+    if (challanBilling.shippingInclGst > 0) {
+      doc.text('Shipping charges', cName, y);
+      doc.text(fmtRs(challanBilling.shippingInclGst), cAmt, y, {
+        align: 'right',
+      });
+      y += 4.6;
+    }
 
-  doc.text('Shipping charges', cName, y);
-  doc.text(fmtRs(shippingAmt), cAmt, y, { align: 'right' });
-  y += 4.6;
-
-  doc.text('Round off', cName, y);
-  doc.text(fmtRs(roundOff), cAmt, y, { align: 'right' });
-  y += 2.6;
+    if (Math.abs(challanBilling.roundOff) >= 0.01) {
+      doc.text('Round off', cName, y);
+      doc.text(fmtRs(challanBilling.roundOff), cAmt, y, { align: 'right' });
+      y += 2.6;
+    }
+  }
 
   doc.setDrawColor(148, 163, 184);
   doc.setLineWidth(0.4);
@@ -2107,7 +2405,7 @@ export async function generatePickupChallanPDF(params: {
   doc.setFontSize(9.5);
   doc.setTextColor(15, 23, 42);
   doc.text('Total Value:', margin + 124, y);
-  doc.text(fmtRs(roundedTotal), cAmt, y, { align: 'right' });
+  doc.text(fmtRs(challanBilling.grandTotal), cAmt, y, { align: 'right' });
 
   // ================= 5. PICKUP ACKNOWLEDGEMENT SECTION =================
   y = Math.max(y + 10, 174);
@@ -2218,29 +2516,37 @@ export async function generateInvoiceToVendorPDF(params: {
   let y = 12;
 
   const brandName = getPlatformBrandName(settings);
+  const legalName = getPlatformLegalName(settings);
+  const platformCin = getPlatformCin(settings);
+  const platformState = getPlatformStateInfo(settings);
   const platformAddress = getPlatformAddress(settings);
   const platformEmail = getPlatformEmail(settings);
-  const platformPhone = getPlatformSupportPhone(settings);
   const platformGstin = settings.gstSettings?.gstinNumber || '09AABCH2026H1Z5';
 
   const orderDate = formatInvoiceDateTime(
     subOrder.createdAt || masterOrder?.createdAt
   );
   const invoiceDate = formatInvoiceDateTime(new Date().toISOString());
-  const vendorInvNo = `${subOrder.vendorCode || 'V001'}/2627/${
-    subOrder.invoiceNumber?.replace(/[^0-9]/g, '').slice(-5) || '00001'
-  }`;
-  const poRef = `PO/HH/${subOrder.vendorCode || 'V001'}/${subOrder.masterOrderId}`;
-
-  const availableItems = (subOrder.items || []).filter((it) =>
-    isInvoiceItemAvailable(it)
-  );
-  const gstOn = Boolean(
-    masterOrder?.gstEnabled ?? settings.gstSettings?.enableGst
-  );
-  const gstPct = gstOn
-    ? Number(masterOrder?.gstPercent ?? settings.gstSettings?.defaultGstPercent ?? 18)
-    : 0;
+  const fyInfo = getIndianFinancialYear(subOrder.createdAt || masterOrder?.createdAt);
+  const fallbackSeqNum =
+    parseInt(
+      (subOrder.buyerInvoiceNo || subOrder.invoiceNumber || '')
+        .replace(/[^0-9]/g, '')
+        .slice(-5) || '1',
+      10
+    ) || 1;
+  const vendorInvNo =
+    (subOrder.vendorInvoiceNo || '').trim() ||
+    formatVendorSelfBillingInvoiceNo(
+      subOrder.vendorCode || 'V001',
+      fallbackSeqNum,
+      subOrder.createdAt || masterOrder?.createdAt
+    );
+  const poRef =
+    (subOrder.poRefNo || '').trim() ||
+    `PO/HH/${(subOrder.vendorCode || 'V001').toUpperCase()}/${fyInfo.hyphen}/${String(
+      fallbackSeqNum
+    ).padStart(5, '0')}`;
 
   const platformLogo = await loadImageForPdf(settings.themeSettings?.logoUrl);
 
@@ -2262,17 +2568,7 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(17);
   doc.setTextColor(15, 23, 42);
-  doc.text('TAX INVOICE', pageW / 2, y + 6.5, { align: 'center' });
-
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.2);
-  doc.setTextColor(71, 85, 105);
-  doc.text(
-    'INVOICE TO VENDOR · SELF-BILLING PURCHASE INVOICE',
-    pageW / 2,
-    y + 11.4,
-    { align: 'center' }
-  );
+  doc.text('TAX INVOICE', pageW / 2, y + 7.5, { align: 'center' });
 
   y += 15;
   doc.setDrawColor(15, 23, 42);
@@ -2339,7 +2635,7 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.1);
   doc.setTextColor(30, 41, 59);
-  doc.text(`GSTIN: ${vendorGstin || '—'}`, margin, leftY);
+  doc.text(`GSTIN: ${vendorGstin || '-'}`, margin, leftY);
   leftY += 3.9;
 
   const vAddr = subOrder.vendorAddress || 'Registered Vendor Address';
@@ -2349,7 +2645,7 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.text(vLines, margin, leftY);
   leftY += vLines.length * 3.8;
 
-  // Right: BUYER (Hardware House)
+  // Right: BUYER (Hardware House — Dynamic Legal Name, Address, GSTIN/UIN, State Name & Code, CIN, E-Mail)
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.4);
   doc.setTextColor(15, 23, 42);
@@ -2358,7 +2654,7 @@ export async function generateInvoiceToVendorPDF(params: {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.7);
-  doc.text(brandName.toUpperCase(), midX, rightY);
+  doc.text(legalName.toUpperCase(), midX, rightY);
   rightY += 4;
 
   doc.setFont('helvetica', 'normal');
@@ -2370,9 +2666,17 @@ export async function generateInvoiceToVendorPDF(params: {
 
   doc.text(`GSTIN/UIN: ${platformGstin}`, midX, rightY);
   rightY += 3.8;
-  doc.text(`E-Mail: ${platformEmail}`, midX, rightY);
+  doc.text(
+    `State Name: ${platformState.stateName}, Code: ${platformState.stateCode}`,
+    midX,
+    rightY
+  );
   rightY += 3.8;
-  doc.text(`Support: ${platformPhone}`, midX, rightY);
+  if (platformCin) {
+    doc.text(`CIN: ${platformCin}`, midX, rightY);
+    rightY += 3.8;
+  }
+  doc.text(`E-Mail: ${platformEmail}`, midX, rightY);
   rightY += 3.8;
 
   y = Math.max(leftY, rightY) + 6;
@@ -2409,48 +2713,36 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.line(margin, y, pageW - margin, y);
   y += 4.2;
 
-  const hsnGroups = new Map<
-    string,
-    { hsn: string; taxable: number; gstPct: number; taxAmt: number }
-  >();
+  const vendorDefaultGstPct = Number(
+    masterOrder?.gstPercent ?? settings.gstSettings?.defaultGstPercent ?? 18
+  );
 
-  let sumExclGst = 0;
-  let sumTax = 0;
-  let sumVendorGross = 0;
+  // Use the single reusable Reverse-GST Billing Engine (Vendor Side: TP incl. GST ONLY, NO shipping, NO round off)
+  const vendorBilling = calculateGstBilling({
+    side: 'vendor',
+    items: mapOrderItemsToGstInputs(
+      subOrder.items || [],
+      'vendor',
+      vendorDefaultGstPct
+    ),
+    shippingInclGst: 0,
+    gstEnabled: vendorDefaultGstPct > 0,
+    defaultGstPercent: vendorDefaultGstPct,
+    enableRoundOff: false,
+    sellerGstin: vendorGstin,
+    sellerAddress: subOrder.vendorAddress,
+    sellerPincode: subOrder.vendorPickupPincode || subOrder.vendorPincode,
+    buyerGstin: platformGstin,
+    buyerAddress: platformAddress,
+  });
 
-  availableItems.forEach((item, idx) => {
-    const qty = Math.max(1, Number(item.qty || item.quantity || 1));
-    // Strictly vendor_price ONLY — zero shipping charges & zero admin selling_price
-    const tpIncl = round2(
-      Number(
-        item.vendorPrice ?? item.vendor_price ?? item.unitPrice ?? item.price ?? 0
-      )
-    );
-    const lineGross = round2(tpIncl * qty);
-    const rateEx = gstOn ? round2(tpIncl / (1 + gstPct / 100)) : tpIncl;
-    const amtEx = gstOn ? round2(lineGross / (1 + gstPct / 100)) : lineGross;
-    const lineTax = gstOn ? round2(lineGross - amtEx) : 0;
-    const hsn = String(item.hsnCode || item.hsn_code || '').trim() || '-';
+  const isVendorInterstate = vendorBilling.supplyType === 'interstate';
 
-    sumVendorGross = round2(sumVendorGross + lineGross);
-    sumExclGst = round2(sumExclGst + amtEx);
-    sumTax = round2(sumTax + lineTax);
-
-    const gKey = `${hsn}::${gstPct}`;
-    const existing = hsnGroups.get(gKey) || {
-      hsn,
-      taxable: 0,
-      gstPct,
-      taxAmt: 0,
-    };
-    existing.taxable = round2(existing.taxable + amtEx);
-    existing.taxAmt = round2(existing.taxAmt + lineTax);
-    hsnGroups.set(gKey, existing);
-
-    const skuText = item.sku || `VND-${String(idx + 1).padStart(3, '0')}`;
+  vendorBilling.lines.forEach((line, idx) => {
+    const skuText = line.sku || `VND-${String(idx + 1).padStart(3, '0')}`;
     const skuLines = doc.splitTextToSize(skuText, 25);
-    const prodLabel = `${item.productName || item.name || 'Item'}${
-      item.variantLabel ? ` (${item.variantLabel})` : ''
+    const prodLabel = `${line.name}${
+      line.variantLabel ? ` (${line.variantLabel})` : ''
     }`;
     const prodLines = doc.splitTextToSize(prodLabel, 54);
     const rowLines = Math.max(skuLines.length, prodLines.length, 1);
@@ -2465,12 +2757,12 @@ export async function generateInvoiceToVendorPDF(params: {
     doc.setTextColor(15, 23, 42);
     doc.text(skuLines.slice(0, 2), colSku, y);
     doc.text(prodLines.slice(0, 2), colProd, y);
-    doc.text(hsn, colHsn, y);
-    doc.text(String(qty), colQty, y, { align: 'right' });
-    doc.text(fmtNum(tpIncl), colTp, y, { align: 'right' });
-    doc.text(`${gstPct}%`, colGst, y, { align: 'right' });
-    doc.text(fmtNum(rateEx), colRateEx, y, { align: 'right' });
-    doc.text(fmtNum(amtEx), colAmtEx, y, { align: 'right' });
+    doc.text(line.hsnCode || '-', colHsn, y);
+    doc.text(String(line.qty), colQty, y, { align: 'right' });
+    doc.text(fmtNum(line.rateInclGst), colTp, y, { align: 'right' });
+    doc.text(`${line.gstPercent}%`, colGst, y, { align: 'right' });
+    doc.text(fmtNum(line.rateExGst), colRateEx, y, { align: 'right' });
+    doc.text(fmtNum(line.amountExGst), colAmtEx, y, { align: 'right' });
 
     y += Math.max(2, Math.min(2, rowLines)) * 3.7 + 1.8;
   });
@@ -2481,36 +2773,54 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.line(margin, y, pageW - margin, y);
   y += 5.2;
 
-  // ================= 5. RIGHT-ALIGNED VENDOR PAYOUT TOTALS =================
+  // ================= 5. RIGHT-ALIGNED VENDOR PAYOUT TOTALS (Principal-to-Principal TP ONLY) =================
   const totLabelX = margin + contentW * 0.54;
-  const commRate = Number(subOrder.commissionRate ?? 0);
-  const commAmt =
-    subOrder.status === 'Cancelled'
-      ? 0
-      : round2((sumVendorGross * commRate) / 100);
-  const netVendorPayout =
-    subOrder.status === 'Cancelled'
-      ? 0
-      : round2(Math.max(0, sumVendorGross - commAmt));
+  const isVoidedSub =
+    subOrder.status === 'Cancelled' ||
+    subOrder.status === 'RTO Initiated' ||
+    subOrder.status === 'RTO Received';
+  const netVendorPayout = isVoidedSub ? 0 : vendorBilling.grandTotal;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.4);
   doc.setTextColor(15, 23, 42);
   doc.text('Sub-total (excl. GST):', totLabelX, y);
-  doc.text(fmtNum(sumExclGst), pageW - margin, y, { align: 'right' });
+  doc.text(
+    fmtNum(isVoidedSub ? 0 : vendorBilling.subTotalExclGst),
+    pageW - margin,
+    y,
+    { align: 'right' }
+  );
   y += 4.6;
 
-  if (gstOn) {
-    doc.text(`IGST / GST (${gstPct}%):`, totLabelX, y);
-    doc.text(fmtNum(sumTax), pageW - margin, y, { align: 'right' });
-    y += 4.6;
-  }
-
-  if (commRate > 0) {
-    doc.setTextColor(185, 28, 28);
-    doc.text(`Platform Commission (${commRate}%):`, totLabelX, y);
-    doc.text(`-${fmtNum(commAmt)}`, pageW - margin, y, { align: 'right' });
-    y += 4.6;
+  if (vendorBilling.gstEnabled) {
+    if (isVendorInterstate) {
+      doc.text('IGST:', totLabelX, y);
+      doc.text(
+        fmtNum(isVoidedSub ? 0 : vendorBilling.igstTotal),
+        pageW - margin,
+        y,
+        { align: 'right' }
+      );
+      y += 4.6;
+    } else {
+      doc.text('CGST:', totLabelX, y);
+      doc.text(
+        fmtNum(isVoidedSub ? 0 : vendorBilling.cgstTotal),
+        pageW - margin,
+        y,
+        { align: 'right' }
+      );
+      y += 4.4;
+      doc.text('SGST:', totLabelX, y);
+      doc.text(
+        fmtNum(isVoidedSub ? 0 : vendorBilling.sgstTotal),
+        pageW - margin,
+        y,
+        { align: 'right' }
+      );
+      y += 4.6;
+    }
   }
 
   doc.setDrawColor(15, 23, 42);
@@ -2526,8 +2836,8 @@ export async function generateInvoiceToVendorPDF(params: {
   });
   y += 9;
 
-  // ================= 6. HSN/SAC SUMMARY TABLE =================
-  if (y > 245) {
+  // ================= 6. HSN/SAC SUMMARY TABLE (Auto IGST vs CGST+SGST) =================
+  if (y > 240) {
     doc.addPage();
     y = 18;
   }
@@ -2537,47 +2847,106 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.line(margin, y, pageW - margin, y);
   y += 4.5;
 
-  const hCol1 = margin;
-  const hCol2 = margin + 62;
-  const hCol3 = margin + 96;
-  const hCol4 = margin + 136;
-  const hCol5 = pageW - margin;
+  if (isVendorInterstate) {
+    const hCol1 = margin;
+    const hCol2 = margin + 62;
+    const hCol3 = margin + 96;
+    const hCol4 = margin + 136;
+    const hCol5 = pageW - margin;
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.8);
-  doc.setTextColor(15, 23, 42);
-  doc.text('HSN/SAC', hCol1, y);
-  doc.text('Taxable Value', hCol2, y, { align: 'right' });
-  doc.text('GST%', hCol3, y, { align: 'right' });
-  doc.text('GST Amt', hCol4, y, { align: 'right' });
-  doc.text('Total Tax', hCol5, y, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text('HSN/SAC', hCol1, y);
+    doc.text('Taxable Value', hCol2, y, { align: 'right' });
+    doc.text('IGST%', hCol3, y, { align: 'right' });
+    doc.text('IGST Amt', hCol4, y, { align: 'right' });
+    doc.text('Total Tax', hCol5, y, { align: 'right' });
 
-  y += 2.2;
-  doc.setLineWidth(0.35);
-  doc.line(margin, y, pageW - margin, y);
-  y += 4.3;
+    y += 2.2;
+    doc.setLineWidth(0.35);
+    doc.line(margin, y, pageW - margin, y);
+    y += 4.3;
 
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  Array.from(hsnGroups.values()).forEach((grp) => {
-    doc.text(grp.hsn, hCol1, y);
-    doc.text(fmtNum(grp.taxable), hCol2, y, { align: 'right' });
-    doc.text(`${grp.gstPct}%`, hCol3, y, { align: 'right' });
-    doc.text(fmtNum(grp.taxAmt), hCol4, y, { align: 'right' });
-    doc.text(fmtNum(grp.taxAmt), hCol5, y, { align: 'right' });
-    y += 4.4;
-  });
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.8);
+    vendorBilling.hsnSummary.forEach((grp) => {
+      doc.text(grp.hsnCode, hCol1, y);
+      doc.text(fmtNum(grp.taxableValue), hCol2, y, { align: 'right' });
+      doc.text(`${grp.igstPercent}%`, hCol3, y, { align: 'right' });
+      doc.text(fmtNum(grp.igstAmt), hCol4, y, { align: 'right' });
+      doc.text(fmtNum(grp.totalTax), hCol5, y, { align: 'right' });
+      y += 4.4;
+    });
 
-  doc.setDrawColor(15, 23, 42);
-  doc.setLineWidth(0.4);
-  doc.line(margin, y - 2, pageW - margin, y - 2);
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.4);
+    doc.line(margin, y - 2, pageW - margin, y - 2);
 
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.text('Total', hCol1, y + 2);
-  doc.text(fmtNum(sumExclGst), hCol2, y + 2, { align: 'right' });
-  doc.text(fmtNum(sumTax), hCol4, y + 2, { align: 'right' });
-  doc.text(fmtNum(sumTax), hCol5, y + 2, { align: 'right' });
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8);
+    doc.text('Total', hCol1, y + 2);
+    doc.text(fmtNum(vendorBilling.subTotalExclGst), hCol2, y + 2, {
+      align: 'right',
+    });
+    doc.text(fmtNum(vendorBilling.igstTotal), hCol4, y + 2, { align: 'right' });
+    doc.text(fmtNum(vendorBilling.totalTaxAmt), hCol5, y + 2, {
+      align: 'right',
+    });
+  } else {
+    const hCol1 = margin;
+    const hCol2 = margin + 48;
+    const hCol3 = margin + 72;
+    const hCol4 = margin + 98;
+    const hCol5 = margin + 122;
+    const hCol6 = margin + 148;
+    const hCol7 = pageW - margin;
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('HSN/SAC', hCol1, y);
+    doc.text('Taxable Value', hCol2, y, { align: 'right' });
+    doc.text('CGST%', hCol3, y, { align: 'right' });
+    doc.text('CGST Amt', hCol4, y, { align: 'right' });
+    doc.text('SGST%', hCol5, y, { align: 'right' });
+    doc.text('SGST Amt', hCol6, y, { align: 'right' });
+    doc.text('Total Tax', hCol7, y, { align: 'right' });
+
+    y += 2.2;
+    doc.setLineWidth(0.35);
+    doc.line(margin, y, pageW - margin, y);
+    y += 4.3;
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    vendorBilling.hsnSummary.forEach((grp) => {
+      doc.text(grp.hsnCode, hCol1, y);
+      doc.text(fmtNum(grp.taxableValue), hCol2, y, { align: 'right' });
+      doc.text(`${grp.cgstPercent}%`, hCol3, y, { align: 'right' });
+      doc.text(fmtNum(grp.cgstAmt), hCol4, y, { align: 'right' });
+      doc.text(`${grp.sgstPercent}%`, hCol5, y, { align: 'right' });
+      doc.text(fmtNum(grp.sgstAmt), hCol6, y, { align: 'right' });
+      doc.text(fmtNum(grp.totalTax), hCol7, y, { align: 'right' });
+      y += 4.4;
+    });
+
+    doc.setDrawColor(15, 23, 42);
+    doc.setLineWidth(0.4);
+    doc.line(margin, y - 2, pageW - margin, y - 2);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.8);
+    doc.text('Total', hCol1, y + 2);
+    doc.text(fmtNum(vendorBilling.subTotalExclGst), hCol2, y + 2, {
+      align: 'right',
+    });
+    doc.text(fmtNum(vendorBilling.cgstTotal), hCol4, y + 2, { align: 'right' });
+    doc.text(fmtNum(vendorBilling.sgstTotal), hCol6, y + 2, { align: 'right' });
+    doc.text(fmtNum(vendorBilling.totalTaxAmt), hCol7, y + 2, {
+      align: 'right',
+    });
+  }
 
   y += 4.4;
   doc.setLineWidth(0.5);
@@ -2588,15 +2957,11 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
   doc.setTextColor(71, 85, 105);
-  doc.text(`• ${brandName} is the Buyer — Vendor is the Seller.`, margin, y);
+  doc.text(`• ${brandName} is the Buyer - Vendor is the Seller.`, margin, y);
   y += 4;
   doc.text('• All amounts are in INR (Rs.).', margin, y);
   y += 4;
-  doc.text(
-    '• Priced strictly at Vendor Price (NO shipping charges included).',
-    margin,
-    y
-  );
+  doc.text('• TDS u/s 194-O will be deducted at payout time.', margin, y);
   y += 4;
   doc.text(
     `• This is a self-billing purchase invoice generated by ${brandName} on behalf of the vendor.`,

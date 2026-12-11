@@ -10,11 +10,13 @@ import {
   Boxes,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   Download,
   Edit3,
   Eye,
   EyeOff,
+  FileText,
   FileVideo,
   ImagePlus,
   KeyRound,
@@ -23,6 +25,7 @@ import {
   Loader2,
   LogOut,
   Megaphone,
+  Menu,
   Package,
   Palette,
   Percent,
@@ -42,6 +45,7 @@ import {
   Truck,
   Users,
   Video,
+  Webhook,
   X,
   XCircle,
 } from 'lucide-react';
@@ -95,7 +99,6 @@ import {
   isOrderItemAvailable,
   isRtoStatus,
   isZeroCommissionStatus,
-  resolveEffectiveCommissionRate,
   RTO_REASON_PRESETS,
 } from '../services/commissionService';
 import {
@@ -127,11 +130,16 @@ import { CommissionPayoutsTab } from '../components/CommissionPayoutsTab';
 import { MultiImageUploader } from '../components/MultiImageUploader';
 import { QuickStockManagementTab } from '../components/QuickStockManagementTab';
 import { ProductAnalyticsTab } from '../components/ProductAnalyticsTab';
+import { PendingProductApprovalsTab } from '../components/PendingProductApprovalsTab';
+import { BillsInvoicesTab } from '../components/BillsInvoicesTab';
+import { IntegrationsTab } from '../components/IntegrationsTab';
 
 type SuperTab =
   | 'dashboard'
+  | 'approvals'
   | 'video-queue'
   | 'orders'
+  | 'bills'
   | 'commissions'
   | 'vendors'
   | 'products'
@@ -139,6 +147,7 @@ type SuperTab =
   | 'analytics'
   | 'notifications'
   | 'logistics'
+  | 'integrations'
   | 'settings';
 
 type BroadcastAudienceChoice =
@@ -234,6 +243,7 @@ interface SuperAdminPortalProps {
     name: string;
     code: string;
     logoUrl: string;
+    isActive?: boolean;
   }) => Promise<CourierPartner>;
   onDeleteCourierPartner?: (partnerId: string) => Promise<void>;
   onUpdateStockInline?: (params: {
@@ -339,6 +349,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [loginError, setLoginError] = useState('');
 
   const [activeTab, setActiveTab] = useState<SuperTab>('dashboard');
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [pushPerm, setPushPerm] = useState<PushPermissionStatus>(() =>
     getPushPermissionStatus()
   );
@@ -388,9 +399,6 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [vGstin, setVGstin] = useState('');
   const [vLoginId, setVLoginId] = useState('');
   const [vPassword, setVPassword] = useState('');
-  const [vCommission, setVCommission] = useState(
-    String(settings.defaultCommissionPercent || 10)
-  );
   const [vDispatchMode, setVDispatchMode] = useState<'' | VendorDispatchMode>(
     ''
   );
@@ -413,6 +421,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [pCategory, setPCategory] = useState(categories[0]?.id || 'fasteners');
   const [pSubCategory, setPSubCategory] = useState('');
   const [pHsnCode, setPHsnCode] = useState('');
+  const [pGstPercent, setPGstPercent] = useState('18');
   const [pMoq, setPMoq] = useState('1');
   const [pImages, setPImages] = useState<string[]>([]);
   const [pArtworkKey, setPArtworkKey] = useState<ArtworkKey>('drywall-screw');
@@ -504,7 +513,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18
     )
   );
+  const [companyLegalNameInput, setCompanyLegalNameInput] = useState(
+    settings.legalName || ''
+  );
+  const [companyCinInput, setCompanyCinInput] = useState(
+    settings.companyCin || ''
+  );
+  const [companyStateNameInput, setCompanyStateNameInput] = useState(
+    settings.companyStateName || ''
+  );
+  const [companyStateCodeInput, setCompanyStateCodeInput] = useState(
+    settings.companyStateCode || ''
+  );
+  const [allowVendorBuyerInvoiceInput, setAllowVendorBuyerInvoiceInput] =
+    useState(Boolean(settings.allowVendorPrintBuyerInvoice));
 
+  const [enablePackagingVideoInput, setEnablePackagingVideoInput] = useState(
+    Boolean(settings.enablePackagingVideo)
+  );
   const [videoRetentionDays, setVideoRetentionDays] = useState(
     String(settings.videoAutoDeleteDays ?? 15)
   );
@@ -570,6 +596,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18
       )
     );
+    setEnablePackagingVideoInput(Boolean(settings.enablePackagingVideo));
     setVideoRetentionDays(String(settings.videoAutoDeleteDays ?? 15));
     setSAdminPassword(settings.adminPassword || SUPER_ADMIN_CONFIG.password);
     setLogPartnerName(
@@ -585,6 +612,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     );
     setWaEndpointUrl(settings.whatsappSettings?.alertServiceEndpoint || '');
   }, [settings]);
+
+  const enablePackagingVideo = Boolean(settings.enablePackagingVideo);
+
+  // If packaging video feature flag is disabled, redirect away from video-queue
+  useEffect(() => {
+    if (!enablePackagingVideo && activeTab === 'video-queue') {
+      setActiveTab('dashboard');
+    }
+  }, [enablePackagingVideo, activeTab]);
 
   // Tag Super Admin push identity whenever signed in
   useEffect(() => {
@@ -818,12 +854,20 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     };
   }, [vendors, orders, allSubOrders, pendingVideoSubOrders]);
 
-  // Per-vendor sales & commission breakdown
+  // Products waiting for mandatory Super Admin approval before publishing
+  const pendingApprovalProducts = useMemo(
+    () =>
+      products.filter(
+        (p) =>
+          p.approvalStatus === 'pending_approval' ||
+          p.approvalStatus === 'pending'
+      ),
+    [products]
+  );
+
+  // Per-vendor Principal-to-Principal TP purchase summary
   const vendorRevenueMap = useMemo(() => {
-    const map = new Map<
-      string,
-      { sales: number; commission: number; subOrdersCount: number }
-    >();
+    const map = new Map<string, { sales: number; subOrdersCount: number }>();
     orders.forEach((o) => {
       if (isZeroCommissionStatus(o.orderStatus)) return;
       (o.subOrders || []).forEach((sub) => {
@@ -836,21 +880,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               x.vendorCode?.toUpperCase() === sub.vendorCode.toUpperCase())
         );
         const key = vObj ? vObj.id : sub.vendorId;
-        const commPct =
-          sub.commissionRate ?? (vObj ? vObj.commissionPercent : 10);
         const baseTotal = getSubOrderVendorBaseTotal(sub);
         const prev = map.get(key) || {
           sales: 0,
-          commission: 0,
           subOrdersCount: 0,
         };
-        const commAmt =
-          typeof sub.adminCommissionAmount === 'number'
-            ? sub.adminCommissionAmount
-            : Math.round((baseTotal * commPct) / 100);
         map.set(key, {
           sales: prev.sales + baseTotal,
-          commission: prev.commission + commAmt,
           subOrdersCount: prev.subOrdersCount + 1,
         });
       });
@@ -900,11 +936,20 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       if (prodCategoryFilter !== 'all' && p.categoryId !== prodCategoryFilter) {
         return false;
       }
-      if (
-        prodApprovalFilter !== 'all' &&
-        p.approvalStatus !== prodApprovalFilter
-      ) {
-        return false;
+      if (prodApprovalFilter !== 'all') {
+        if (
+          prodApprovalFilter === 'pending_approval' ||
+          prodApprovalFilter === 'pending'
+        ) {
+          if (
+            p.approvalStatus !== 'pending_approval' &&
+            p.approvalStatus !== 'pending'
+          ) {
+            return false;
+          }
+        } else if (p.approvalStatus !== prodApprovalFilter) {
+          return false;
+        }
       }
       if (!q) return true;
       return (
@@ -1014,7 +1059,6 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setVGstin('');
     setVLoginId(nextCode);
     setVPassword(generateStrongPassword());
-    setVCommission(String(settings.defaultCommissionPercent ?? 10));
     setVDispatchMode('');
     setVendorModalOpen(true);
   };
@@ -1031,12 +1075,6 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setVGstin(vendor.gstin || '');
     setVLoginId(vendor.loginId || vendor.phone);
     setVPassword(vendor.password);
-    setVCommission(
-      vendor.customCommissionPercent !== undefined &&
-        vendor.customCommissionPercent !== null
-        ? String(vendor.customCommissionPercent)
-        : ''
-    );
     setVDispatchMode(normalizeDispatchMode(vendor.dispatchMode) || '');
     setVendorModalOpen(true);
   };
@@ -1046,15 +1084,6 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     const cleanedShop = vShopName.trim();
     const cleanedOwner = vOwnerName.trim();
     const cleanedPw = vPassword.trim();
-    const trimmedComm = vCommission.trim();
-    const customCommissionPercent =
-      trimmedComm === ''
-        ? null
-        : Math.max(0, Math.min(80, Number(trimmedComm) || 0));
-    const commNum =
-      customCommissionPercent !== null
-        ? customCommissionPercent
-        : settings.defaultCommissionPercent ?? 10;
 
     if (!cleanedShop || !cleanedOwner || !cleanedPw) {
       onShowToast('Please fill all required vendor fields', 'error');
@@ -1085,8 +1114,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       status: editingVendor ? editingVendor.status : 'approved',
       loginId: vLoginId.trim() || phoneDigits,
       password: cleanedPw,
-      commissionPercent: commNum,
-      customCommissionPercent,
+      commissionPercent: 0,
+      customCommissionPercent: null,
       dispatchMode: vDispatchMode || null,
       isActive: editingVendor ? editingVendor.isActive : true,
       createdAt: editingVendor?.createdAt || new Date().toISOString(),
@@ -1142,6 +1171,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setPCategory(categories[0]?.id || 'fasteners');
     setPSubCategory(categories[0]?.subCategories[0] || 'General');
     setPHsnCode('');
+    setPGstPercent(String(settings.gstPercent ?? 18));
     setPMoq('1');
     setPImages([]);
     setPArtworkKey('drywall-screw');
@@ -1160,7 +1190,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         price: 250,
         mrp: 320,
         stock: 50,
-        sku: `${vendors[0].vendorCode || 'HH'}-SKU-01`,
+        sku: '',
       },
     ]);
     setProductModalOpen(true);
@@ -1173,6 +1203,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setPCategory(p.categoryId);
     setPSubCategory(p.subCategory);
     setPHsnCode(p.hsnCode || '');
+    setPGstPercent(String(p.gstPercent ?? settings.gstPercent ?? 18));
     setPMoq(String(p.moq));
     const existingGallery =
       Array.isArray(p.images) && p.images.length > 0
@@ -1183,7 +1214,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     setPImages(existingGallery);
     setPArtworkKey(p.artworkKey);
     setPDescription(p.description);
-    setPApproval(p.approvalStatus);
+    setPApproval(
+      p.approvalStatus === 'pending' ? 'pending_approval' : p.approvalStatus
+    );
     setPIsActive(p.isActive);
     const baseP = Number(p.vendorPrice ?? p.price) || 100;
     const sellP = Number(p.sellingPrice ?? p.price) || baseP;
@@ -1345,7 +1378,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         price: sellingPrice,
         mrp,
         stock,
-        sku: v.sku.trim() || `${vendorCode}-SKU-0${idx + 1}`,
+        sku: v.sku.trim(),
       };
     });
 
@@ -1380,6 +1413,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       inStock: totalStock > 0 && pIsActive,
       isActive: pIsActive,
       approvalStatus: pApproval,
+      rejectionReason:
+        pApproval === 'approved' ? '' : editingProduct?.rejectionReason || '',
+      gstPercent: Math.max(0, Math.min(28, Number(pGstPercent) || 18)),
       ordersPlaced: editingProduct?.ordersPlaced || 'Verified Wholesale Listing',
       rating: editingProduct?.rating || '4.8',
       deliveryText: editingProduct?.deliveryText || 'Est. delivery in 2–5 days',
@@ -1409,6 +1445,83 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     } catch {
       onShowToast('Could not save product.', 'error');
     }
+  };
+
+  // --- Mandatory Product Approval Handlers ---
+  const handleApprovePendingProduct = async (
+    product: Product,
+    updates: {
+      sellingPricesByVariantId: Record<string, number>;
+      hsnCode: string;
+      gstPercent: number;
+    }
+  ) => {
+    const baseVariants: ProductVariant[] =
+      product.variants && product.variants.length > 0
+        ? product.variants
+        : [
+            {
+              id: `${product.id}-default`,
+              label: product.unit || '1 Box',
+              unit: product.unit || '1 Box',
+              brand: product.vendorName,
+              vendorPrice: product.vendorPrice ?? product.price,
+              sellingPrice: product.sellingPrice ?? product.price,
+              price: product.sellingPrice ?? product.price,
+              mrp: product.mrp,
+              stock: product.stock,
+              sku: product.sku || '',
+            },
+          ];
+
+    const updatedVariants = baseVariants.map((v) => {
+      const nextSell =
+        updates.sellingPricesByVariantId[v.id] ??
+        v.sellingPrice ??
+        v.price ??
+        v.vendorPrice ??
+        100;
+      const cleanSell = Math.max(1, Math.round(Number(nextSell) || 1));
+      return {
+        ...v,
+        vendorPrice: v.vendorPrice ?? v.price,
+        sellingPrice: cleanSell,
+        price: cleanSell,
+        mrp: Math.max(v.mrp || 0, cleanSell),
+      };
+    });
+
+    const primary = updatedVariants[0];
+    await onUpdateProduct(product.id, {
+      variants: updatedVariants,
+      sellingPrice: primary.sellingPrice ?? primary.price,
+      price: primary.sellingPrice ?? primary.price,
+      mrp: primary.mrp,
+      hsnCode: updates.hsnCode.trim().toUpperCase(),
+      gstPercent: updates.gstPercent,
+      approvalStatus: 'approved',
+      rejectionReason: '',
+      isActive: true,
+    });
+
+    onShowToast(
+      `Approved & published "${product.name}" live at ₹${primary.sellingPrice}!`,
+      'success'
+    );
+  };
+
+  const handleRejectPendingProduct = async (
+    product: Product,
+    reason: string
+  ) => {
+    await onUpdateProduct(product.id, {
+      approvalStatus: 'rejected',
+      rejectionReason: reason.trim(),
+    });
+    onShowToast(
+      `Rejected "${product.name}". Reason is now visible to [${product.vendorCode}].`,
+      'info'
+    );
   };
 
   // --- Save Logistics Partner Setup ---
@@ -1456,6 +1569,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     await onSaveSettings({
       ...settings,
       storeName: sStoreName.trim() || 'Hardware House',
+      legalName: companyLegalNameInput.trim(),
+      companyCin: companyCinInput.trim().toUpperCase(),
+      companyStateName: companyStateNameInput.trim(),
+      companyStateCode: companyStateCodeInput.replace(/\D/g, '').slice(0, 2),
+      allowVendorPrintBuyerInvoice: allowVendorBuyerInvoiceInput,
       supportPhone: cleanPhone,
       displayPhone: cleanPhone,
       platformSupportPhone: cleanPhone,
@@ -1467,6 +1585,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       defaultDispatchMode: sDefaultDispatchMode,
       enableGST: gstEnabledSetting,
       gstPercent: gstPct,
+      enablePackagingVideo: enablePackagingVideoInput,
       videoAutoDeleteDays: retDays,
       adminPassword: sAdminPassword.trim() || 'Admin@2026',
       whatsappSettings: {
@@ -1658,7 +1777,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
   // ==================== AUTHENTICATED SUPER ADMIN DASHBOARD ====================
   return (
-    <div className="min-h-[100dvh] bg-neutral-950 text-neutral-100 flex flex-col">
+    <div className="min-h-[100dvh] bg-neutral-950 text-neutral-100 flex flex-col overflow-x-hidden">
       {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-neutral-900/95 backdrop-blur-md border-b border-neutral-800 safe-top">
         <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
@@ -1674,8 +1793,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </span>
               </div>
               <p className="text-[11px] text-neutral-400 truncate">
-                Master Order Lookup · Packing Video Approval · Logistics &amp;
-                Theme
+                Principal-to-Principal B2B Trading · Product Approvals ·
+                Logistics &amp; Theme
               </p>
             </div>
           </div>
@@ -1711,67 +1830,93 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </div>
         </div>
 
-        {/* Navigation Tabs */}
-        <div className="max-w-7xl mx-auto px-4 flex items-center gap-1 overflow-x-auto no-scrollbar border-t border-neutral-800/80">
+        {/* Navigation Tabs (Desktop >= 768px only; Mobile uses fixed Bottom Navigation Bar) */}
+        <div className="hidden md:flex max-w-7xl mx-auto px-4 items-center gap-1 overflow-x-auto no-scrollbar border-t border-neutral-800/80">
           {(
             [
               {
-                id: 'dashboard',
-                label: 'Overview & Master Order Lookup',
+                id: 'dashboard' as SuperTab,
+                label: 'Overview & Lookup',
                 Icon: LayoutDashboard,
               },
               {
-                id: 'video-queue',
-                label: `Packing Video Queue (${pendingVideoSubOrders.length})`,
-                Icon: FileVideo,
+                id: 'approvals' as SuperTab,
+                label: `Pending Approvals`,
+                badge: pendingApprovalProducts.length,
+                Icon: Clock,
               },
+              ...(enablePackagingVideo
+                ? [
+                    {
+                      id: 'video-queue' as SuperTab,
+                      label: `Packing Video Queue`,
+                      badge: pendingVideoSubOrders.length,
+                      Icon: FileVideo,
+                    },
+                  ]
+                : []),
               {
-                id: 'orders',
-                label: `All Master Orders (${orders.length})`,
+                id: 'orders' as SuperTab,
+                label: `Orders (${orders.length})`,
                 Icon: ShoppingBag,
               },
               {
-                id: 'commissions',
-                label: 'Commission & Payouts',
+                id: 'bills' as SuperTab,
+                label: 'Bills & Invoices',
+                Icon: FileText,
+              },
+              {
+                id: 'commissions' as SuperTab,
+                label: 'Payouts & Settlements',
                 Icon: BadgeIndianRupee,
               },
               {
-                id: 'vendors',
+                id: 'vendors' as SuperTab,
                 label: `Vendors (${vendors.length})`,
                 Icon: Users,
               },
               {
-                id: 'products',
+                id: 'products' as SuperTab,
                 label: `Products (${products.length})`,
                 Icon: Package,
               },
               {
-                id: 'stock',
-                label: 'Stock Management',
+                id: 'stock' as SuperTab,
+                label: 'Stock',
                 Icon: Boxes,
               },
               {
-                id: 'analytics',
+                id: 'analytics' as SuperTab,
                 label: 'Analytics',
                 Icon: BarChart3,
               },
               {
-                id: 'notifications',
-                label: 'Notifications',
+                id: 'notifications' as SuperTab,
+                label: 'Broadcast & Notifications',
                 Icon: Megaphone,
               },
               {
-                id: 'logistics',
-                label: 'Logistics Partner Setup',
+                id: 'logistics' as SuperTab,
+                label: 'Logistics Setup',
                 Icon: Truck,
               },
               {
-                id: 'settings',
-                label: 'WhatsApp, GST & 3-Color Theme',
+                id: 'integrations' as SuperTab,
+                label: 'Integrations (Courier & Razorpay)',
+                Icon: Webhook,
+              },
+              {
+                id: 'settings' as SuperTab,
+                label: 'Settings & Theme',
                 Icon: Palette,
               },
-            ] as const
-          ).map(({ id, label, Icon }) => {
+            ] as Array<{
+              id: SuperTab;
+              label: string;
+              badge?: number;
+              Icon: React.ComponentType<{ className?: string }>;
+            }>
+          ).map(({ id, label, badge, Icon }) => {
             const active = activeTab === id;
             return (
               <button
@@ -1786,6 +1931,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               >
                 <Icon className="w-4 h-4" />
                 <span>{label}</span>
+                {typeof badge === 'number' && badge > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black leading-none">
+                    {badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -1793,7 +1943,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       </header>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 py-6 pb-16">
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 md:px-4 py-4 md:py-6 pb-24 md:pb-16">
         {/* ==================== TAB 1: OVERVIEW & MASTER ORDER LOOKUP ==================== */}
         {activeTab === 'dashboard' && (
           <div className="space-y-6">
@@ -1805,19 +1955,30 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   value: `${stats.activeVendors} / ${stats.totalVendors}`,
                   sub: 'V001, V002, V003...',
                   color: 'text-emerald-400',
+                  onClick: () => setActiveTab('vendors'),
                 },
                 {
                   label: 'Master Orders',
                   value: stats.totalMasterOrders,
                   sub: `${stats.totalSubOrders} split sub-orders`,
                   color: 'text-sky-400',
+                  onClick: () => setActiveTab('orders'),
                 },
-                {
-                  label: 'Pending Video Queue',
-                  value: stats.pendingVideoApprovals,
-                  sub: 'Awaiting claim check',
-                  color: 'text-amber-400',
-                },
+                enablePackagingVideo
+                  ? {
+                      label: 'Pending Video Queue',
+                      value: stats.pendingVideoApprovals,
+                      sub: 'Awaiting claim check',
+                      color: 'text-amber-400',
+                      onClick: () => setActiveTab('video-queue'),
+                    }
+                  : {
+                      label: 'Pending Approvals',
+                      value: pendingApprovalProducts.length,
+                      sub: 'Vendor SKUs to price',
+                      color: 'text-amber-400',
+                      onClick: () => setActiveTab('approvals'),
+                    },
                 {
                   label: 'Total B2B Revenue',
                   value: formatRupees(stats.totalRevenue),
@@ -1839,7 +2000,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               ].map((card) => (
                 <div
                   key={card.label}
-                  className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4"
+                  onClick={card.onClick}
+                  className={`bg-neutral-900 border border-neutral-800 rounded-2xl p-4 ${
+                    card.onClick
+                      ? 'cursor-pointer hover:border-neutral-700 transition'
+                      : ''
+                  }`}
                 >
                   <p className="text-[11px] font-semibold text-neutral-400">
                     {card.label}
@@ -2082,7 +2248,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       <Receipt className="w-3 h-3 text-amber-400" />
                                       <span>View</span>
                                     </button>
-                                    {sub.packingVideoUrl && (
+                                    {enablePackagingVideo && sub.packingVideoUrl && (
                                       <button
                                         type="button"
                                         onClick={() =>
@@ -2094,38 +2260,39 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         <span>Review Video</span>
                                       </button>
                                     )}
-                                    {onToggleSubOrderClaimHold && (
-                                      <button
-                                        type="button"
-                                        onClick={async () => {
-                                          const nextHold =
-                                            !sub.holdVideoForClaim;
-                                          await onToggleSubOrderClaimHold(
-                                            order.id,
-                                            sub.subOrderId,
-                                            nextHold
-                                          );
-                                          onShowToast(
-                                            nextHold
-                                              ? `Video held for claim/dispute on ${sub.subOrderId} (protected from auto-delete).`
-                                              : `Claim hold removed on ${sub.subOrderId}.`,
-                                            'info'
-                                          );
-                                        }}
-                                        className={`h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 ${
-                                          sub.holdVideoForClaim
-                                            ? 'bg-rose-600 text-white'
-                                            : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
-                                        }`}
-                                      >
-                                        <ShieldAlert className="w-3 h-3" />
-                                        <span>
-                                          {sub.holdVideoForClaim
-                                            ? 'Video Held (Claim)'
-                                            : 'Hold Video (Claim)'}
-                                        </span>
-                                      </button>
-                                    )}
+                                    {enablePackagingVideo &&
+                                      onToggleSubOrderClaimHold && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            const nextHold =
+                                              !sub.holdVideoForClaim;
+                                            await onToggleSubOrderClaimHold(
+                                              order.id,
+                                              sub.subOrderId,
+                                              nextHold
+                                            );
+                                            onShowToast(
+                                              nextHold
+                                                ? `Video held for claim/dispute on ${sub.subOrderId} (protected from auto-delete).`
+                                                : `Claim hold removed on ${sub.subOrderId}.`,
+                                              'info'
+                                            );
+                                          }}
+                                          className={`h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 ${
+                                            sub.holdVideoForClaim
+                                              ? 'bg-rose-600 text-white'
+                                              : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-300'
+                                          }`}
+                                        >
+                                          <ShieldAlert className="w-3 h-3" />
+                                          <span>
+                                            {sub.holdVideoForClaim
+                                              ? 'Video Held (Claim)'
+                                              : 'Hold Video (Claim)'}
+                                          </span>
+                                        </button>
+                                      )}
                                     {sub.shippingLabelUnlocked && (
                                       <button
                                         type="button"
@@ -2179,8 +2346,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </div>
         )}
 
-        {/* ==================== TAB 2: PACKING VIDEO APPROVAL QUEUE (CLAIM PROTECTION) ==================== */}
-        {activeTab === 'video-queue' && (
+        {/* ==================== TAB 1B: MANDATORY PENDING PRODUCT APPROVALS ==================== */}
+        {activeTab === 'approvals' && (
+          <PendingProductApprovalsTab
+            products={products}
+            onApproveProduct={handleApprovePendingProduct}
+            onRejectProduct={handleRejectPendingProduct}
+            onShowToast={onShowToast}
+          />
+        )}
+
+        {/* ==================== TAB 2: PACKING VIDEO APPROVAL QUEUE (FEATURE FLAGGED) ==================== */}
+        {activeTab === 'video-queue' && enablePackagingVideo && (
           <div className="space-y-4">
             <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
@@ -2748,7 +2925,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       {sub.subOrderId}
                                     </span>
                                     <span className="text-[11px] font-mono font-bold text-neutral-300 ml-2">
-                                      ({subSnap.invoiceNumber})
+                                      (Buyer: {sub.buyerInvoiceNo || subSnap.invoiceNumber}
+                                      {sub.vendorInvoiceNo ? ` · Vendor: ${sub.vendorInvoiceNo}` : ''}
+                                      {sub.poRefNo ? ` · ${sub.poRefNo}` : ''})
                                     </span>
                                     <span className="text-xs font-bold text-white ml-2">
                                       [{sub.vendorCode}] {sub.vendorName}
@@ -2804,7 +2983,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         }}
                                         className="h-7 px-2 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-bold text-white"
                                       >
-                                        {SUB_ORDER_STATUSES.map((st) => (
+                                        {SUB_ORDER_STATUSES.filter(
+                                          (st) =>
+                                            enablePackagingVideo ||
+                                            (st !== 'Pending Video Approval' &&
+                                              st !== 'Video Rejected') ||
+                                            sub.status === st
+                                        ).map((st) => (
                                           <option key={st} value={st}>
                                             {st}
                                           </option>
@@ -2885,6 +3070,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                                 ? courierPartners
                                                 : settings.courierPartners,
                                           },
+                                          courierPartners:
+                                            courierPartners.length > 0
+                                              ? courierPartners
+                                              : settings.courierPartners,
                                           numBoxes:
                                             courierDrafts[sub.subOrderId]
                                               ?.numBoxes ??
@@ -3309,6 +3498,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                   logisticsPartner={sub.logisticsPartner}
                                   rejectionNote={sub.videoRejectionNote}
                                   rtoReason={sub.rtoReason}
+                                  enablePackagingVideo={enablePackagingVideo}
                                   compact
                                 />
                               </div>
@@ -3324,7 +3514,19 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </div>
         )}
 
-        {/* ==================== TAB 3B: COMMISSION & VENDOR PAYOUTS LEDGER ==================== */}
+        {/* ==================== TAB 3A: DATE-WISE BILLS & TAX INVOICES ==================== */}
+        {activeTab === 'bills' && (
+          <BillsInvoicesTab
+            mode="admin"
+            orders={orders}
+            vendors={vendors}
+            products={products}
+            settings={settings}
+            onShowToast={onShowToast}
+          />
+        )}
+
+        {/* ==================== TAB 3B: PRINCIPAL-TO-PRINCIPAL VENDOR PAYOUTS & SETTLEMENTS ==================== */}
         {activeTab === 'commissions' && (
           <CommissionPayoutsTab
             vendors={vendors}
@@ -3385,7 +3587,6 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 {filteredVendors.map((v) => {
                   const vRev = vendorRevenueMap.get(v.id) || {
                     sales: 0,
-                    commission: 0,
                     subOrdersCount: 0,
                   };
                   const vProdCount = products.filter(
@@ -3415,18 +3616,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             >
                               {v.isActive ? 'Approved & Active' : 'Suspended'}
                             </span>
-                            {(() => {
-                              const comm = resolveEffectiveCommissionRate({
-                                vendor: v,
-                                settings,
-                              });
-                              return (
-                                <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-orange-950/90 text-orange-300 border border-orange-800/70 inline-flex items-center gap-1">
-                                  <Percent className="w-2.5 h-2.5" />
-                                  {comm.rate}% Comm.
-                                </span>
-                              );
-                            })()}
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-emerald-950/70 text-emerald-300 border border-emerald-800/60 inline-flex items-center gap-1">
+                              TP Buy-Sell
+                            </span>
                             {(() => {
                               const resolvedMode = resolveVendorDispatchMode(
                                 v,
@@ -3626,8 +3818,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   className="h-10 px-3 rounded-xl bg-neutral-900 border border-neutral-800 text-xs text-white"
                 >
                   <option value="all">All Approval States</option>
-                  <option value="approved">Approved</option>
-                  <option value="pending">Pending Approval</option>
+                  <option value="approved">Approved &amp; Live</option>
+                  <option value="pending_approval">Pending Approval</option>
                   <option value="rejected">Rejected</option>
                 </select>
               </div>
@@ -3702,10 +3894,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           </span>
                         </div>
 
-                        {/* Dual Pricing & Admin Margin Badge Row */}
+                        {/* Dual Pricing, Approval Status & Admin Margin Badge Row */}
                         <div className="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                          {p.approvalStatus === 'pending_approval' ||
+                          p.approvalStatus === 'pending' ? (
+                            <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/50 text-amber-300 font-bold">
+                              Pending Approval
+                            </span>
+                          ) : p.approvalStatus === 'rejected' ? (
+                            <span className="px-2 py-0.5 rounded bg-rose-950/80 border border-rose-800 text-rose-300 font-bold">
+                              Rejected
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-800/60 text-emerald-300 font-bold">
+                              Approved &amp; Live
+                            </span>
+                          )}
                           <span className="px-2 py-0.5 rounded bg-neutral-800 text-neutral-300 font-semibold">
-                            Vendor Base: <strong className="text-white">₹{vBase}</strong>
+                            Vendor TP: <strong className="text-white">₹{vBase}</strong>
                           </span>
                           <span className="px-2 py-0.5 rounded bg-orange-950/60 border border-orange-800/60 text-orange-300 font-semibold">
                             Customer Selling: <strong className="text-[#E85D1A]">₹{sPrice}</strong>
@@ -3724,9 +3930,23 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               HSN: {p.hsnCode}
                             </span>
                           )}
+                          <span className="px-2 py-0.5 rounded bg-neutral-800 text-neutral-400 font-semibold">
+                            GST {p.gstPercent ?? 18}%
+                          </span>
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                          {(p.approvalStatus === 'pending_approval' ||
+                            p.approvalStatus === 'pending') && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('approvals')}
+                              className="h-7 px-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-extrabold flex items-center gap-1"
+                            >
+                              <Clock className="w-3 h-3" />
+                              <span>Review &amp; Approve</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => openEditProduct(p)}
@@ -3972,12 +4192,19 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               className="h-8 px-2.5 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-bold text-white"
                             >
                               <option value="New Order">New Order</option>
-                              <option value="Pending Video Approval">
-                                Pending Video Approval
-                              </option>
-                              <option value="Video Rejected">
-                                Video Rejected
-                              </option>
+                              {(enablePackagingVideo ||
+                                subOrder.status ===
+                                  'Pending Video Approval') && (
+                                <option value="Pending Video Approval">
+                                  Pending Video Approval
+                                </option>
+                              )}
+                              {(enablePackagingVideo ||
+                                subOrder.status === 'Video Rejected') && (
+                                <option value="Video Rejected">
+                                  Video Rejected
+                                </option>
+                              )}
                               <option value="Ready for Dispatch">
                                 Ready for Dispatch
                               </option>
@@ -3993,6 +4220,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                         awbCode={subOrder.awbCode}
                         logisticsPartner={subOrder.logisticsPartner}
                         rejectionNote={subOrder.videoRejectionNote}
+                        enablePackagingVideo={enablePackagingVideo}
                       />
                     </div>
                   ))}
@@ -4000,6 +4228,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               )}
             </div>
           </div>
+        )}
+
+        {/* ==================== TAB: INTEGRATIONS (COURIER & RAZORPAY) ==================== */}
+        {activeTab === 'integrations' && (
+          <IntegrationsTab
+            settings={settings}
+            courierPartners={
+              courierPartners.length > 0
+                ? courierPartners
+                : settings.courierPartners || []
+            }
+            onSaveSettings={onSaveSettings}
+            onSaveCourierPartner={onSaveCourierPartner}
+            onDeleteCourierPartner={onDeleteCourierPartner}
+            onShowToast={onShowToast}
+          />
         )}
 
         {/* ==================== TAB 7: WHATSAPP ALERT SETUP, GST, VIDEO RETENTION & 3-COLOR THEME MANAGER ==================== */}
@@ -4098,6 +4342,35 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   </button>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                      Company Legal Name (For PDFs)
+                    </label>
+                    <input
+                      type="text"
+                      value={companyLegalNameInput}
+                      onChange={(e) => setCompanyLegalNameInput(e.target.value)}
+                      placeholder="e.g. Hardware House Wholesale Pvt. Ltd."
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                      Company CIN (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={companyCinInput}
+                      onChange={(e) =>
+                        setCompanyCinInput(e.target.value.toUpperCase())
+                      }
+                      placeholder="e.g. U46633UP2026PTC000001"
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                    />
+                  </div>
+                </div>
+
                 <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-neutral-300 mb-1">
@@ -4125,57 +4398,166 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     />
                   </div>
                 </div>
-              </div>
 
-              {/* Packing Video Retention & Auto-Cleanup Manager */}
-              <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
-                <div>
-                  <h2 className="text-base font-extrabold text-white flex items-center gap-2">
-                    <FileVideo className="w-5 h-5 text-amber-400" />
-                    <span>Packing Video Retention &amp; Auto-Delete</span>
-                  </h2>
-                  <p className="text-xs text-neutral-400 mt-0.5">
-                    Delivered order packing videos older than the retention
-                    period are automatically cleaned unless held for a claim or
-                    dispute.
-                  </p>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                <div className="grid grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-semibold text-neutral-300 mb-1">
-                      Auto-Delete Packing Videos After (Days)
+                      State Name (Auto-detected from GSTIN if blank)
                     </label>
-                    <select
-                      value={videoRetentionDays}
-                      onChange={(e) => setVideoRetentionDays(e.target.value)}
-                      className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-bold text-white"
+                    <input
+                      type="text"
+                      value={companyStateNameInput}
+                      onChange={(e) => setCompanyStateNameInput(e.target.value)}
+                      placeholder="e.g. Uttar Pradesh"
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                      GST State Code (2 digits)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={2}
+                      value={companyStateCodeInput}
+                      onChange={(e) =>
+                        setCompanyStateCodeInput(
+                          e.target.value.replace(/\D/g, '').slice(0, 2)
+                        )
+                      }
+                      placeholder="e.g. 09"
+                      className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono text-white"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center justify-between gap-3 p-3 rounded-xl bg-neutral-950 border border-neutral-800 cursor-pointer">
+                  <div>
+                    <p className="text-xs font-bold text-white">
+                      Allow Vendors to Print Buyer Tax Invoice (Box Insert)
+                    </p>
+                    <p className="text-[11px] text-neutral-400">
+                      When ON, vendors can download the Buyer Tax Invoice PDF to
+                      insert inside the parcel box (strictly hides vendor name).
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={allowVendorBuyerInvoiceInput}
+                    onChange={(e) =>
+                      setAllowVendorBuyerInvoiceInput(e.target.checked)
+                    }
+                    className="w-4 h-4 accent-[#E85D1A] shrink-0"
+                  />
+                </label>
+              </div>
+
+              {/* Feature Flag: Packaging Video Workflow (On Hold by Default) */}
+              <details className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 group">
+                <summary className="cursor-pointer list-none flex items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+                      <FileVideo className="w-4 h-4 text-amber-400" />
+                      <span>
+                        Advanced Feature Flag: Packaging Video Module
+                      </span>
+                    </h2>
+                    <p className="text-[11px] text-neutral-400 mt-0.5">
+                      Currently{' '}
+                      <strong
+                        className={
+                          enablePackagingVideoInput
+                            ? 'text-emerald-400'
+                            : 'text-neutral-300'
+                        }
+                      >
+                        {enablePackagingVideoInput
+                          ? 'ENABLED'
+                          : 'ON HOLD (Disabled)'}
+                      </strong>{' '}
+                      — hidden from vendor &amp; admin fulfillment until
+                      re-enabled for 3rd-party integration.
+                    </p>
+                  </div>
+                  <span className="text-[11px] font-bold text-neutral-400 group-open:rotate-180 transition">
+                    ▾
+                  </span>
+                </summary>
+
+                <div className="mt-4 pt-4 border-t border-neutral-800 space-y-4">
+                  <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-neutral-950 border border-neutral-800">
+                    <div>
+                      <p className="text-xs font-bold text-white">
+                        Enable Packaging Video Requirement
+                      </p>
+                      <p className="text-[11px] text-neutral-400">
+                        Keep OFF to let vendors dispatch immediately after stock
+                        confirmation without uploading packing videos.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={enablePackagingVideoInput}
+                      onClick={() => setEnablePackagingVideoInput((v) => !v)}
+                      className={`w-12 h-6 rounded-full transition-colors p-0.5 shrink-0 ${
+                        enablePackagingVideoInput
+                          ? 'bg-[#E85D1A]'
+                          : 'bg-neutral-700'
+                      }`}
                     >
-                      <option value="7">7 Days After Delivery</option>
-                      <option value="10">10 Days After Delivery</option>
-                      <option value="15">15 Days After Delivery (Recommended)</option>
-                    </select>
+                      <span
+                        className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                          enablePackagingVideoInput
+                            ? 'translate-x-6'
+                            : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={isCleaningVideos}
-                    onClick={handleManualCleanExpiredVideos}
-                    className="h-10 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 disabled:opacity-60 text-amber-400 text-xs font-extrabold flex items-center justify-center gap-1.5 border border-neutral-700"
-                  >
-                    <RefreshCw
-                      className={`w-3.5 h-3.5 ${
-                        isCleaningVideos ? 'animate-spin' : ''
-                      }`}
-                    />
-                    <span>
-                      {isCleaningVideos
-                        ? 'Cleaning Expired Videos...'
-                        : 'Clean Expired Videos Now'}
-                    </span>
-                  </button>
+                  {enablePackagingVideoInput && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                      <div>
+                        <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                          Auto-Delete Packing Videos After (Days)
+                        </label>
+                        <select
+                          value={videoRetentionDays}
+                          onChange={(e) =>
+                            setVideoRetentionDays(e.target.value)
+                          }
+                          className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-bold text-white"
+                        >
+                          <option value="7">7 Days After Delivery</option>
+                          <option value="10">10 Days After Delivery</option>
+                          <option value="15">
+                            15 Days After Delivery (Recommended)
+                          </option>
+                        </select>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isCleaningVideos}
+                        onClick={handleManualCleanExpiredVideos}
+                        className="h-10 px-4 rounded-xl bg-neutral-800 hover:bg-neutral-700 disabled:opacity-60 text-amber-400 text-xs font-extrabold flex items-center justify-center gap-1.5 border border-neutral-700"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            isCleaningVideos ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>
+                          {isCleaningVideos
+                            ? 'Cleaning Expired Videos...'
+                            : 'Clean Expired Videos Now'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
-              </div>
+              </details>
               {/* 3-Mode Vendor Dispatch & Privacy System */}
               <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4">
                 <div>
@@ -4848,14 +5230,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span>New B2B Order → Alerts Super Admin &amp; Split Vendors</span>
                   </li>
-                  <li className="flex items-center gap-2">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Packing Video Uploaded → Alerts Super Admin Queue</span>
-                  </li>
-                  <li className="flex items-center gap-2">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Video Approved / Rejected → Alerts Vendor Instantly</span>
-                  </li>
+                  {enablePackagingVideo && (
+                    <>
+                      <li className="flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>
+                          Packing Video Uploaded → Alerts Super Admin Queue
+                        </span>
+                      </li>
+                      <li className="flex items-center gap-2">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                        <span>
+                          Video Approved / Rejected → Alerts Vendor Instantly
+                        </span>
+                      </li>
+                    </>
+                  )}
                   <li className="flex items-center gap-2">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                     <span>Dispatched / In Transit / Delivered → Alerts Customer</span>
@@ -4869,8 +5259,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
       {/* ==================== CREATE / EDIT VENDOR MODAL ==================== */}
       {vendorModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4 animate-fade-in">
-          <div className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-2xl p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 md:p-4 animate-fade-in">
+          <div className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-2xl p-4 md:p-5 space-y-4 shadow-2xl max-h-[90dvh] overflow-y-auto">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <span className="px-2 py-0.5 rounded bg-amber-500 text-slate-950 font-mono text-xs font-black">
@@ -4890,7 +5280,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
             </div>
 
             <form onSubmit={handleSaveVendorForm} className="space-y-3">
-              <div className="grid grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Vendor Code *
@@ -4903,7 +5293,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-mono font-bold text-amber-400"
                   />
                 </div>
-                <div className="col-span-2">
+                <div className="md:col-span-2">
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Shop / Business Name *
                   </label>
@@ -4918,7 +5308,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Owner Name *
@@ -4949,8 +5339,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2.5">
-                <div className="col-span-2">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <div className="md:col-span-2">
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Pickup Address / City
                   </label>
@@ -4974,31 +5364,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
-                    Commission Rate (%)
-                  </label>
-                  <div className="relative">
-                    <input
-                      type="number"
-                      min={0}
-                      max={80}
-                      step="0.1"
-                      value={vCommission}
-                      onChange={(e) => setVCommission(e.target.value)}
-                      placeholder={`Default (${settings.defaultCommissionPercent ?? 10}%)`}
-                      className="w-full h-10 pl-3 pr-8 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-bold text-amber-400"
-                    />
-                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-bold text-neutral-500">
-                      %
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-neutral-500 mt-1">
-                    Supports decimals (e.g. 5.5). Leave blank to inherit
-                    Category / Global %.
-                  </p>
-                </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Vendor GSTIN (Optional)
@@ -5044,7 +5410,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     </option>
                   </select>
                 </div>
-                <div>
+                <div className="sm:col-span-2">
                   <div className="flex items-center justify-between mb-1">
                     <label className="text-xs font-semibold text-neutral-300">
                       Vendor Password *
@@ -5226,7 +5592,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
                     Category
@@ -5257,22 +5623,55 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-300 mb-1">
-                    Fallback Icon
+                    GST %
                   </label>
                   <select
-                    value={pArtworkKey}
-                    onChange={(e) =>
-                      setPArtworkKey(e.target.value as ArtworkKey)
-                    }
-                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                    value={pGstPercent}
+                    onChange={(e) => setPGstPercent(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-bold text-white"
                   >
-                    {ARTWORK_OPTIONS.map((a) => (
-                      <option key={a.key} value={a.key}>
-                        {a.label}
+                    {[0, 5, 12, 18, 28].map((r) => (
+                      <option key={r} value={String(r)}>
+                        {r}% GST
                       </option>
                     ))}
                   </select>
                 </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                    Approval Status
+                  </label>
+                  <select
+                    value={pApproval}
+                    onChange={(e) =>
+                      setPApproval(e.target.value as ApprovalStatus)
+                    }
+                    className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-bold text-white"
+                  >
+                    <option value="approved">Approved &amp; Live</option>
+                    <option value="pending_approval">Pending Approval</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-neutral-300 mb-1">
+                  Fallback Artwork Icon
+                </label>
+                <select
+                  value={pArtworkKey}
+                  onChange={(e) =>
+                    setPArtworkKey(e.target.value as ArtworkKey)
+                  }
+                  className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
+                >
+                  {ARTWORK_OPTIONS.map((a) => (
+                    <option key={a.key} value={a.key}>
+                      {a.label}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <MultiImageUploader
@@ -5312,7 +5711,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             price: sellRef,
                             mrp: Math.max(sellRef + 50, 300),
                             stock: 40,
-                            sku: `HH-SKU-0${prev.length + 1}`,
+                            sku: '',
                           },
                         ];
                       })
@@ -5518,7 +5917,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                   )
                                 )
                               }
-                              placeholder="SKU"
+                              placeholder="Auto-SKU"
                               className="w-full h-8 px-1.5 rounded bg-neutral-950 border border-neutral-800 text-[11px] font-mono text-white"
                             />
                           </div>
@@ -5654,7 +6053,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   {rtoPromptTarget.kind === 'master'
                     ? `Master Order ${rtoPromptTarget.orderId}`
                     : `Sub-Order ${rtoPromptTarget.subOrderId}`}{' '}
-                  · Commission &amp; payout will automatically be set to ₹0.
+                  · Vendor TP payout will automatically be set to ₹0.
                 </p>
               </div>
               <button
@@ -5713,6 +6112,252 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </div>
         </div>
       )}
+
+      {/* ==================== MOBILE MORE DRAWER (< 768px ONLY) ==================== */}
+      {mobileMoreOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-end"
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div
+            className="w-full bg-neutral-900 border-t border-neutral-800 rounded-t-3xl p-4 pb-6 max-h-[82dvh] overflow-y-auto space-y-3 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="w-10 h-1 rounded-full bg-neutral-700 mx-auto" />
+            <div className="flex items-center justify-between px-1">
+              <div>
+                <h3 className="text-sm font-extrabold text-white">
+                  Admin Control Sections
+                </h3>
+                <p className="text-[11px] text-neutral-400">
+                  All management tabs &amp; quick actions
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                className="w-9 h-9 rounded-xl bg-neutral-800 text-neutral-300 flex items-center justify-center"
+                aria-label="Close menu"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5">
+              {(
+                [
+                  {
+                    id: 'approvals' as SuperTab,
+                    label: 'Pending Approvals',
+                    badge: pendingApprovalProducts.length,
+                    Icon: Clock,
+                  },
+                  ...(enablePackagingVideo
+                    ? [
+                        {
+                          id: 'video-queue' as SuperTab,
+                          label: 'Video Queue',
+                          badge: pendingVideoSubOrders.length,
+                          Icon: FileVideo,
+                        },
+                      ]
+                    : []),
+                  {
+                    id: 'bills' as SuperTab,
+                    label: 'Bills & Invoices',
+                    Icon: FileText,
+                  },
+                  {
+                    id: 'commissions' as SuperTab,
+                    label: 'Payouts & Settlements',
+                    Icon: BadgeIndianRupee,
+                  },
+                  {
+                    id: 'stock' as SuperTab,
+                    label: 'Update Stock',
+                    Icon: Boxes,
+                  },
+                  {
+                    id: 'analytics' as SuperTab,
+                    label: 'Product Analytics',
+                    Icon: BarChart3,
+                  },
+                  {
+                    id: 'notifications' as SuperTab,
+                    label: 'Broadcast & Alerts',
+                    Icon: Megaphone,
+                  },
+                  {
+                    id: 'logistics' as SuperTab,
+                    label: 'Logistics Setup',
+                    Icon: Truck,
+                  },
+                  {
+                    id: 'integrations' as SuperTab,
+                    label: 'Integrations (Courier & Razorpay)',
+                    Icon: Webhook,
+                  },
+                  {
+                    id: 'settings' as SuperTab,
+                    label: 'Settings & Theme',
+                    Icon: Palette,
+                  },
+                ] as Array<{
+                  id: SuperTab;
+                  label: string;
+                  badge?: number;
+                  Icon: React.ComponentType<{ className?: string }>;
+                }>
+              ).map(({ id, label, badge, Icon }) => {
+                const isSelected = activeTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(id);
+                      setMobileMoreOpen(false);
+                    }}
+                    className={`min-h-[54px] px-3 py-2.5 rounded-2xl border text-left flex items-center gap-2.5 transition active:scale-[0.98] ${
+                      isSelected
+                        ? 'bg-[#E85D1A]/15 border-[#E85D1A]/60 text-[#FF8A3D]'
+                        : 'bg-neutral-950 border-neutral-800 text-neutral-200 hover:bg-neutral-800'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" />
+                    <div className="min-w-0 flex-1">
+                      <span className="text-xs font-bold block truncate">
+                        {label}
+                      </span>
+                    </div>
+                    {typeof badge === 'number' && badge > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 text-[10px] font-black shrink-0">
+                        {badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {/* Quick RTO Filter Shortcut */}
+              <button
+                type="button"
+                onClick={() => {
+                  setOrderStatusFilter('rto');
+                  setActiveTab('orders');
+                  setMobileMoreOpen(false);
+                }}
+                className="min-h-[54px] px-3 py-2.5 rounded-2xl border bg-orange-950/50 border-orange-800/60 text-orange-300 text-left flex items-center gap-2.5 active:scale-[0.98] transition"
+              >
+                <RotateCcw className="w-4 h-4 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <span className="text-xs font-bold block truncate">
+                    RTO Orders
+                  </span>
+                </div>
+                {rtoOrdersCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-orange-500 text-white text-[10px] font-black shrink-0">
+                    {rtoOrdersCount}
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ==================== MOBILE FIXED BOTTOM NAVIGATION BAR (< 768px ONLY) ==================== */}
+      <nav
+        aria-label="Mobile Admin Navigation"
+        className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-neutral-900/95 backdrop-blur-md border-t border-neutral-800 safe-bottom"
+      >
+        <div className="grid grid-cols-5 h-16 px-1">
+          {(
+            [
+              {
+                id: 'dashboard',
+                label: 'Home',
+                Icon: LayoutDashboard,
+              },
+              {
+                id: 'orders',
+                label: 'Orders',
+                badge: orders.length,
+                Icon: ShoppingBag,
+              },
+              {
+                id: 'vendors',
+                label: 'Vendors',
+                Icon: Users,
+              },
+              {
+                id: 'products',
+                label: 'Products',
+                Icon: Package,
+              },
+            ] as Array<{
+              id: SuperTab;
+              label: string;
+              badge?: number;
+              Icon: React.ComponentType<{ className?: string }>;
+            }>
+          ).map(({ id, label, badge, Icon }) => {
+            const active = activeTab === id && !mobileMoreOpen;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(id);
+                  setMobileMoreOpen(false);
+                }}
+                className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition ${
+                  active ? 'text-[#E85D1A]' : 'text-neutral-400'
+                }`}
+              >
+                <div className="relative">
+                  <Icon className="w-5 h-5" />
+                  {typeof badge === 'number' && badge > 0 && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#E85D1A] text-white text-[9px] font-black flex items-center justify-center">
+                      {badge > 99 ? '99+' : badge}
+                    </span>
+                  )}
+                </div>
+                <span className="truncate max-w-full">{label}</span>
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => setMobileMoreOpen((prev) => !prev)}
+            className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold transition ${
+              mobileMoreOpen ||
+              ![
+                'dashboard',
+                'orders',
+                'vendors',
+                'products',
+              ].includes(activeTab)
+                ? 'text-[#E85D1A]'
+                : 'text-neutral-400'
+            }`}
+          >
+            <div className="relative">
+              <Menu className="w-5 h-5" />
+              {pendingApprovalProducts.length +
+                (enablePackagingVideo ? pendingVideoSubOrders.length : 0) >
+                0 && (
+                <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                  {pendingApprovalProducts.length +
+                    (enablePackagingVideo ? pendingVideoSubOrders.length : 0)}
+                </span>
+              )}
+            </div>
+            <span>More</span>
+          </button>
+        </div>
+      </nav>
     </div>
   );
 };

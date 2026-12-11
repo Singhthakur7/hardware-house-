@@ -357,208 +357,387 @@ export const QuickStockManagementTab: React.FC<QuickStockManagementTabProps> = (
             No matching products or SKUs found.
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse min-w-[680px]">
-              <thead>
-                <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-extrabold uppercase tracking-wider text-neutral-500">
-                  <th className="py-3 px-4">SKU</th>
-                  <th className="py-3 px-3">Product Name &amp; Variant</th>
-                  {isSuperAdmin && <th className="py-3 px-3">Vendor</th>}
-                  <th className="py-3 px-3 text-right">
-                    {isSuperAdmin ? 'Vendor / Selling Price' : 'Your Base Price'}
-                  </th>
-                  <th className="py-3 px-3 text-center">Stock</th>
-                  <th className="py-3 px-4 text-right">Action</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-neutral-100 text-xs">
-                {filteredRows.map((row) => {
-                  const draftStr =
-                    draftStocks[row.rowKey] ?? String(row.currentStock);
-                  const draftNum = Math.max(0, Math.round(Number(draftStr) || 0));
-                  const isChanged = draftNum !== row.currentStock;
-                  const isRowSaving = savingRowKey === row.rowKey;
+          <>
+            {/* Mobile Cards (< 768px) */}
+            <div className="block md:hidden divide-y divide-neutral-100">
+              {filteredRows.map((row) => {
+                const draftStr =
+                  draftStocks[row.rowKey] ?? String(row.currentStock);
+                const draftNum = Math.max(0, Math.round(Number(draftStr) || 0));
+                const isChanged = draftNum !== row.currentStock;
+                const isRowSaving = savingRowKey === row.rowKey;
 
-                  return (
-                    <tr
-                      key={row.rowKey}
-                      className={`transition-colors ${
-                        isChanged
-                          ? 'bg-orange-50/40'
-                          : 'hover:bg-neutral-50/80'
-                      }`}
-                    >
-                      {/* SKU */}
-                      <td className="py-3 px-4 align-middle">
-                        <span className="font-mono font-extrabold text-slate-900 bg-slate-100 border border-slate-200 px-2 py-1 rounded-lg text-[11.5px] inline-block">
-                          {row.sku}
-                        </span>
-                        {row.hsnCode && row.hsnCode !== '-' && (
-                          <span className="block text-[10px] font-mono text-neutral-500 mt-1">
-                            HSN: {row.hsnCode}
+                return (
+                  <div
+                    key={row.rowKey}
+                    className={`p-3.5 space-y-3 transition-colors ${
+                      isChanged ? 'bg-orange-50/40' : 'bg-white'
+                    }`}
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <div className="w-11 h-11 rounded-xl bg-neutral-100 border border-neutral-200 p-1 shrink-0 flex items-center justify-center overflow-hidden">
+                        <ProductImage
+                          imageUrl={row.imageUrl}
+                          artworkKey={row.artworkKey}
+                          alt={row.productName}
+                          className="w-full h-full object-contain"
+                        />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold text-neutral-900 line-clamp-2">
+                          {row.productName}
+                        </p>
+                        <p className="text-[11px] text-neutral-500 mt-0.5">
+                          Variant:{' '}
+                          <span className="font-semibold text-neutral-700">
+                            {row.variantLabel}
                           </span>
-                        )}
-                      </td>
-
-                      {/* Product Name */}
-                      <td className="py-3 px-3 align-middle">
-                        <div className="flex items-center gap-2.5">
-                          <div className="w-10 h-10 rounded-xl bg-neutral-100 border border-neutral-200 p-1 shrink-0 flex items-center justify-center overflow-hidden">
-                            <ProductImage
-                              imageUrl={row.imageUrl}
-                              artworkKey={row.artworkKey}
-                              alt={row.productName}
-                              className="w-full h-full object-contain"
-                            />
-                          </div>
-                          <div className="min-w-0">
-                            <p className="font-bold text-neutral-900 line-clamp-1">
-                              {row.productName}
-                            </p>
-                            <p className="text-[11px] text-neutral-500">
-                              Variant:{' '}
-                              <span className="font-semibold text-neutral-700">
-                                {row.variantLabel}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                          <span className="font-mono font-extrabold text-slate-900 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded text-[10.5px]">
+                            {row.sku}
+                          </span>
+                          {row.hsnCode && row.hsnCode !== '-' && (
+                            <span className="text-[10px] font-mono text-neutral-500">
+                              HSN: {row.hsnCode}
+                            </span>
+                          )}
+                          {isSuperAdmin && (
+                            <span className="inline-flex items-center gap-1 text-[10.5px] font-bold text-slate-700">
+                              <span className="px-1 py-0.5 rounded bg-slate-900 text-white font-mono text-[9.5px]">
+                                {row.vendorCode}
                               </span>
-                            </p>
-                          </div>
+                              <span className="truncate max-w-[110px]">
+                                {row.vendorName}
+                              </span>
+                            </span>
+                          )}
                         </div>
-                      </td>
+                      </div>
+                    </div>
 
-                      {/* Vendor column (Super Admin only) */}
-                      {isSuperAdmin && (
-                        <td className="py-3 px-3 align-middle">
-                          <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700">
-                            <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px]">
-                              {row.vendorCode}
-                            </span>
-                            <span className="truncate max-w-[130px]">
-                              {row.vendorName}
-                            </span>
-                          </span>
-                        </td>
-                      )}
-
-                      {/* Price column (Strict Privacy: Vendors see ONLY vendorPrice) */}
-                      <td className="py-3 px-3 align-middle text-right tabular-nums">
+                    <div className="flex items-center justify-between gap-2 text-xs bg-neutral-50 border border-neutral-200/80 rounded-xl px-3 py-2">
+                      <div className="tabular-nums">
                         {isSuperAdmin ? (
-                          <div>
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="text-[11px] text-neutral-500">
                               Base: {formatRupees(row.vendorPrice)}
                             </span>
-                            <span className="block font-extrabold text-neutral-900">
+                            <span className="font-extrabold text-neutral-900">
                               Sell: {formatRupees(row.sellingPrice)}
                             </span>
                           </div>
                         ) : (
                           <span className="font-extrabold text-neutral-900">
-                            {formatRupees(row.vendorPrice)}
+                            Base: {formatRupees(row.vendorPrice)}
                           </span>
                         )}
-                      </td>
+                      </div>
+                      {row.currentStock <= 0 ? (
+                        <span className="inline-flex items-center gap-0.5 text-[10.5px] font-bold text-rose-600 shrink-0">
+                          <AlertTriangle className="w-3 h-3" /> Out of Stock
+                        </span>
+                      ) : row.currentStock <= 10 ? (
+                        <span className="text-[10.5px] font-bold text-amber-600 shrink-0">
+                          Low ({row.currentStock})
+                        </span>
+                      ) : (
+                        <span className="text-[10.5px] font-semibold text-emerald-700 inline-flex items-center gap-0.5 shrink-0">
+                          <CheckCircle2 className="w-3 h-3" /> In Stock
+                        </span>
+                      )}
+                    </div>
 
-                      {/* Inline Stock Number Input */}
-                      <td className="py-3 px-3 align-middle">
-                        <div className="flex flex-col items-center justify-center gap-1">
-                          <div className="inline-flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDraftStocks((prev) => ({
-                                  ...prev,
-                                  [row.rowKey]: String(
-                                    Math.max(0, draftNum - 1)
-                                  ),
-                                }))
-                              }
-                              className="w-7 h-8 rounded-lg border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-700 font-bold text-xs flex items-center justify-center cursor-pointer"
-                            >
-                              -
-                            </button>
-                            <input
-                              type="number"
-                              min={0}
-                              value={draftStr}
-                              onChange={(e) =>
-                                setDraftStocks((prev) => ({
-                                  ...prev,
-                                  [row.rowKey]: e.target.value,
-                                }))
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.preventDefault();
-                                  void handleUpdateSingleRow(row);
-                                }
-                              }}
-                              className={`w-20 h-8 px-2 rounded-lg border text-center font-mono font-extrabold text-xs tabular-nums focus:outline-none ${
-                                isChanged
-                                  ? 'border-[#E85D1A] bg-white text-[#E85D1A] ring-2 ring-orange-500/15'
-                                  : row.currentStock <= 0
-                                  ? 'border-rose-300 bg-rose-50 text-rose-700'
-                                  : row.currentStock <= 10
-                                  ? 'border-amber-300 bg-amber-50 text-amber-800'
-                                  : 'border-neutral-200 bg-white text-neutral-900'
-                              }`}
-                            />
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setDraftStocks((prev) => ({
-                                  ...prev,
-                                  [row.rowKey]: String(draftNum + 1),
-                                }))
-                              }
-                              className="w-7 h-8 rounded-lg border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-700 font-bold text-xs flex items-center justify-center cursor-pointer"
-                            >
-                              +
-                            </button>
-                          </div>
-
-                          {row.currentStock <= 0 ? (
-                            <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-600">
-                              <AlertTriangle className="w-3 h-3" /> Out of Stock
-                            </span>
-                          ) : row.currentStock <= 10 ? (
-                            <span className="text-[10px] font-bold text-amber-600">
-                              Low Stock ({row.currentStock})
-                            </span>
-                          ) : (
-                            <span className="text-[10px] font-medium text-emerald-700 flex items-center gap-0.5">
-                              <CheckCircle2 className="w-2.5 h-2.5" /> In Stock
-                            </span>
-                          )}
-                        </div>
-                      </td>
-
-                      {/* Update Button */}
-                      <td className="py-3 px-4 align-middle text-right">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex items-center gap-1.5">
                         <button
                           type="button"
-                          disabled={isRowSaving}
-                          onClick={() => handleUpdateSingleRow(row)}
-                          className={`h-8 px-3.5 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                            isChanged
-                              ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-xs'
-                              : 'bg-slate-900 hover:bg-slate-800 text-white'
-                          }`}
+                          onClick={() =>
+                            setDraftStocks((prev) => ({
+                              ...prev,
+                              [row.rowKey]: String(Math.max(0, draftNum - 1)),
+                            }))
+                          }
+                          className="w-10 h-10 rounded-xl border border-neutral-200 bg-neutral-50 active:bg-neutral-200 text-neutral-800 font-extrabold text-sm flex items-center justify-center cursor-pointer"
                         >
-                          {isRowSaving ? (
-                            <>
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              <span>Saving...</span>
-                            </>
-                          ) : (
-                            <span>Update</span>
-                          )}
+                          -
                         </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                        <input
+                          type="number"
+                          min={0}
+                          value={draftStr}
+                          onChange={(e) =>
+                            setDraftStocks((prev) => ({
+                              ...prev,
+                              [row.rowKey]: e.target.value,
+                            }))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              void handleUpdateSingleRow(row);
+                            }
+                          }}
+                          className={`w-20 h-10 px-2 rounded-xl border text-center font-mono font-extrabold text-sm tabular-nums focus:outline-none ${
+                            isChanged
+                              ? 'border-[#E85D1A] bg-white text-[#E85D1A] ring-2 ring-orange-500/15'
+                              : row.currentStock <= 0
+                              ? 'border-rose-300 bg-rose-50 text-rose-700'
+                              : row.currentStock <= 10
+                              ? 'border-amber-300 bg-amber-50 text-amber-800'
+                              : 'border-neutral-200 bg-white text-neutral-900'
+                          }`}
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDraftStocks((prev) => ({
+                              ...prev,
+                              [row.rowKey]: String(draftNum + 1),
+                            }))
+                          }
+                          className="w-10 h-10 rounded-xl border border-neutral-200 bg-neutral-50 active:bg-neutral-200 text-neutral-800 font-extrabold text-sm flex items-center justify-center cursor-pointer"
+                        >
+                          +
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isRowSaving}
+                        onClick={() => handleUpdateSingleRow(row)}
+                        className={`h-10 px-4 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer flex-1 max-w-[140px] ${
+                          isChanged
+                            ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-xs'
+                            : 'bg-slate-900 hover:bg-slate-800 text-white'
+                        }`}
+                      >
+                        {isRowSaving ? (
+                          <>
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            <span>Saving...</span>
+                          </>
+                        ) : (
+                          <span>Update</span>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* Desktop Table (>= 768px) */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[680px]">
+                <thead>
+                  <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] font-extrabold uppercase tracking-wider text-neutral-500">
+                    <th className="py-3 px-4">SKU</th>
+                    <th className="py-3 px-3">Product Name &amp; Variant</th>
+                    {isSuperAdmin && <th className="py-3 px-3">Vendor</th>}
+                    <th className="py-3 px-3 text-right">
+                      {isSuperAdmin
+                        ? 'Vendor / Selling Price'
+                        : 'Your Base Price'}
+                    </th>
+                    <th className="py-3 px-3 text-center">Stock</th>
+                    <th className="py-3 px-4 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100 text-xs">
+                  {filteredRows.map((row) => {
+                    const draftStr =
+                      draftStocks[row.rowKey] ?? String(row.currentStock);
+                    const draftNum = Math.max(
+                      0,
+                      Math.round(Number(draftStr) || 0)
+                    );
+                    const isChanged = draftNum !== row.currentStock;
+                    const isRowSaving = savingRowKey === row.rowKey;
+
+                    return (
+                      <tr
+                        key={row.rowKey}
+                        className={`transition-colors ${
+                          isChanged
+                            ? 'bg-orange-50/40'
+                            : 'hover:bg-neutral-50/80'
+                        }`}
+                      >
+                        {/* SKU */}
+                        <td className="py-3 px-4 align-middle">
+                          <span className="font-mono font-extrabold text-slate-900 bg-slate-100 border border-slate-200 px-2 py-1 rounded-lg text-[11.5px] inline-block">
+                            {row.sku}
+                          </span>
+                          {row.hsnCode && row.hsnCode !== '-' && (
+                            <span className="block text-[10px] font-mono text-neutral-500 mt-1">
+                              HSN: {row.hsnCode}
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Product Name */}
+                        <td className="py-3 px-3 align-middle">
+                          <div className="flex items-center gap-2.5">
+                            <div className="w-10 h-10 rounded-xl bg-neutral-100 border border-neutral-200 p-1 shrink-0 flex items-center justify-center overflow-hidden">
+                              <ProductImage
+                                imageUrl={row.imageUrl}
+                                artworkKey={row.artworkKey}
+                                alt={row.productName}
+                                className="w-full h-full object-contain"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-bold text-neutral-900 line-clamp-1">
+                                {row.productName}
+                              </p>
+                              <p className="text-[11px] text-neutral-500">
+                                Variant:{' '}
+                                <span className="font-semibold text-neutral-700">
+                                  {row.variantLabel}
+                                </span>
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+
+                        {/* Vendor column (Super Admin only) */}
+                        {isSuperAdmin && (
+                          <td className="py-3 px-3 align-middle">
+                            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-700">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-900 text-white font-mono text-[10px]">
+                                {row.vendorCode}
+                              </span>
+                              <span className="truncate max-w-[130px]">
+                                {row.vendorName}
+                              </span>
+                            </span>
+                          </td>
+                        )}
+
+                        {/* Price column (Strict Privacy: Vendors see ONLY vendorPrice) */}
+                        <td className="py-3 px-3 align-middle text-right tabular-nums">
+                          {isSuperAdmin ? (
+                            <div>
+                              <span className="text-[11px] text-neutral-500">
+                                Base: {formatRupees(row.vendorPrice)}
+                              </span>
+                              <span className="block font-extrabold text-neutral-900">
+                                Sell: {formatRupees(row.sellingPrice)}
+                              </span>
+                            </div>
+                          ) : (
+                            <span className="font-extrabold text-neutral-900">
+                              {formatRupees(row.vendorPrice)}
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Inline Stock Number Input */}
+                        <td className="py-3 px-3 align-middle">
+                          <div className="flex flex-col items-center justify-center gap-1">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftStocks((prev) => ({
+                                    ...prev,
+                                    [row.rowKey]: String(
+                                      Math.max(0, draftNum - 1)
+                                    ),
+                                  }))
+                                }
+                                className="w-7 h-8 rounded-lg border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-700 font-bold text-xs flex items-center justify-center cursor-pointer"
+                              >
+                                -
+                              </button>
+                              <input
+                                type="number"
+                                min={0}
+                                value={draftStr}
+                                onChange={(e) =>
+                                  setDraftStocks((prev) => ({
+                                    ...prev,
+                                    [row.rowKey]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleUpdateSingleRow(row);
+                                  }
+                                }}
+                                className={`w-20 h-8 px-2 rounded-lg border text-center font-mono font-extrabold text-xs tabular-nums focus:outline-none ${
+                                  isChanged
+                                    ? 'border-[#E85D1A] bg-white text-[#E85D1A] ring-2 ring-orange-500/15'
+                                    : row.currentStock <= 0
+                                    ? 'border-rose-300 bg-rose-50 text-rose-700'
+                                    : row.currentStock <= 10
+                                    ? 'border-amber-300 bg-amber-50 text-amber-800'
+                                    : 'border-neutral-200 bg-white text-neutral-900'
+                                }`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDraftStocks((prev) => ({
+                                    ...prev,
+                                    [row.rowKey]: String(draftNum + 1),
+                                  }))
+                                }
+                                className="w-7 h-8 rounded-lg border border-neutral-200 bg-neutral-50 hover:bg-neutral-100 text-neutral-700 font-bold text-xs flex items-center justify-center cursor-pointer"
+                              >
+                                +
+                              </button>
+                            </div>
+
+                            {row.currentStock <= 0 ? (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] font-bold text-rose-600">
+                                <AlertTriangle className="w-3 h-3" /> Out of
+                                Stock
+                              </span>
+                            ) : row.currentStock <= 10 ? (
+                              <span className="text-[10px] font-bold text-amber-600">
+                                Low Stock ({row.currentStock})
+                              </span>
+                            ) : (
+                              <span className="text-[10px] font-medium text-emerald-700 flex items-center gap-0.5">
+                                <CheckCircle2 className="w-2.5 h-2.5" /> In
+                                Stock
+                              </span>
+                            )}
+                          </div>
+                        </td>
+
+                        {/* Update Button */}
+                        <td className="py-3 px-4 align-middle text-right">
+                          <button
+                            type="button"
+                            disabled={isRowSaving}
+                            onClick={() => handleUpdateSingleRow(row)}
+                            className={`h-8 px-3.5 rounded-lg text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                              isChanged
+                                ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-xs'
+                                : 'bg-slate-900 hover:bg-slate-800 text-white'
+                            }`}
+                          >
+                            {isRowSaving ? (
+                              <>
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <span>Saving...</span>
+                              </>
+                            ) : (
+                              <span>Update</span>
+                            )}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>

@@ -49,7 +49,11 @@ export interface ProductSpec {
 
 export type ProductSpecification = ProductSpec;
 
-export type ApprovalStatus = 'approved' | 'pending' | 'rejected';
+export type ApprovalStatus =
+  | 'approved'
+  | 'pending_approval'
+  | 'pending'
+  | 'rejected';
 
 export type VendorStatus = 'pending' | 'approved' | 'blocked';
 
@@ -115,6 +119,8 @@ export interface Product {
   inStock: boolean;
   isActive: boolean;
   approvalStatus: ApprovalStatus;
+  rejectionReason?: string;
+  gstPercent?: number;
   ordersPlaced: string;
   rating: string;
   deliveryText: string;
@@ -234,6 +240,8 @@ export interface OrderItemSnapshot {
   sku?: string;
   hsnCode?: string;
   hsn_code?: string;
+  gstPercent?: number;
+  gst_percent?: number;
   vendorId: string;
   vendorCode?: string;
   vendorName: string;
@@ -266,8 +274,12 @@ export interface InvoiceLineItemSnapshot {
   sku: string;
   hsnCode: string;
   qty: number;
+  rateInclGst?: number;
+  gstPercent?: number;
   unitRate: number;
   taxableValue: number;
+  igstPercent?: number;
+  igstAmount?: number;
   cgstPercent: number;
   cgstAmount: number;
   sgstPercent: number;
@@ -276,7 +288,10 @@ export interface InvoiceLineItemSnapshot {
 }
 
 export interface InvoiceSnapshot {
-  invoiceNumber: string; // e.g. "INV-HH-2026-0001"
+  invoiceNumber: string; // e.g. "HH/2627/00001"
+  buyerInvoiceNo?: string; // e.g. "HH/2627/00001"
+  vendorInvoiceNo?: string; // e.g. "V005/2627/00001"
+  poRefNo?: string; // e.g. "PO/HH/V005/26-27/00001"
   invoiceType: 'TAX INVOICE' | 'BILL OF SUPPLY / ORDER INVOICE';
   masterOrderId: string; // e.g. "OD0001"
   subOrderId: string; // e.g. "OD0001-HH0001-V001" or "OD0001-COMBINED"
@@ -285,6 +300,10 @@ export interface InvoiceSnapshot {
   paymentMethodLabel: string;
   // Store / Platform Branding Snapshot
   platformName: string;
+  platformLegalName?: string;
+  platformCin?: string;
+  platformStateName?: string;
+  platformStateCode?: string;
   platformLogoUrl?: string;
   platformEmail?: string;
   platformLocation: string;
@@ -306,6 +325,7 @@ export interface InvoiceSnapshot {
     shopName: string;
     address: string;
     phone: string;
+    gstin?: string;
   };
   // Exact Line Items Snapshot
   items: InvoiceLineItemSnapshot[];
@@ -313,16 +333,25 @@ export interface InvoiceSnapshot {
   gstState: {
     gstEnabled: boolean;
     gstPercent: number;
+    supplyType?: 'interstate' | 'intrastate';
+    igstAmount?: number;
     cgstAmount: number;
     sgstAmount: number;
     taxAmount: number;
     gstinNumber?: string;
+    sellerStateCode?: string;
+    sellerStateName?: string;
+    buyerStateCode?: string;
+    buyerStateName?: string;
   };
   // Exact Partial COD Breakdown Snapshot
   totals: {
     subtotal: number;
+    subTotalExclGst?: number;
     deliveryCharge: number;
+    shippingExclGst?: number;
     taxAmount: number;
+    roundOff?: number;
     grandTotal: number;
     amountInWords: string;
     advancePaidOnline: number;
@@ -335,8 +364,13 @@ export interface VendorSubOrder {
   id?: string; // Supabase UUID
   masterOrderRef?: string; // Supabase master_orders UUID
   subOrderId: string; // e.g. "OD0001-HH0001-V001"
+  subOrderNumber?: string; // Mirror of subOrderId (DB column: sub_order_number)
+  hhSeq?: number; // Global non-resetting HH sequence number (1, 2, 3, 4...)
   masterOrderId: string; // e.g. "OD0001"
-  invoiceNumber: string; // e.g. "INV-HH-2026-0001"
+  invoiceNumber: string; // e.g. "HH/2627/00001"
+  buyerInvoiceNo?: string; // e.g. "HH/2627/00001"
+  vendorInvoiceNo?: string; // e.g. "V005/2627/00001"
+  poRefNo?: string; // e.g. "PO/HH/V005/26-27/00001"
   invoiceSnapshot?: InvoiceSnapshot;
   splitSequence: string | number;
   vendorId: string;
@@ -373,12 +407,20 @@ export interface VendorSubOrder {
   shippingLabelUnlocked: boolean;
   logisticsPartner?: string;
   courierPartner?: string;
+  courierCode?: string;
   courierName?: string;
   courierLogoUrl?: string;
   awbCode?: string;
   awbNumber?: string;
   awbTrackingNumber?: string;
+  routingCode?: string; // e.g. "JOR/POD"
   numBoxes?: number;
+  paymentModeCode?: 'PREPAID' | 'PARTIAL_COD' | 'COD';
+  codPayable?: number;
+  razorpayPaymentId?: string;
+  razorpayOrderId?: string;
+  roundOff?: number;
+  supplyType?: 'interstate' | 'intrastate';
   dispatchedAt?: string;
   deliveredAt?: string;
   commissionRate?: number;
@@ -396,7 +438,9 @@ export interface Order {
   dbId?: string; // Supabase UUID
   id: string; // Sequential Master Order ID: "OD0001", "OD0002"...
   orderId: string;
+  masterOrderNumber?: string; // Mirror of id (DB column: master_order_number)
   invoiceNumber: string;
+  buyerInvoiceNo?: string;
   masterInvoiceSnapshot?: InvoiceSnapshot;
   createdAt: string;
   customerId?: string;
@@ -532,8 +576,35 @@ export interface CourierPartner {
   createdAt?: string;
 }
 
+export type CourierAggregatorProvider =
+  | 'manual'
+  | 'shiprocket'
+  | 'delhivery'
+  | 'bluedart'
+  | 'dtdc'
+  | 'xpressbees';
+
+export interface IntegrationSettings {
+  courierProvider: CourierAggregatorProvider;
+  courierMode: 'sandbox' | 'production';
+  courierAccountId?: string;
+  courierPickupLocation?: string;
+  courierWebhookUrl?: string;
+  courierAutoAssignAwb?: boolean;
+  razorpayEnabled?: boolean;
+  razorpayMode: 'test' | 'live';
+  razorpayKeyId?: string; // Public key ID only (rzp_test_... / rzp_live_...)
+  razorpayWebhookUrl?: string;
+  razorpayEnablePartialCod?: boolean;
+}
+
 export interface StoreSettings {
   storeName: string;
+  legalName?: string;
+  companyCin?: string;
+  companyStateName?: string;
+  companyStateCode?: string;
+  allowVendorPrintBuyerInvoice?: boolean;
   location: string;
   whatsappNumber: string;
   displayPhone: string;
@@ -559,11 +630,13 @@ export interface StoreSettings {
   gstPercent?: number;
   otpProvider?: string;
   otpApiKey?: string;
+  enablePackagingVideo?: boolean; // Feature flag: false by default (packaging video on hold)
   videoAutoDeleteDays?: number; // 7 | 10 | 15 (default 15)
   themeSettings: ThemeSettings;
   logisticsSettings: LogisticsSettings;
   whatsappSettings: WhatsAppAutomationSettings;
   gstSettings: GstSettings;
+  integrationSettings?: IntegrationSettings;
 }
 
 export interface NotificationItem {

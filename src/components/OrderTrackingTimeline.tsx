@@ -19,10 +19,11 @@ interface OrderTrackingTimelineProps {
   cancellationReason?: string;
   stockConfirmed?: boolean;
   hasPackingVideo?: boolean;
+  enablePackagingVideo?: boolean;
   compact?: boolean;
 }
 
-const TIMELINE_STEPS = [
+const TIMELINE_STEPS_WITH_VIDEO = [
   {
     key: 'placed',
     label: 'Order Placed',
@@ -61,11 +62,65 @@ const TIMELINE_STEPS = [
   },
 ] as const;
 
+const TIMELINE_STEPS_STANDARD = [
+  {
+    key: 'placed',
+    label: 'Order Placed',
+    shortLabel: 'Placed',
+    icon: ClipboardList,
+  },
+  {
+    key: 'stock_label',
+    label: 'Stock & Label',
+    shortLabel: 'Label Ready',
+    icon: PackageCheck,
+  },
+  {
+    key: 'ready_pickup',
+    label: 'Ready for Dispatch',
+    shortLabel: 'Ready',
+    icon: ShieldCheck,
+  },
+  {
+    key: 'in_transit',
+    label: 'In Transit / Live Tracking',
+    shortLabel: 'In Transit',
+    icon: Truck,
+  },
+  {
+    key: 'delivered',
+    label: 'Delivered',
+    shortLabel: 'Delivered',
+    icon: CheckCircle2,
+  },
+] as const;
+
 function getCompletedStepIndex(
   status: SubOrderStatus,
   stockConfirmed?: boolean,
-  hasPackingVideo?: boolean
+  hasPackingVideo?: boolean,
+  enablePackagingVideo = false
 ): number {
+  if (!enablePackagingVideo) {
+    switch (status) {
+      case 'New Order':
+        return stockConfirmed ? 1 : 0;
+      case 'Packed':
+      case 'Pending Video Approval':
+      case 'Video Rejected':
+        return 1;
+      case 'Ready for Dispatch':
+        return 2;
+      case 'In Transit':
+      case 'RTO Initiated':
+      case 'RTO Received':
+        return 3;
+      case 'Delivered':
+        return 4;
+      default:
+        return 0;
+    }
+  }
   switch (status) {
     case 'New Order':
       return stockConfirmed ? 1 : 0;
@@ -96,10 +151,19 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
   cancellationReason,
   stockConfirmed,
   hasPackingVideo,
+  enablePackagingVideo = false,
   compact = false,
 }) => {
-  const activeIdx = getCompletedStepIndex(status, stockConfirmed, hasPackingVideo);
-  const isRejected = status === 'Video Rejected';
+  const steps = enablePackagingVideo
+    ? TIMELINE_STEPS_WITH_VIDEO
+    : TIMELINE_STEPS_STANDARD;
+  const activeIdx = getCompletedStepIndex(
+    status,
+    stockConfirmed,
+    hasPackingVideo,
+    enablePackagingVideo
+  );
+  const isRejected = enablePackagingVideo && status === 'Video Rejected';
   const isRto = status === 'RTO Initiated' || status === 'RTO Received';
   const isCancelled = status === 'Cancelled';
 
@@ -121,8 +185,12 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
         <div className="mb-2.5 px-2.5 py-2 rounded-lg bg-red-50 border border-red-200 flex items-start gap-2 text-xs text-red-700">
           <AlertTriangle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
           <div>
-            <p className="font-extrabold">Packing Video Rejected — Re-Upload Required</p>
-            {rejectionNote && <p className="text-[11px] mt-0.5">{rejectionNote}</p>}
+            <p className="font-extrabold">
+              Packing Video Rejected — Re-Upload Required
+            </p>
+            {rejectionNote && (
+              <p className="text-[11px] mt-0.5">{rejectionNote}</p>
+            )}
           </div>
         </div>
       )}
@@ -156,8 +224,12 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-6 gap-1">
-        {TIMELINE_STEPS.map((step, idx) => {
+      <div
+        className={`grid gap-1 ${
+          enablePackagingVideo ? 'grid-cols-6' : 'grid-cols-5'
+        }`}
+      >
+        {steps.map((step, idx) => {
           const Icon = step.icon;
           const isDone = idx <= activeIdx && !(isRejected && idx === 2);
           const isCurrent = idx === activeIdx;
@@ -190,7 +262,7 @@ export const OrderTrackingTimeline: React.FC<OrderTrackingTimelineProps> = ({
                 </div>
                 <div
                   className={`h-0.5 flex-1 ${
-                    idx === TIMELINE_STEPS.length - 1
+                    idx === steps.length - 1
                       ? 'bg-transparent'
                       : idx < activeIdx
                       ? 'bg-emerald-500'

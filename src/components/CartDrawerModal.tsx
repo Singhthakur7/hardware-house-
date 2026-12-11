@@ -376,19 +376,11 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
 
               <div className="space-y-1 text-xs tabular-nums">
                 <div className="flex justify-between text-neutral-600">
-                  <span>Items Subtotal</span>
+                  <span>Items Subtotal (incl. GST)</span>
                   <span className="font-semibold text-neutral-900">
                     {formatRupees(b2bEval.itemsSubtotal)}
                   </span>
                 </div>
-                {gstEnabled && (
-                  <div className="flex justify-between text-neutral-600">
-                    <span>GST ({b2bEval.gstPercent}%)</span>
-                    <span className="font-semibold text-neutral-900">
-                      {formatRupees(b2bEval.taxAmount)}
-                    </span>
-                  </div>
-                )}
                 <div className="flex justify-between text-neutral-600">
                   <span className="flex items-center gap-1">
                     <Truck className="w-3.5 h-3.5 text-neutral-400" />
@@ -399,6 +391,25 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                     {formatRupees(b2bEval.totalDeliveryCharge)}
                   </span>
                 </div>
+                {gstEnabled && (
+                  <div className="flex justify-between text-[11px] text-neutral-500">
+                    <span>
+                      Incl. GST (Taxable: {formatRupees(b2bEval.subTotalExclGst)})
+                    </span>
+                    <span className="font-semibold text-neutral-700">
+                      {formatRupees(b2bEval.taxAmount)}
+                    </span>
+                  </div>
+                )}
+                {Math.abs(b2bEval.roundOff) > 0.001 && (
+                  <div className="flex justify-between text-[11px] text-neutral-500">
+                    <span>Round off</span>
+                    <span className="font-semibold text-neutral-700">
+                      {b2bEval.roundOff < 0 ? '-' : '+'}
+                      {formatRupees(Math.abs(b2bEval.roundOff))}
+                    </span>
+                  </div>
+                )}
                 <div className="pt-1.5 border-t border-neutral-100 flex justify-between text-[14px] font-extrabold text-neutral-950">
                   <span>Grand Total</span>
                   <span>{formatRupees(b2bEval.grandTotal)}</span>

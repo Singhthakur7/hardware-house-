@@ -19,6 +19,7 @@ import {
   PhoneCall,
   Plus,
   Printer,
+  Receipt,
   RotateCcw,
   Search,
   ShieldAlert,
@@ -78,6 +79,7 @@ import {
 import {
   ensureSubOrderInvoiceSnapshot,
   generateAwbShippingLabelPDF,
+  generateInvoicePDF,
   generateInvoiceToVendorPDF,
   generatePickupChallanPDF,
   generateVendorDispatchSlipPDF,
@@ -93,10 +95,12 @@ import { VendorEarningsTab } from '../components/VendorEarningsTab';
 import { MultiImageUploader } from '../components/MultiImageUploader';
 import { QuickStockManagementTab } from '../components/QuickStockManagementTab';
 import { ProductAnalyticsTab } from '../components/ProductAnalyticsTab';
+import { BillsInvoicesTab } from '../components/BillsInvoicesTab';
 
 type VendorTab =
   | 'overview'
   | 'orders'
+  | 'bills'
   | 'earnings'
   | 'products'
   | 'stock'
@@ -278,6 +282,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   const [pCategory, setPCategory] = useState(categories[0]?.id || 'fasteners');
   const [pSubCategory, setPSubCategory] = useState('');
   const [pHsnCode, setPHsnCode] = useState('');
+  const [pGstPercent, setPGstPercent] = useState('18');
   const [pMoq, setPMoq] = useState('1');
   const [pImages, setPImages] = useState<string[]>([]);
   const [pArtworkKey, setPArtworkKey] = useState<ArtworkKey>('drywall-screw');
@@ -312,6 +317,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   );
   const activeDispatchMeta = DISPATCH_MODE_META[activeDispatchMode];
   const platformSupportPhone = getPlatformSupportPhone(settings);
+  const enablePackagingVideo = Boolean(settings.enablePackagingVideo);
 
   useEffect(() => {
     if (activeVendor) {
@@ -708,6 +714,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     setPCategory(categories[0]?.id || 'fasteners');
     setPSubCategory(categories[0]?.subCategories[0] || 'General');
     setPHsnCode('');
+    setPGstPercent('18');
     setPMoq('1');
     setPImages([]);
     setPArtworkKey('drywall-screw');
@@ -723,7 +730,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         price: 250,
         mrp: 320,
         stock: 40,
-        sku: `${activeVendor.vendorCode}-SKU-01`,
+        sku: '',
       },
     ]);
     setProductModalOpen(true);
@@ -736,6 +743,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     setPCategory(product.categoryId);
     setPSubCategory(product.subCategory);
     setPHsnCode(product.hsnCode || '');
+    setPGstPercent(String(product.gstPercent ?? 18));
     setPMoq(String(product.moq));
     const existingGallery =
       Array.isArray(product.images) && product.images.length > 0
@@ -798,7 +806,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
           price: baseRef,
           mrp: prev[0]?.mrp || 320,
           stock: 25,
-          sku: `${activeVendor.vendorCode}-SKU-0${prev.length + 1}`,
+          sku: '',
         },
       ];
     });
@@ -889,9 +897,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
           price: sellingPrice,
           mrp,
           stock,
-          sku:
-            v.sku.trim() ||
-            `${activeVendor.vendorCode}-SKU-0${idx + 1}`,
+          sku: v.sku.trim(),
         };
       });
 
@@ -904,6 +910,31 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         .slice(0, 6);
       const cleanImg = sanitizedGallery[0] || '';
       const productId = editingProduct ? editingProduct.id : '';
+      const gstPercentNum = Math.max(0, Math.min(28, Number(pGstPercent) || 0));
+
+      // Mandatory Super Admin Approval Workflow:
+      // Any NEW product OR any edit to TP (incl. GST) / GST% / previously rejected product
+      // MUST go to `pending_approval` so it never publishes directly to buyers without Admin pricing approval.
+      const priceOrGstChanged = editingProduct
+        ? cleanVariants.length !== (editingProduct.variants || []).length ||
+          (editingProduct.gstPercent ?? 18) !== gstPercentNum ||
+          cleanVariants.some((cv, idx) => {
+            const orig =
+              (editingProduct.variants || []).find((ev) => ev.id === cv.id) ||
+              (editingProduct.variants || [])[idx];
+            const origTp = Number(
+              orig?.vendorPrice ?? orig?.price ?? editingProduct.vendorPrice ?? 0
+            );
+            return Number(cv.vendorPrice ?? cv.price) !== origTp;
+          })
+        : true;
+
+      const nextApprovalStatus =
+        !editingProduct ||
+        priceOrGstChanged ||
+        editingProduct.approvalStatus !== 'approved'
+          ? 'pending_approval'
+          : 'approved';
 
       const payload: Product = {
         id: productId,
@@ -926,7 +957,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
         moq: moqNum,
         inStock: totalStock > 0,
         isActive: editingProduct ? editingProduct.isActive : true,
-        approvalStatus: 'approved',
+        approvalStatus: nextApprovalStatus,
+        rejectionReason:
+          nextApprovalStatus === 'pending_approval'
+            ? ''
+            : editingProduct?.rejectionReason,
+        gstPercent: gstPercentNum,
         ordersPlaced: editingProduct?.ordersPlaced || 'Verified B2B Listing',
         rating: editingProduct?.rating || '4.8',
         deliveryText: editingProduct?.deliveryText || 'Est. delivery in 2–4 days',
@@ -949,9 +985,9 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
       await onSaveProduct(payload);
       setProductModalOpen(false);
       onShowToast(
-        editingProduct
-          ? `Updated ${payload.name} (${cleanVariants.length} variants)`
-          : `Published ${payload.name} under [${activeVendor.vendorCode}]`,
+        nextApprovalStatus === 'pending_approval'
+          ? `Submitted "${payload.name}" for Super Admin approval & customer pricing.`
+          : `Updated ${payload.name} (${cleanVariants.length} variants)`,
         'success'
       );
     } catch {
@@ -1129,12 +1165,19 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
               { id: 'overview', label: 'Overview', Icon: LayoutDashboard },
               {
                 id: 'orders',
-                label: `Sub-Orders & Video (${mySubOrders.length})`,
+                label: enablePackagingVideo
+                  ? `Sub-Orders & Video (${mySubOrders.length})`
+                  : `Sub-Orders (${mySubOrders.length})`,
                 Icon: ShoppingBag,
               },
               {
+                id: 'bills',
+                label: 'Bills & Invoices',
+                Icon: Receipt,
+              },
+              {
                 id: 'earnings',
-                label: 'Earnings & Commission',
+                label: 'Payouts & Settlements',
                 Icon: BadgeIndianRupee,
               },
               {
@@ -1587,7 +1630,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           />
                         </div>
 
-                        {vendorStats.pendingVideoCount > 0 ? (
+                        {enablePackagingVideo && vendorStats.pendingVideoCount > 0 ? (
                           <button
                             type="button"
                             onClick={() => {
@@ -1679,15 +1722,26 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 <h2 className="text-sm font-extrabold flex items-center gap-2">
                   <Package className="w-4 h-4 text-amber-400" />
                   <span>
-                    4-Step Order Fulfillment Workflow (Stock → Label → Video → Dispatch)
+                    {enablePackagingVideo
+                      ? '4-Step Order Fulfillment Workflow (Stock → Label → Video → Dispatch)'
+                      : '3-Step Order Fulfillment Workflow (Stock → Label → Dispatch)'}
                   </span>
                 </h2>
                 <p className="text-xs text-slate-300 mt-0.5">
                   <strong>1.</strong> Confirm item stock availability ·{' '}
-                  <strong>2.</strong> Print Shipping Label, Pickup Challan &amp; Invoice ·{' '}
-                  <strong>3.</strong> Upload packing video showing items &amp; pasted label (max{' '}
-                  {MAX_PACKING_VIDEO_MB} MB) ·{' '}
-                  <strong>4.</strong> Mark Ready for Dispatch / Dispatched.
+                  <strong>2.</strong> Print Shipping Label, Pickup Challan &amp;
+                  Purchase Invoice ·{' '}
+                  {enablePackagingVideo ? (
+                    <>
+                      <strong>3.</strong> Upload packing video showing items
+                      &amp; pasted label (max {MAX_PACKING_VIDEO_MB} MB) ·{' '}
+                      <strong>4.</strong> Mark Ready for Dispatch / Dispatched.
+                    </>
+                  ) : (
+                    <>
+                      <strong>3.</strong> Mark Ready for Dispatch / Dispatched.
+                    </>
+                  )}
                 </p>
               </div>
             </div>
@@ -1828,12 +1882,13 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   const isStep2Unlocked = isStockConfirmed && !isSubCancelled;
                   const isStep3Unlocked = isStep2Unlocked;
                   const hasPackingVideo = Boolean(subOrder.packingVideoUrl);
-                  const isStep4Unlocked =
-                    isStep2Unlocked &&
-                    (hasPackingVideo ||
-                      subOrder.status === 'Ready for Dispatch' ||
-                      subOrder.status === 'In Transit' ||
-                      subOrder.status === 'Delivered');
+                  const isStep4Unlocked = enablePackagingVideo
+                    ? isStep2Unlocked &&
+                      (hasPackingVideo ||
+                        subOrder.status === 'Ready for Dispatch' ||
+                        subOrder.status === 'In Transit' ||
+                        subOrder.status === 'Delivered')
+                    : isStep2Unlocked;
 
                   const vendorInvoiceSnap = ensureSubOrderInvoiceSnapshot(
                     subOrder,
@@ -1992,8 +2047,9 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 : subOrder.status}
                             </span>
                             <span className="text-[11px] font-mono font-semibold text-slate-500">
-                              Invoice: {vendorInvoiceSnap.invoiceNumber} · Master:{' '}
-                              {subOrder.masterOrderId}
+                              Master: {subOrder.masterOrderId} · Inv:{' '}
+                              {subOrder.vendorInvoiceNo || vendorInvoiceSnap.invoiceNumber}
+                              {subOrder.poRefNo ? ` · ${subOrder.poRefNo}` : ''}
                             </span>
                             {subOrder.holdVideoForClaim && (
                               <span className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2 py-0.5 rounded-full bg-rose-100 text-rose-800">
@@ -2104,6 +2160,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         cancellationReason={subOrder.cancellationReason}
                         stockConfirmed={isStockConfirmed}
                         hasPackingVideo={hasPackingVideo}
+                        enablePackagingVideo={enablePackagingVideo}
                       />
 
                       {/* ==================== STEP 1: PER-ITEM STOCK AVAILABILITY TABLE (MATCHING REFERENCE IMAGE) ==================== */}
@@ -2475,6 +2532,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                       subOrder: effectiveSubOrder,
                                       masterOrder,
                                       settings,
+                                      courierPartners: settings.courierPartners,
                                     });
                                     onShowToast(
                                       `Downloaded AWB Shipping Label PDF (${subOrder.subOrderId})!`,
@@ -2509,9 +2567,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                       subOrder: effectiveSubOrder,
                                       masterOrder,
                                       settings,
+                                      courierPartners: settings.courierPartners,
                                       mode: activeDispatchMode,
                                       numBoxes: currentBoxes,
-                                      priceMode: 'vendor',
+                                      priceMode: 'selling',
                                     });
                                     onShowToast(
                                       `Downloaded Pickup Challan PDF (${currentBoxes} box${currentBoxes > 1 ? 'es' : ''})!`,
@@ -2543,6 +2602,29 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   <Download className="w-3.5 h-3.5" />
                                   <span>Invoice to Vendor (PDF)</span>
                                 </button>
+
+                                {settings.allowVendorPrintBuyerInvoice && (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const buyerSnap = ensureSubOrderInvoiceSnapshot(
+                                        effectiveSubOrder,
+                                        masterOrder,
+                                        settings,
+                                        1
+                                      );
+                                      await generateInvoicePDF(buyerSnap);
+                                      onShowToast(
+                                        `Downloaded Buyer Tax Invoice PDF for Box Insert (${subOrder.subOrderId})!`,
+                                        'success'
+                                      );
+                                    }}
+                                    className="h-9 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <Download className="w-3.5 h-3.5" />
+                                    <span>Buyer Tax Invoice (Box Insert)</span>
+                                  </button>
+                                )}
 
                                 {activeDispatchMode !== 'courier_label' && (
                                   <button
@@ -2608,7 +2690,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         })()}
                       </div>
 
-                      {/* ==================== STEP 3: UPLOAD PACKAGING VIDEO (STRICTLY AFTER STEP 2 LABEL) ==================== */}
+                      {/* ==================== STEP 3: UPLOAD PACKAGING VIDEO (FEATURE-FLAGGED — HIDDEN WHEN ON HOLD) ==================== */}
+                      {enablePackagingVideo && (
                       <div
                         className={`rounded-xl border p-3.5 space-y-3 ${
                           isStep3Unlocked
@@ -2735,8 +2818,9 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           </div>
                         )}
                       </div>
+                      )}
 
-                      {/* ==================== STEP 4: MARK READY FOR DISPATCH / DISPATCHED (+ RTO & RESTOCK) ==================== */}
+                      {/* ==================== FINAL STEP: MARK READY FOR DISPATCH / DISPATCHED (+ RTO & RESTOCK) ==================== */}
                       {onUpdateSubOrderStatus && (
                         <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div className="flex items-center gap-2">
@@ -2750,18 +2834,21 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   : 'bg-slate-300 text-slate-600'
                               }`}
                             >
-                              4
+                              {enablePackagingVideo ? 4 : 3}
                             </span>
                             <div>
                               <h4 className="text-xs font-extrabold text-slate-900">
-                                Step 4: Mark Ready for Dispatch / Dispatched
+                                Step {enablePackagingVideo ? 4 : 3}: Mark Ready
+                                for Dispatch / Dispatched
                               </h4>
                               <p className="text-[11px] text-slate-500">
                                 {isSubCancelled
                                   ? 'Order cancelled — dispatch actions disabled.'
                                   : isStep4Unlocked
                                   ? 'Update handover & transit status as courier picks up the parcel.'
-                                  : 'Upload the packing video in Step 3 to unlock dispatch handover.'}
+                                  : enablePackagingVideo
+                                  ? 'Upload the packing video in Step 3 to unlock dispatch handover.'
+                                  : 'Confirm item stock availability in Step 1 to unlock dispatch handover.'}
                               </p>
                             </div>
                           </div>
@@ -2927,7 +3014,19 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
           </div>
         )}
 
-        {/* ==================== TAB 2B: EARNINGS & COMMISSION (ISOLATED) ==================== */}
+        {/* ==================== TAB 2A: DATE-WISE BILLS & INVOICES ==================== */}
+        {activeTab === 'bills' && (
+          <BillsInvoicesTab
+            mode="vendor"
+            activeVendor={activeVendor}
+            orders={orders}
+            products={products}
+            settings={settings}
+            onShowToast={onShowToast}
+          />
+        )}
+
+        {/* ==================== TAB 2B: PAYOUTS & SETTLEMENTS (STRICTLY VENDOR TP) ==================== */}
         {activeTab === 'earnings' && (
           <VendorEarningsTab
             activeVendor={activeVendor}
@@ -2996,17 +3095,37 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         <h3 className="text-xs sm:text-sm font-bold text-neutral-900 line-clamp-1">
                           {product.name}
                         </h3>
-                        <span className="text-[10.5px] font-bold px-2 py-0.5 rounded bg-orange-50 text-[#E85D1A] shrink-0">
-                          {product.variants?.length || 1} Variants
+                        <span
+                          className={`text-[10px] font-extrabold px-2 py-0.5 rounded-full shrink-0 ${
+                            product.approvalStatus === 'approved'
+                              ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              : product.approvalStatus === 'rejected'
+                              ? 'bg-rose-50 text-rose-700 border border-rose-200'
+                              : 'bg-amber-50 text-amber-800 border border-amber-200'
+                          }`}
+                        >
+                          {product.approvalStatus === 'approved'
+                            ? 'Approved & Live'
+                            : product.approvalStatus === 'rejected'
+                            ? 'Rejected'
+                            : 'Pending Approval'}
                         </span>
                       </div>
 
                       <p className="text-xs font-extrabold text-[#E85D1A] tabular-nums">
-                        Base Price: ₹{product.vendorPrice ?? product.price}{' '}
+                        TP (incl. GST): ₹{product.vendorPrice ?? product.price}{' '}
                         <span className="text-neutral-500 font-normal">
-                          · Total Stock: {product.stock} · MOQ {product.moq}
+                          · GST {product.gstPercent ?? 18}% · HSN:{' '}
+                          {product.hsnCode || '—'} · Stock: {product.stock}
                         </span>
                       </p>
+
+                      {product.approvalStatus === 'rejected' &&
+                        product.rejectionReason && (
+                          <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2.5 py-1">
+                            Admin Note: {product.rejectionReason}
+                          </p>
+                        )}
 
                       {product.variants && product.variants.length > 0 && (
                         <div className="flex flex-wrap gap-1">
@@ -3299,7 +3418,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                 <div>
                   <label className="block text-xs font-semibold text-neutral-700 mb-1">
                     Category
@@ -3334,15 +3453,32 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-neutral-700 mb-1">
-                    HSN Code
+                    HSN Code *
                   </label>
                   <input
                     type="text"
+                    required
                     value={pHsnCode}
                     onChange={(e) => setPHsnCode(e.target.value.toUpperCase())}
-                    placeholder="e.g. 83024110"
+                    placeholder="e.g. 83013000"
                     className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs font-mono"
                   />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-neutral-700 mb-1">
+                    GST % *
+                  </label>
+                  <select
+                    value={pGstPercent}
+                    onChange={(e) => setPGstPercent(e.target.value)}
+                    className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-xs font-bold bg-white"
+                  >
+                    <option value="0">0% GST</option>
+                    <option value="5">5% GST</option>
+                    <option value="12">12% GST</option>
+                    <option value="18">18% GST</option>
+                    <option value="28">28% GST</option>
+                  </select>
                 </div>
               </div>
 
@@ -3409,7 +3545,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       </div>
                       <div>
                         <label className="block text-[10px] font-bold text-slate-600">
-                          Your Base Price (₹)
+                          TP (incl. GST) (₹) *
                         </label>
                         <input
                           type="number"
@@ -3452,6 +3588,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 sku: e.target.value,
                               })
                             }
+                            placeholder="Auto-SKU"
                             className="w-full h-8 px-2 rounded-lg border border-slate-200 text-[10px] font-mono"
                           />
                         </div>
@@ -3511,6 +3648,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 />
               </div>
 
+              <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-[11px] font-semibold text-amber-900">
+                New listings and TP price changes are sent to Super Admin Approval before going live on the Customer Storefront.
+              </div>
+
               <div className="pt-2 flex justify-end gap-2">
                 <button
                   type="button"
@@ -3525,10 +3666,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   className="h-10 px-5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-60 text-white text-xs font-bold"
                 >
                   {isSavingProduct
-                    ? 'Saving...'
+                    ? 'Submitting...'
                     : editingProduct
-                    ? 'Save Changes'
-                    : 'Publish Product'}
+                    ? 'Save & Submit'
+                    : 'Submit for Approval'}
                 </button>
               </div>
             </form>
@@ -3596,8 +3737,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   <span>Update RTO Status · {rtoTarget.subOrderId}</span>
                 </h3>
                 <p className="text-[11px] text-neutral-500 mt-0.5">
-                  RTO orders are automatically excluded from commission &amp;
-                  payout totals.
+                  RTO orders are automatically excluded from payout totals.
                 </p>
               </div>
               <button

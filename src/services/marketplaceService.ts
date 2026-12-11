@@ -12,8 +12,10 @@ import {
   sanitizeImageUrl,
 } from '../config';
 import {
+  ApprovalStatus,
   ArtworkKey,
   CourierPartner,
+  IntegrationSettings,
   InvoiceSnapshot,
   Order,
   OrderItem,
@@ -39,7 +41,10 @@ import {
   buildMasterOrderCombinedSnapshot,
   buildSubOrderInvoiceSnapshot,
   ensureSubOrderInvoiceSnapshot,
+  formatBuyerInvoiceNumber,
+  formatPoRefNumber,
   formatVendorInvoiceNumber,
+  formatVendorSelfBillingInvoiceNo,
 } from './invoiceService';
 import {
   isOrderItemAvailable,
@@ -48,16 +53,74 @@ import {
   roundCurrency,
 } from './commissionService';
 import { normalizeDispatchMode } from './dispatchPrivacyService';
+import {
+  DEFAULT_COURIER_PARTNERS,
+  normalizeCourierKey,
+  resolveCourierBranding,
+} from '../utils/courierBranding';
+import {
+  buildProductGstMap,
+  calculateGstBilling,
+  mapOrderItemsToGstInputs,
+  round2,
+} from '../utils/gstCalculator';
 
-export const DEFAULT_COURIER_PARTNERS: CourierPartner[] = [
-  { id: 'cp-delhivery', name: 'Delhivery', code: 'DELHIVERY', logoUrl: '', isActive: true },
-  { id: 'cp-shiprocket', name: 'Shiprocket', code: 'SHIPROCKET', logoUrl: '', isActive: true },
-  { id: 'cp-bluedart', name: 'Blue Dart', code: 'BLUEDART', logoUrl: '', isActive: true },
-  { id: 'cp-dtdc', name: 'DTDC', code: 'DTDC', logoUrl: '', isActive: true },
-  { id: 'cp-xpressbees', name: 'Xpressbees', code: 'XPRESSBEES', logoUrl: '', isActive: true },
-];
+export { DEFAULT_COURIER_PARTNERS };
 
-const LOCAL_COURIER_PARTNERS_KEY = 'hh_courier_partners_cache_v1';
+const LOCAL_COURIER_PARTNERS_KEY = 'hh_courier_partners_cache_v2';
+const LOCAL_INTEGRATION_SETTINGS_KEY = 'hh_integration_settings_cache_v1';
+const LOCAL_COMPANY_BILLING_KEY = 'hh_company_billing_meta_v1';
+
+interface LocalCompanyBillingMeta {
+  legalName?: string;
+  companyCin?: string;
+  companyStateName?: string;
+  companyStateCode?: string;
+  allowVendorPrintBuyerInvoice?: boolean;
+}
+
+function readLocalCompanyBillingMeta(): LocalCompanyBillingMeta {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_COMPANY_BILLING_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as LocalCompanyBillingMeta)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalCompanyBillingMeta(meta: LocalCompanyBillingMeta): void {
+  try {
+    window.localStorage.setItem(LOCAL_COMPANY_BILLING_KEY, JSON.stringify(meta));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function readLocalIntegrationSettings(): IntegrationSettings | undefined {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_INTEGRATION_SETTINGS_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? (parsed as IntegrationSettings)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeLocalIntegrationSettings(cfg?: IntegrationSettings): void {
+  if (!cfg) return;
+  try {
+    window.localStorage.setItem(LOCAL_INTEGRATION_SETTINGS_KEY, JSON.stringify(cfg));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function readLocalCourierPartners(): CourierPartner[] {
   try {
@@ -342,6 +405,9 @@ interface StoredVariantRecord extends ProductVariant {
   specifications?: ProductSpecification[];
   galleryImages?: string[];
   hsnCode?: string;
+  gstPercent?: number;
+  approvalStatus?: ApprovalStatus;
+  rejectionReason?: string;
   productViews?: number;
   addToCartCount?: number;
   unitsSold?: number;
@@ -357,6 +423,9 @@ export function normalizeProduct(
     vendor_price?: number | string | null;
     selling_price?: number | string | null;
     hsn_code?: string | null;
+    gst_percent?: number | string | null;
+    approval_status?: string | null;
+    rejection_reason?: string | null;
     sku?: string | null;
     stock?: number | string | null;
     product_views?: number | string | null;
@@ -559,6 +628,36 @@ export function normalizeProduct(
   const finalSellingPrice =
     primaryVariant.sellingPrice ?? baseSellingPrice ?? basePrice;
 
+  const rawApprovalStr = String(
+    raw.approval_status ??
+      raw.approvalStatus ??
+      firstVar?.approvalStatus ??
+      'approved'
+  )
+    .trim()
+    .toLowerCase();
+  const normalizedApproval: ApprovalStatus =
+    rawApprovalStr === 'pending_approval' || rawApprovalStr === 'pending'
+      ? 'pending_approval'
+      : rawApprovalStr === 'rejected'
+      ? 'rejected'
+      : 'approved';
+
+  const cleanRejectionReason = String(
+    raw.rejection_reason ??
+      raw.rejectionReason ??
+      firstVar?.rejectionReason ??
+      ''
+  ).trim();
+
+  const rawGstVal = Number(
+    raw.gst_percent ?? raw.gstPercent ?? firstVar?.gstPercent ?? 18
+  );
+  const cleanGstPercent =
+    !Number.isNaN(rawGstVal) && rawGstVal >= 0 && rawGstVal <= 28
+      ? rawGstVal
+      : 18;
+
   return {
     id,
     productId: id,
@@ -580,7 +679,9 @@ export function normalizeProduct(
     moq,
     inStock,
     isActive,
-    approvalStatus: raw.approvalStatus || 'approved',
+    approvalStatus: normalizedApproval,
+    rejectionReason: cleanRejectionReason || undefined,
+    gstPercent: cleanGstPercent,
     ordersPlaced: raw.ordersPlaced || 'Verified Wholesale Listing',
     rating: raw.rating || '4.8',
     deliveryText: raw.deliveryText || 'Est. delivery in 2–5 days',
@@ -613,10 +714,37 @@ export function isFullPrepaidPaymentMode(mode?: string): boolean {
   );
 }
 
+export interface AllocatedSubOrderIds {
+  vendorCode: string;
+  hhSeq: number;
+  subOrderNumber: string; // e.g. "OD0001-HH0001-V001"
+  buyerInvoiceNo: string; // e.g. "HH/2627/00001"
+  vendorInvoiceNo: string; // e.g. "V001/2627/00001"
+  poRefNo: string; // e.g. "PO/HH/V001/26-27/00001"
+}
+
+export function buildSkuPrefix(brandOrName?: string, category?: string): string {
+  const raw = (brandOrName || category || 'HH')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)[0] || 'HH';
+  return raw.slice(0, 8) || 'HH';
+}
+
+export function isAutoOrBlankSku(sku?: string): boolean {
+  const clean = (sku || '').trim();
+  if (!clean) return true;
+  return /^(V\d+|HH)-SKU-\d+$/i.test(clean);
+}
+
 /**
  * Generates split VendorSubOrders from a master order's items using exact format:
- * `{MasterOrderID}-HH{4-digit split sequence}-{VendorCode}`
- * Example: `OD0001-HH0001-V001`, `OD0001-HH0002-V002`
+ * `{MasterOrderID}-HH{4-digit GLOBAL non-resetting sequence}-{VendorCode}`
+ * Example:
+ *  - Order 1: `OD0001-HH0001-V001`, `OD0001-HH0002-V005`, `OD0001-HH0003-V002`
+ *  - Order 2: `OD0002-HH0004-V001`, `OD0002-HH0005-V003`
  */
 export function buildSubOrdersForMasterOrder(
   masterOrderId: string,
@@ -637,7 +765,9 @@ export function buildSubOrdersForMasterOrder(
   advanceUpiRef?: string,
   paymentMode?: string,
   paymentMethodChoice?: string,
-  productsCatalog: Product[] = []
+  productsCatalog: Product[] = [],
+  globalHhStartSeq = 1,
+  allocatedByVendorCode?: Map<string, AllocatedSubOrderIds>
 ): VendorSubOrder[] {
   const productsMap = new Map<string, Product>();
   productsCatalog.forEach((p) => productsMap.set(p.id, p));
@@ -651,7 +781,7 @@ export function buildSubOrdersForMasterOrder(
   });
 
   const subOrders: VendorSubOrder[] = [];
-  let splitIndex = 1;
+  let splitIndex = 0;
   const createdIso = createdAt || new Date().toISOString();
   const multiplier = Math.max(1, settings.advanceDeliveryMultiplier || 2);
   const fullPrepaid = isFullPrepaidPaymentMode(paymentMode);
@@ -667,10 +797,11 @@ export function buildSubOrdersForMasterOrder(
     const vendorObj = vendors.find(
       (v) => v.vendorId === vId || v.id === vId
     );
-    const vendorCode =
+    const vendorCode = (
       groupItems[0]?.vendorCode ||
       vendorObj?.vendorCode ||
-      resolveVendorCode(vId, vendors, splitIndex);
+      resolveVendorCode(vId, vendors, splitIndex + 1)
+    ).toUpperCase();
     const vendorName =
       groupItems[0]?.vendorName ||
       vendorObj?.shopName ||
@@ -681,57 +812,106 @@ export function buildSubOrdersForMasterOrder(
     const vendorPhone =
       vendorObj?.whatsappNumber || vendorObj?.phone || '917830831124';
 
-    const splitSeq = `HH${String(splitIndex).padStart(4, '0')}`;
-    const subOrderId = `${masterOrderId}-${splitSeq}-${vendorCode}`;
-    const invoiceNumber = formatVendorInvoiceNumber(
-      invoiceSequenceStart + (splitIndex - 1)
-    );
-
-    const subtotal = groupItems.reduce((s, i) => s + i.total, 0);
-    const vendorSubtotal = groupItems.reduce((s, i) => {
-      const qty = Math.max(1, Number(i.qty || i.quantity || 1));
-      const vPrice = Number(
-        i.vendorPrice ?? i.vendor_price ?? i.unitPrice ?? i.price ?? 0
+    const allocated = allocatedByVendorCode?.get(vendorCode);
+    const hhSeqNum = allocated?.hhSeq ?? globalHhStartSeq + splitIndex;
+    const splitSeq = `HH${String(hhSeqNum).padStart(4, '0')}`;
+    const subOrderId =
+      allocated?.subOrderNumber ||
+      `${masterOrderId}-${splitSeq}-${vendorCode}`;
+    const buyerInvoiceNo =
+      allocated?.buyerInvoiceNo ||
+      formatBuyerInvoiceNumber(invoiceSequenceStart + splitIndex, createdIso);
+    const vendorInvoiceNo =
+      allocated?.vendorInvoiceNo ||
+      formatVendorSelfBillingInvoiceNo(
+        vendorCode,
+        invoiceSequenceStart + splitIndex,
+        createdIso
       );
-      return s + vPrice * qty;
-    }, 0);
-    const taxAmount = gstEnabled
-      ? Math.round((subtotal * gstPercent) / 100)
-      : 0;
+    const poRefNo =
+      allocated?.poRefNo ||
+      formatPoRefNumber(
+        vendorCode,
+        invoiceSequenceStart + splitIndex,
+        createdIso
+      );
+    const invoiceNumber = buyerInvoiceNo;
+
     const deliveryCharge = Math.max(50, baseDeliveryChargePerVendor);
-    const grandTotal = subtotal + taxAmount + deliveryCharge;
+    const productGstMap = buildProductGstMap(productsCatalog);
+
+    // Exact Reverse-GST billing calculation (Buyer side includes Shipping SAC 996812 + Round Off)
+    const buyerBilling = calculateGstBilling({
+      side: 'buyer',
+      items: mapOrderItemsToGstInputs(
+        groupItems,
+        'buyer',
+        gstPercent,
+        productGstMap
+      ),
+      shippingInclGst: deliveryCharge,
+      gstEnabled,
+      defaultGstPercent: gstPercent,
+      sellerGstin:
+        settings.gstSettings?.gstinNumber || INITIAL_GST_SETTINGS.gstinNumber,
+      sellerAddress: settings.platformAddress || settings.address,
+      buyerAddress: customerDetails?.address,
+    });
+
+    // Exact Reverse-GST billing calculation (Vendor side: strictly TP incl. GST, ZERO shipping, ZERO round-off)
+    const vendorBilling = calculateGstBilling({
+      side: 'vendor',
+      items: mapOrderItemsToGstInputs(
+        groupItems,
+        'vendor',
+        gstPercent,
+        productGstMap
+      ),
+      shippingInclGst: 0,
+      gstEnabled: true,
+      defaultGstPercent: gstPercent,
+      sellerGstin: vendorObj?.gstin,
+      sellerAddress: vendorAddress,
+      buyerGstin:
+        settings.gstSettings?.gstinNumber || INITIAL_GST_SETTINGS.gstinNumber,
+      buyerAddress: settings.platformAddress || settings.address,
+    });
+
+    const subtotal = buyerBilling.itemsGrossInclGst;
+    const vendorSubtotal = vendorBilling.itemsGrossInclGst;
+    const taxAmount = buyerBilling.totalTaxAmt;
+    const grandTotal = buyerBilling.grandTotal;
     const advanceAllocated = fullPrepaid
       ? grandTotal
       : Math.min(grandTotal, multiplier * deliveryCharge);
     const codBalanceToCollect = fullPrepaid
       ? 0
-      : Math.max(0, grandTotal - advanceAllocated);
+      : round2(Math.max(0, grandTotal - advanceAllocated));
     const totalItemQty = groupItems.reduce((s, i) => s + i.qty, 0);
     const estimatedWeightKg = Math.max(
       1.5,
       Number((totalItemQty * 0.45).toFixed(1))
     );
 
-    // Priority Commission Calculation: Vendor-specific % > Category % > Global %
-    // Calculated on vendorSubtotal (vendor_price * qty) so vendors never see Admin selling_price
-    const firstProd = groupItems[0]?.productId
-      ? productsMap.get(groupItems[0].productId)
-      : undefined;
-    const resolvedComm = resolveEffectiveCommissionRate({
-      vendor: vendorObj,
-      categoryId: firstProd?.categoryId || firstProd?.category,
-      settings,
-    });
-    const commissionRate = resolvedComm.rate;
-    const vendorBaseForComm = vendorSubtotal > 0 ? vendorSubtotal : grandTotal;
-    const adminCommissionAmount = roundCurrency(
-      (vendorBaseForComm * commissionRate) / 100
-    );
-    const vendorNetPayout = roundCurrency(
-      Math.max(0, vendorBaseForComm - adminCommissionAmount)
-    );
+    // Principal-to-Principal Buy-Sell Trading Model:
+    // Zero commission / platform fee. Vendor Net Payable = Vendor TP (incl. GST).
+    const commissionRate = 0;
+    const vendorBaseForPayout = vendorSubtotal > 0 ? vendorSubtotal : grandTotal;
+    const adminCommissionAmount = 0;
+    const vendorNetPayout = roundCurrency(vendorBaseForPayout);
 
     const mappedItems = groupItems.map((it) => ({ ...it, vendorCode }));
+    const resolvedCourier = resolveCourierBranding(
+      { courierName: logisticsPartner, logisticsPartner },
+      settings.courierPartners || DEFAULT_COURIER_PARTNERS,
+      { settings }
+    );
+    const paymentModeCode: 'PREPAID' | 'PARTIAL_COD' | 'COD' = fullPrepaid
+      ? 'PREPAID'
+      : advanceAllocated > 0
+      ? 'PARTIAL_COD'
+      : 'COD';
+
     const invoiceSnapshot = buildSubOrderInvoiceSnapshot({
       invoiceNumber,
       masterOrderId,
@@ -759,18 +939,26 @@ export function buildSubOrdersForMasterOrder(
       gstEnabled,
       gstPercent,
       gstinNumber:
-        vendorObj?.gstin ||
-        settings.gstSettings?.gstinNumber ||
-        INITIAL_GST_SETTINGS.gstinNumber,
+        settings.gstSettings?.gstinNumber || INITIAL_GST_SETTINGS.gstinNumber,
       settings,
     });
 
     subOrders.push({
       subOrderId,
+      subOrderNumber: subOrderId,
+      hhSeq: hhSeqNum,
       masterOrderId,
       splitSequence: splitSeq,
       invoiceNumber,
-      invoiceSnapshot,
+      buyerInvoiceNo,
+      vendorInvoiceNo,
+      poRefNo,
+      invoiceSnapshot: {
+        ...invoiceSnapshot,
+        buyerInvoiceNo,
+        vendorInvoiceNo,
+        poRefNo,
+      },
       vendorId: vId,
       vendorCode,
       vendorName,
@@ -785,15 +973,23 @@ export function buildSubOrdersForMasterOrder(
       vendorSubtotal,
       taxAmount,
       deliveryCharge,
+      roundOff: buyerBilling.roundOff,
+      supplyType: buyerBilling.supplyType,
       grandTotal,
       advanceAllocated,
       codBalanceToCollect,
+      codPayable: codBalanceToCollect,
+      paymentModeCode,
       estimatedWeightKg,
       status: 'New Order',
       holdVideoForClaim: false,
       videoAutoCleaned: false,
       shippingLabelUnlocked: false,
-      logisticsPartner,
+      logisticsPartner: resolvedCourier.courierName,
+      courierCode: resolvedCourier.courierCode,
+      courierName: resolvedCourier.courierName,
+      courierLogoUrl: resolvedCourier.courierLogoUrl,
+      numBoxes: 1,
       commissionRate,
       adminCommissionAmount,
       vendorNetPayout,
@@ -1119,6 +1315,25 @@ function mapAppSettingsRowToStoreSettings(
   const settings: StoreSettings = {
     ...INITIAL_SETTINGS,
     storeName: brandName,
+    legalName:
+      (row.legal_name as string) ||
+      readLocalCompanyBillingMeta().legalName ||
+      '',
+    companyCin:
+      (row.cin as string) || readLocalCompanyBillingMeta().companyCin || '',
+    companyStateName:
+      (row.state_name as string) ||
+      readLocalCompanyBillingMeta().companyStateName ||
+      '',
+    companyStateCode:
+      (row.state_code as string) ||
+      readLocalCompanyBillingMeta().companyStateCode ||
+      '',
+    allowVendorPrintBuyerInvoice: Boolean(
+      row.allow_vendor_print_buyer_invoice ??
+        readLocalCompanyBillingMeta().allowVendorPrintBuyerInvoice ??
+        false
+    ),
     location: platformAddress,
     address: platformAddress,
     platformAddress,
@@ -1137,6 +1352,7 @@ function mapAppSettingsRowToStoreSettings(
     adminPassword: (row.admin_password as string) || 'Admin@2026',
     otpProvider: (row.otp_provider as string) || 'Fast2SMS',
     otpApiKey: (row.otp_api_key as string) || '',
+    enablePackagingVideo: Boolean(row.enable_packaging_video ?? false),
     videoAutoDeleteDays: Number(row.video_auto_delete_days ?? 15),
     themeSettings,
     logisticsSettings: {
@@ -1158,6 +1374,12 @@ function mapAppSettingsRowToStoreSettings(
       gstinNumber: gstin,
       defaultGstPercent: gstPercent,
     },
+    integrationSettings:
+      row.integration_settings &&
+      typeof row.integration_settings === 'object' &&
+      !Array.isArray(row.integration_settings)
+        ? (row.integration_settings as IntegrationSettings)
+        : readLocalIntegrationSettings(),
   };
 
   return { settings, themeSettings };
@@ -1186,6 +1408,13 @@ function mapStoreSettingsToAppSettingsRow(settings: StoreSettings) {
   return {
     id: 1,
     brand_name: theme.brandName || settings.storeName || 'Hardware House',
+    legal_name: (settings.legalName || '').trim(),
+    cin: (settings.companyCin || '').trim(),
+    state_name: (settings.companyStateName || '').trim(),
+    state_code: (settings.companyStateCode || '').trim(),
+    allow_vendor_print_buyer_invoice: Boolean(
+      settings.allowVendorPrintBuyerInvoice ?? false
+    ),
     logo_url: theme.logoUrl || '',
     contact_phone: supportPhone,
     platform_support_phone: supportPhone,
@@ -1218,8 +1447,10 @@ function mapStoreSettingsToAppSettingsRow(settings: StoreSettings) {
     whatsapp_webhook_url: whatsapp.alertServiceEndpoint || '',
     otp_provider: settings.otpProvider || 'Fast2SMS',
     otp_api_key: settings.otpApiKey || '',
+    enable_packaging_video: Boolean(settings.enablePackagingVideo ?? false),
     video_auto_delete_days: Number(settings.videoAutoDeleteDays || 15),
     admin_password: settings.adminPassword || 'Admin@2026',
+    integration_settings: settings.integrationSettings || {},
     updated_at: new Date().toISOString(),
   };
 }
@@ -1275,9 +1506,17 @@ function mapSubOrderRowToVendorSubOrder(
   const codBalanceToCollect = Number(
     row.cod_balance_payable ?? Math.max(0, grandTotal - advanceAllocated)
   );
-  const subOrderId = String(row.sub_order_id || '');
+  const subOrderId = String(row.sub_order_number || row.sub_order_id || '');
   const splitMatch = subOrderId.match(/-(HH\d+)-/i);
-  const splitSequence = splitMatch ? splitMatch[1].toUpperCase() : 'HH0001';
+  const hhSeq =
+    row.hh_seq !== undefined && row.hh_seq !== null && Number(row.hh_seq) > 0
+      ? Number(row.hh_seq)
+      : splitMatch
+      ? parseInt(splitMatch[1].replace(/[^0-9]/g, ''), 10) || 1
+      : 1;
+  const splitSequence = splitMatch
+    ? splitMatch[1].toUpperCase()
+    : `HH${String(hhSeq).padStart(4, '0')}`;
   const totalQty = availableItems.reduce(
     (s, i) => s + Number(i.qty || i.quantity || 1),
     0
@@ -1294,13 +1533,30 @@ function mapSubOrderRowToVendorSubOrder(
       (Boolean(row.shipping_label_unlocked) || subStatus !== 'New Order')
   );
 
+  const buyerInvoiceNo = String(
+    row.buyer_invoice_no ||
+      row.invoice_number ||
+      snapshot?.buyerInvoiceNo ||
+      snapshot?.invoiceNumber ||
+      ''
+  );
+  const vendorInvoiceNo = String(
+    row.vendor_invoice_no || snapshot?.vendorInvoiceNo || ''
+  );
+  const poRefNo = String(row.po_ref_no || snapshot?.poRefNo || '');
+
   const baseSub: VendorSubOrder = {
     id: String(row.id || ''),
     masterOrderRef: String(row.master_order_ref || ''),
     subOrderId,
+    subOrderNumber: subOrderId,
+    hhSeq,
     masterOrderId: String(row.master_order_id || ''),
     splitSequence,
-    invoiceNumber: String(row.invoice_number || snapshot?.invoiceNumber || ''),
+    invoiceNumber: buyerInvoiceNo,
+    buyerInvoiceNo: buyerInvoiceNo || undefined,
+    vendorInvoiceNo: vendorInvoiceNo || undefined,
+    poRefNo: poRefNo || undefined,
     invoiceSnapshot: snapshot,
     vendorId,
     vendorCode: String(
@@ -1349,6 +1605,7 @@ function mapSubOrderRowToVendorSubOrder(
     videoAutoCleaned: Boolean(row.video_auto_cleaned ?? false),
     shippingLabelUnlocked: Boolean(row.shipping_label_unlocked ?? false),
     logisticsPartner: (row.courier_name as string) || 'Delhivery B2B Surface',
+    courierCode: (row.courier_code as string) || '',
     courierName: (row.courier_name as string) || '',
     courierLogoUrl: (row.courier_logo_url as string) || '',
     awbCode:
@@ -1359,7 +1616,22 @@ function mapSubOrderRowToVendorSubOrder(
       (row.awb_number as string) ||
       (row.tracking_number as string) ||
       '',
+    routingCode: (row.routing_code as string) || '',
     numBoxes: Math.max(1, Number(row.num_boxes ?? 1) || 1),
+    paymentModeCode:
+      row.payment_mode === 'PREPAID' ||
+      row.payment_mode === 'PARTIAL_COD' ||
+      row.payment_mode === 'COD'
+        ? (row.payment_mode as 'PREPAID' | 'PARTIAL_COD' | 'COD')
+        : undefined,
+    codPayable:
+      row.cod_payable !== undefined && row.cod_payable !== null
+        ? Number(row.cod_payable)
+        : codBalanceToCollect,
+    razorpayPaymentId: (row.razorpay_payment_id as string) || '',
+    razorpayOrderId: (row.razorpay_order_id as string) || '',
+    roundOff: snapshot?.totals?.roundOff,
+    supplyType: snapshot?.gstState?.supplyType,
     deliveredAt: (row.delivered_at as string) || undefined,
     commissionRate:
       row.commission_rate !== undefined && row.commission_rate !== null
@@ -1464,11 +1736,13 @@ function mapMasterAndSubOrdersToOrder(
   vendorsMap: Map<string, Vendor>,
   settings: StoreSettings
 ): Order {
-  const masterId = String(masterRow.master_order_id || 'OD0001');
+  const masterId = String(
+    masterRow.master_order_number || masterRow.master_order_id || 'OD0001'
+  );
   const dbId = String(masterRow.id || '');
   const subOrders = subRows
     .map((sr) => mapSubOrderRowToVendorSubOrder(sr, vendorsMap))
-    .sort((a, b) => a.subOrderId.localeCompare(b.subOrderId));
+    .sort((a, b) => (a.hhSeq || 0) - (b.hhSeq || 0) || a.subOrderId.localeCompare(b.subOrderId));
 
   const allItems: OrderItem[] = [];
   subOrders.forEach((sub) => {
@@ -1505,7 +1779,9 @@ function mapMasterAndSubOrdersToOrder(
       id: masterId,
       dbId,
       orderId: masterId,
+      masterOrderNumber: masterId,
       invoiceNumber:
+        subOrders[0]?.buyerInvoiceNo ||
         subOrders[0]?.invoiceNumber ||
         masterSnapshot?.invoiceNumber ||
         'INV-HH-2026-0001',
@@ -1798,21 +2074,32 @@ export const marketplaceService = {
   },
 
   // --- VENDORS CRUD ---
-  async saveVendor(vendor: Vendor): Promise<Vendor> {
+  async assignNextVendorCode(): Promise<string> {
+    try {
+      const { data, error } = await supabase.rpc('assign_vendor_code');
+      if (!error && typeof data === 'string' && /^V\d+$/i.test(data.trim())) {
+        return data.trim().toUpperCase();
+      }
+    } catch {
+      // Fallback below if RPC not yet installed
+    }
     const { data: existingRows } = await supabase
       .from('vendors')
       .select('vendor_code');
-
     const existingList = Array.isArray(existingRows)
       ? existingRows.map((r) => ({
           vendorCode: String((r as { vendor_code?: string }).vendor_code || ''),
         }))
       : [];
+    return getNextVendorCode(existingList);
+  },
 
+  async saveVendor(vendor: Vendor): Promise<Vendor> {
+    const isEditingExisting = isUuid(vendor.id);
     const autoCode =
-      vendor.vendorCode && /^V\d+$/i.test(vendor.vendorCode)
+      isEditingExisting && vendor.vendorCode && /^V\d+$/i.test(vendor.vendorCode)
         ? vendor.vendorCode.toUpperCase()
-        : getNextVendorCode(existingList);
+        : await this.assignNextVendorCode();
 
     const status: VendorStatus =
       vendor.status || (vendor.isActive === false ? 'blocked' : 'approved');
@@ -1840,7 +2127,7 @@ export const marketplaceService = {
       status,
     };
 
-    if (isUuid(vendor.id)) {
+    if (isEditingExisting) {
       payload.id = vendor.id;
     }
 
@@ -1946,6 +2233,53 @@ export const marketplaceService = {
   },
 
   // --- PRODUCTS CRUD ---
+  async generateNextSku(params: {
+    brandOrName?: string;
+    category?: string;
+    hsnCode?: string;
+    fallbackOffset?: number;
+  }): Promise<string> {
+    const prefix = buildSkuPrefix(params.brandOrName, params.category);
+    const hsnPart =
+      (params.hsnCode || '').replace(/[^0-9A-Za-z]/g, '').slice(0, 8) || '0000';
+
+    try {
+      const { data, error } = await supabase.rpc('generate_next_sku', {
+        p_prefix: prefix,
+        p_hsn: hsnPart,
+      });
+      if (!error && typeof data === 'string' && data.trim().length > 0) {
+        return data.trim().toUpperCase();
+      }
+    } catch {
+      // Fallback below if RPC not yet installed
+    }
+
+    const { data: prodRows } = await supabase
+      .from('products')
+      .select('sku, variants');
+    let maxSeq = 0;
+    const inspectSku = (raw?: string) => {
+      if (!raw) return;
+      const m = String(raw).match(/-0*(\d{4,6})$/);
+      if (m) {
+        const n = parseInt(m[1], 10);
+        if (n > maxSeq) maxSeq = n;
+      }
+    };
+    if (Array.isArray(prodRows)) {
+      prodRows.forEach((row) => {
+        const rec = row as { sku?: string; variants?: Array<{ sku?: string }> };
+        inspectSku(rec.sku);
+        if (Array.isArray(rec.variants)) {
+          rec.variants.forEach((v) => inspectSku(v.sku));
+        }
+      });
+    }
+    const nextSeq = maxSeq + 1 + Math.max(0, params.fallbackOffset || 0);
+    return `${prefix}-${hsnPart}-${String(nextSeq).padStart(5, '0')}`;
+  },
+
   async saveProduct(product: Product): Promise<void> {
     const norm = normalizeProduct(product);
     if (!isUuid(norm.vendorId)) {
@@ -1955,7 +2289,38 @@ export const marketplaceService = {
     const gallery = Array.isArray(norm.images) ? norm.images.slice(0, 6) : [];
     const primaryImg = gallery[0] || norm.imageUrl || '';
 
-    const enrichedVariants: StoredVariantRecord[] = norm.variants.map(
+    const resolvedVariants: ProductVariant[] = [];
+    let autoGenCount = 0;
+    for (let idx = 0; idx < norm.variants.length; idx++) {
+      const v = norm.variants[idx];
+      let finalSku = (v.sku || '').trim();
+      if (isAutoOrBlankSku(finalSku)) {
+        finalSku = await this.generateNextSku({
+          brandOrName: v.brand || norm.name,
+          category: norm.category || norm.categoryId,
+          hsnCode: norm.hsnCode,
+          fallbackOffset: autoGenCount,
+        });
+        autoGenCount += 1;
+      }
+      resolvedVariants.push({
+        ...v,
+        sku: finalSku,
+      });
+    }
+
+    const primarySku =
+      !isAutoOrBlankSku(norm.sku) && (norm.sku || '').trim()
+        ? (norm.sku || '').trim()
+        : resolvedVariants[0]?.sku ||
+          (await this.generateNextSku({
+            brandOrName: norm.name,
+            category: norm.category || norm.categoryId,
+            hsnCode: norm.hsnCode,
+            fallbackOffset: autoGenCount,
+          }));
+
+    const enrichedVariants: StoredVariantRecord[] = resolvedVariants.map(
       (v, idx) => ({
         ...v,
         price: v.sellingPrice ?? v.price ?? norm.sellingPrice,
@@ -1967,6 +2332,9 @@ export const marketplaceService = {
         specifications: idx === 0 ? norm.specifications : undefined,
         galleryImages: idx === 0 ? gallery : undefined,
         hsnCode: idx === 0 ? norm.hsnCode || '' : undefined,
+        gstPercent: idx === 0 ? norm.gstPercent ?? 18 : undefined,
+        approvalStatus: idx === 0 ? norm.approvalStatus : undefined,
+        rejectionReason: idx === 0 ? norm.rejectionReason || '' : undefined,
         productViews: idx === 0 ? norm.productViews ?? 0 : undefined,
         addToCartCount: idx === 0 ? norm.addToCartCount ?? 0 : undefined,
         unitsSold: idx === 0 ? norm.unitsSold ?? 0 : undefined,
@@ -1982,9 +2350,12 @@ export const marketplaceService = {
       description: norm.description || '',
       vendor_price: norm.vendorPrice,
       selling_price: norm.sellingPrice,
-      sku: norm.sku || norm.variants[0]?.sku || '',
+      sku: primarySku,
       stock: norm.stock,
       hsn_code: norm.hsnCode || '',
+      gst_percent: norm.gstPercent ?? 18,
+      approval_status: norm.approvalStatus || 'approved',
+      rejection_reason: norm.rejectionReason || '',
       image_url: primaryImg,
       images: gallery,
       variants: enrichedVariants,
@@ -1998,16 +2369,27 @@ export const marketplaceService = {
     let { error } = await supabase.from('products').upsert(dbPayload);
     if (error && isMissingColumnOrSchemaError(error)) {
       const {
-        images: _ignored,
-        hsn_code: _hsn,
-        vendor_price: _vp,
-        selling_price: _sp,
-        sku: _sku,
-        stock: _st,
-        ...fallbackPayload
+        approval_status: _as,
+        rejection_reason: _rr,
+        gst_percent: _gp,
+        ...step1Payload
       } = dbPayload;
-      const retry = await supabase.from('products').upsert(fallbackPayload);
-      error = retry.error;
+      const retry1 = await supabase.from('products').upsert(step1Payload);
+      error = retry1.error;
+
+      if (error && isMissingColumnOrSchemaError(error)) {
+        const {
+          images: _ignored,
+          hsn_code: _hsn,
+          vendor_price: _vp,
+          selling_price: _sp,
+          sku: _sku,
+          stock: _st,
+          ...fallbackPayload
+        } = step1Payload;
+        const retry2 = await supabase.from('products').upsert(fallbackPayload);
+        error = retry2.error;
+      }
     }
     if (error) {
       throw new Error('Could not save product listing.');
@@ -2044,6 +2426,9 @@ export const marketplaceService = {
         specifications: idx === 0 ? merged.specifications : undefined,
         galleryImages: idx === 0 ? gallery : undefined,
         hsnCode: idx === 0 ? merged.hsnCode || '' : undefined,
+        gstPercent: idx === 0 ? merged.gstPercent ?? 18 : undefined,
+        approvalStatus: idx === 0 ? merged.approvalStatus : undefined,
+        rejectionReason: idx === 0 ? merged.rejectionReason || '' : undefined,
         productViews: idx === 0 ? merged.productViews ?? 0 : undefined,
         addToCartCount: idx === 0 ? merged.addToCartCount ?? 0 : undefined,
         unitsSold: idx === 0 ? merged.unitsSold ?? 0 : undefined,
@@ -2059,6 +2444,9 @@ export const marketplaceService = {
       sku: merged.sku || merged.variants[0]?.sku || '',
       stock: merged.stock,
       hsn_code: merged.hsnCode || '',
+      gst_percent: merged.gstPercent ?? 18,
+      approval_status: merged.approvalStatus || 'approved',
+      rejection_reason: merged.rejectionReason || '',
       image_url: primaryImg,
       images: gallery,
       variants: enrichedVariants,
@@ -2072,19 +2460,33 @@ export const marketplaceService = {
 
     if (error && isMissingColumnOrSchemaError(error)) {
       const {
-        images: _ignored,
-        hsn_code: _hsn,
-        vendor_price: _vp,
-        selling_price: _sp,
-        sku: _sku,
-        stock: _st,
-        ...fallbackPatch
+        approval_status: _as,
+        rejection_reason: _rr,
+        gst_percent: _gp,
+        ...step1Patch
       } = dbPatch;
-      const retry = await supabase
+      const retry1 = await supabase
         .from('products')
-        .update(fallbackPatch)
+        .update(step1Patch)
         .eq('id', productId);
-      error = retry.error;
+      error = retry1.error;
+
+      if (error && isMissingColumnOrSchemaError(error)) {
+        const {
+          images: _ignored,
+          hsn_code: _hsn,
+          vendor_price: _vp,
+          selling_price: _sp,
+          sku: _sku,
+          stock: _st,
+          ...fallbackPatch
+        } = step1Patch;
+        const retry2 = await supabase
+          .from('products')
+          .update(fallbackPatch)
+          .eq('id', productId);
+        error = retry2.error;
+      }
     }
 
     if (error) {
@@ -2372,32 +2774,146 @@ export const marketplaceService = {
       advanceUpiRef,
     } = params;
 
-    // 1. Fetch latest master_order_id and invoice_number from live DB to guarantee sequential IDs
-    const [{ data: masterIdRows }, { data: subInvRows }] = await Promise.all([
-      supabase.from('master_orders').select('master_order_id'),
-      supabase.from('sub_orders').select('invoice_number'),
-    ]);
+    // 1. Determine ordered unique vendor codes in this cart BEFORE atomic ID allocation
+    const orderedVendorCodes: string[] = [];
+    const seenVendorIds = new Set<string>();
+    let fallbackIdx = 1;
+    items.forEach((it) => {
+      const vId = it.vendorId || IN_HOUSE_VENDOR_ID;
+      if (seenVendorIds.has(vId)) return;
+      seenVendorIds.add(vId);
+      const vendorObj = vendors.find((v) => v.vendorId === vId || v.id === vId);
+      const vCode = (
+        it.vendorCode ||
+        vendorObj?.vendorCode ||
+        resolveVendorCode(vId, vendors, fallbackIdx)
+      ).toUpperCase();
+      orderedVendorCodes.push(vCode);
+      fallbackIdx += 1;
+    });
 
-    const nextMasterOrderId = getNextMasterOrderId(
-      Array.isArray(masterIdRows)
-        ? (masterIdRows as Array<{ master_order_id?: string }>)
-        : []
-    );
+    const createdAtIso = new Date().toISOString();
 
-    let maxInvSeq = 0;
-    if (Array.isArray(subInvRows)) {
-      subInvRows.forEach((row) => {
-        const inv = String((row as { invoice_number?: string }).invoice_number || '');
-        const match = inv.match(/INV-HH-2026-0*(\d+)/i);
-        if (match) {
-          const n = parseInt(match[1], 10);
-          if (n > maxInvSeq) maxInvSeq = n;
+    // 2. Atomically allocate Master Order ID, Global HH Sub-Order IDs, Buyer Invoice, Vendor Invoice, and PO Ref via PostgreSQL RPC
+    let nextMasterOrderId = '';
+    let nextGlobalHhStart = 1;
+    let nextInvoiceSequenceStart = 1;
+    const allocatedByVendorCode = new Map<string, AllocatedSubOrderIds>();
+
+    try {
+      const { data: rpcOrderIds, error: rpcErr } = await supabase.rpc(
+        'get_next_order_ids',
+        { p_vendor_codes: orderedVendorCodes }
+      );
+      if (!rpcErr && rpcOrderIds && typeof rpcOrderIds === 'object') {
+        const payload = rpcOrderIds as {
+          master_order_number?: string;
+          sub_orders?: Array<{
+            vendor_code?: string;
+            hh_seq?: number;
+            sub_order_number?: string;
+            buyer_invoice_no?: string;
+            vendor_invoice_no?: string;
+            po_ref_no?: string;
+          }>;
+        };
+        if (payload.master_order_number) {
+          nextMasterOrderId = String(payload.master_order_number).toUpperCase();
         }
+        if (Array.isArray(payload.sub_orders)) {
+          payload.sub_orders.forEach((s) => {
+            const vCode = String(s.vendor_code || '').toUpperCase();
+            if (!vCode || !s.sub_order_number) return;
+            allocatedByVendorCode.set(vCode, {
+              vendorCode: vCode,
+              hhSeq: Number(s.hh_seq || 1),
+              subOrderNumber: String(s.sub_order_number),
+              buyerInvoiceNo: String(s.buyer_invoice_no || ''),
+              vendorInvoiceNo: String(s.vendor_invoice_no || ''),
+              poRefNo: String(s.po_ref_no || ''),
+            });
+          });
+        }
+      }
+    } catch {
+      // Fallback below if atomic RPC is not yet created in Supabase
+    }
+
+    // Rock-solid fallback if RPC isn't installed yet: scan max OD, global HH, Buyer Inv, and per-vendor Inv
+    if (!nextMasterOrderId || allocatedByVendorCode.size < orderedVendorCodes.length) {
+      const [{ data: masterIdRows }, { data: subAllRows }] = await Promise.all([
+        supabase.from('master_orders').select('master_order_id'),
+        supabase.from('sub_orders').select('sub_order_id, vendor_code, invoice_number'),
+      ]);
+
+      if (!nextMasterOrderId) {
+        nextMasterOrderId = getNextMasterOrderId(
+          Array.isArray(masterIdRows)
+            ? (masterIdRows as Array<{ master_order_id?: string }>)
+            : []
+        );
+      }
+
+      let maxHhSeq = 0;
+      let maxBuyerInvSeq = 0;
+      const maxVendorInvByCode = new Map<string, number>();
+
+      if (Array.isArray(subAllRows)) {
+        subAllRows.forEach((row) => {
+          const rec = row as {
+            sub_order_id?: string;
+            vendor_code?: string;
+            invoice_number?: string;
+          };
+          const subStr = String(rec.sub_order_id || '');
+          const hhMatch = subStr.match(/-HH0*(\d+)-/i);
+          if (hhMatch) {
+            const n = parseInt(hhMatch[1], 10);
+            if (n > maxHhSeq) maxHhSeq = n;
+          }
+          const inv = String(rec.invoice_number || '');
+          const fyMatch = inv.match(/HH\/\d{4}\/0*(\d+)/i);
+          const legMatch = inv.match(/INV-HH-\d{4}-0*(\d+)/i);
+          const invNum = fyMatch
+            ? parseInt(fyMatch[1], 10)
+            : legMatch
+            ? parseInt(legMatch[1], 10)
+            : 0;
+          if (invNum > maxBuyerInvSeq) maxBuyerInvSeq = invNum;
+
+          const vc = String(rec.vendor_code || '').toUpperCase();
+          if (vc) {
+            maxVendorInvByCode.set(vc, (maxVendorInvByCode.get(vc) || 0) + 1);
+          }
+        });
+      }
+
+      nextGlobalHhStart = maxHhSeq + 1;
+      nextInvoiceSequenceStart = maxBuyerInvSeq + 1;
+
+      orderedVendorCodes.forEach((vCode, idx) => {
+        if (allocatedByVendorCode.has(vCode)) return;
+        const hhSeq = nextGlobalHhStart + idx;
+        const buyerSeq = nextInvoiceSequenceStart + idx;
+        const vendorSeq = (maxVendorInvByCode.get(vCode) || 0) + 1;
+        maxVendorInvByCode.set(vCode, vendorSeq);
+        const subOrderNumber = `${nextMasterOrderId}-HH${String(hhSeq).padStart(4, '0')}-${vCode}`;
+        allocatedByVendorCode.set(vCode, {
+          vendorCode: vCode,
+          hhSeq,
+          subOrderNumber,
+          buyerInvoiceNo: formatBuyerInvoiceNumber(buyerSeq, createdAtIso),
+          vendorInvoiceNo: formatVendorSelfBillingInvoiceNo(
+            vCode,
+            vendorSeq,
+            createdAtIso
+          ),
+          poRefNo: formatPoRefNumber(vCode, vendorSeq, createdAtIso),
+        });
       });
     }
-    const nextInvoiceSequenceStart = maxInvSeq + 1;
 
-    // 2. Save / update customer in `customers` table
+    // 3. Save / update customer in `customers` table
     const pinMatch = profile.address.match(/\b(\d{6})\b/);
     const customerPincode = profile.pincode || (pinMatch ? pinMatch[1] : '203207');
     const customerId = await this.upsertCustomerProfile({
@@ -2410,7 +2926,6 @@ export const marketplaceService = {
       city: profile.city || 'Dadri, Greater Noida',
     });
 
-    const createdAtIso = new Date().toISOString();
     const gstEnabled = Boolean(
       settings.gstSettings?.enableGst ?? settings.enableGST
     );
@@ -2472,6 +2987,14 @@ export const marketplaceService = {
       );
       const lineTotal = roundCurrency(sellingPrice * qty);
       const vendorLineTotal = roundCurrency(vendorPrice * qty);
+      const itemGstPercent =
+        typeof it.gstPercent === 'number' && !Number.isNaN(it.gstPercent)
+          ? it.gstPercent
+          : typeof it.gst_percent === 'number' && !Number.isNaN(it.gst_percent)
+          ? it.gst_percent
+          : typeof prod?.gstPercent === 'number' && !Number.isNaN(prod.gstPercent)
+          ? prod.gstPercent
+          : gstPercent;
 
       return {
         ...it,
@@ -2489,10 +3012,12 @@ export const marketplaceService = {
         subtotal: lineTotal,
         hsnCode: resolvedHsn,
         hsn_code: resolvedHsn,
+        gstPercent: itemGstPercent,
+        gst_percent: itemGstPercent,
       };
     });
 
-    // 3. Build split vendor sub-orders with immutable invoice snapshots + commission fields
+    // 4. Build split vendor sub-orders with atomic global HH IDs + FY invoices + PO refs
     const subOrders = buildSubOrdersForMasterOrder(
       nextMasterOrderId,
       enrichedItems,
@@ -2512,23 +3037,29 @@ export const marketplaceService = {
       combinedPaymentRef || advanceUpiRef,
       cleanPaymentMode,
       paymentMethodChoice,
-      catalogLite
+      catalogLite,
+      nextGlobalHhStart,
+      allocatedByVendorCode
     );
 
-    const subtotal = subOrders.reduce((s, sub) => s + sub.subtotal, 0);
-    const totalDeliveryCharge = subOrders.reduce(
-      (s, sub) => s + sub.deliveryCharge,
-      0
+    const subtotal = round2(subOrders.reduce((s, sub) => s + sub.subtotal, 0));
+    const totalDeliveryCharge = round2(
+      subOrders.reduce((s, sub) => s + sub.deliveryCharge, 0)
     );
-    const taxAmount = subOrders.reduce((s, sub) => s + sub.taxAmount, 0);
-    const grandTotal = subtotal + totalDeliveryCharge + taxAmount;
+    const taxAmount = round2(
+      subOrders.reduce((s, sub) => s + sub.taxAmount, 0)
+    );
+    // Selling prices & delivery charges are GST-inclusive; grandTotal equals sum of sub-order grandTotals
+    const grandTotal = round2(
+      subOrders.reduce((s, sub) => s + sub.grandTotal, 0)
+    );
     const multiplier = Math.max(1, settings.advanceDeliveryMultiplier || 2);
     const advancePaidOnline = fullPrepaid
       ? grandTotal
       : Math.min(grandTotal, multiplier * totalDeliveryCharge);
     const codBalancePayable = fullPrepaid
       ? 0
-      : Math.max(0, grandTotal - advancePaidOnline);
+      : round2(Math.max(0, grandTotal - advancePaidOnline));
 
     const masterAdminCommission = roundCurrency(
       subOrders.reduce((s, sub) => s + Number(sub.adminCommissionAmount || 0), 0)
@@ -2545,9 +3076,13 @@ export const marketplaceService = {
       {
         id: nextMasterOrderId,
         orderId: nextMasterOrderId,
+        masterOrderNumber: nextMasterOrderId,
         invoiceNumber:
+          subOrders[0]?.buyerInvoiceNo ||
           subOrders[0]?.invoiceNumber ||
-          formatVendorInvoiceNumber(nextInvoiceSequenceStart),
+          formatVendorInvoiceNumber(nextInvoiceSequenceStart, createdAtIso),
+        buyerInvoiceNo:
+          subOrders[0]?.buyerInvoiceNo || subOrders[0]?.invoiceNumber,
         createdAt: createdAtIso,
         customerId,
         customerName: profile.name,
@@ -2586,9 +3121,10 @@ export const marketplaceService = {
       settings
     );
 
-    // 4. Insert into `master_orders`
+    // 5. Insert into `master_orders`
     const masterPayload: Record<string, unknown> = {
       master_order_id: nextMasterOrderId,
+      master_order_number: nextMasterOrderId,
       customer_id: customerId || null,
       customer_name: profile.name,
       customer_shop_name: profile.shopName || profile.name,
@@ -2620,6 +3156,7 @@ export const marketplaceService = {
 
     if (masterErr && isMissingColumnOrSchemaError(masterErr)) {
       const {
+        master_order_number: _mon,
         commission_rate: _cr,
         admin_commission_amount: _ac,
         vendor_net_payout: _vp,
@@ -2642,17 +3179,29 @@ export const marketplaceService = {
 
     const masterUuid = String((insertedMaster as { id: string }).id);
 
-    // 5. Insert each vendor split sub-order into `sub_orders`
+    // 6. Insert each vendor split sub-order into `sub_orders`
     const subPayloads = subOrders.map((sub) => ({
       master_order_ref: masterUuid,
       master_order_id: nextMasterOrderId,
       sub_order_id: sub.subOrderId,
-      invoice_number: sub.invoiceNumber || 'INV-HH-2026-0001',
+      sub_order_number: sub.subOrderNumber || sub.subOrderId,
+      hh_seq: sub.hhSeq || 1,
+      invoice_number:
+        sub.buyerInvoiceNo ||
+        sub.invoiceNumber ||
+        formatBuyerInvoiceNumber(1, createdAtIso),
+      buyer_invoice_no:
+        sub.buyerInvoiceNo ||
+        sub.invoiceNumber ||
+        formatBuyerInvoiceNumber(1, createdAtIso),
+      vendor_invoice_no: sub.vendorInvoiceNo || '',
+      po_ref_no: sub.poRefNo || '',
       vendor_id: sub.vendorId,
       vendor_code: sub.vendorCode,
       vendor_name: sub.vendorName,
       items: sub.items,
       subtotal: sub.subtotal,
+      vendor_subtotal: sub.vendorSubtotal ?? sub.subtotal,
       delivery_charge: sub.deliveryCharge,
       tax_amount: sub.taxAmount,
       grand_total: sub.grandTotal,
@@ -2665,12 +3214,24 @@ export const marketplaceService = {
       hold_video_for_claim: false,
       video_auto_cleaned: false,
       shipping_label_unlocked: false,
-      courier_name: sub.logisticsPartner || courierPartner,
+      courier_code: sub.courierCode || normalizeCourierKey(sub.logisticsPartner || courierPartner),
+      courier_name: sub.courierName || sub.logisticsPartner || courierPartner,
+      courier_logo_url: sub.courierLogoUrl || '',
       tracking_number: '',
+      awb_number: '',
+      routing_code: sub.routingCode || '',
+      num_boxes: sub.numBoxes ?? 1,
+      payment_mode:
+        sub.paymentModeCode ||
+        (fullPrepaid ? 'PREPAID' : sub.advanceAllocated > 0 ? 'PARTIAL_COD' : 'COD'),
+      advance_paid: sub.advanceAllocated,
+      cod_payable: sub.codBalanceToCollect,
+      razorpay_payment_id: sub.razorpayPaymentId || '',
+      razorpay_order_id: sub.razorpayOrderId || '',
       invoice_snapshot: sub.invoiceSnapshot || {},
-      commission_rate: sub.commissionRate ?? 10,
+      commission_rate: sub.commissionRate ?? 0,
       admin_commission_amount: sub.adminCommissionAmount ?? 0,
-      vendor_net_payout: sub.vendorNetPayout ?? sub.grandTotal,
+      vendor_net_payout: sub.vendorNetPayout ?? sub.vendorSubtotal ?? sub.grandTotal,
       rto_reason: '',
       is_restocked: false,
     }));
@@ -2682,6 +3243,22 @@ export const marketplaceService = {
     if (subErr && isMissingColumnOrSchemaError(subErr)) {
       const fallbackSubPayloads = subPayloads.map(
         ({
+          sub_order_number: _son,
+          hh_seq: _hhs,
+          buyer_invoice_no: _bin,
+          vendor_invoice_no: _vin,
+          po_ref_no: _po,
+          vendor_subtotal: _vs,
+          courier_code: _cc,
+          courier_logo_url: _cl,
+          awb_number: _awb,
+          routing_code: _rc,
+          num_boxes: _nb,
+          payment_mode: _pm,
+          advance_paid: _ap,
+          cod_payable: _cp,
+          razorpay_payment_id: _rpi,
+          razorpay_order_id: _roi,
           commission_rate: _cr,
           admin_commission_amount: _ac,
           vendor_net_payout: _vp,
@@ -3006,41 +3583,54 @@ export const marketplaceService = {
       newAdminCommission = 0;
       newVendorNetPayout = 0;
     } else {
-      newSubtotal = roundCurrency(
-        availableItems.reduce((sum, it) => {
-          const qty = Math.max(1, Number(it.qty ?? it.quantity ?? 1));
-          const sPrice = Number(
-            it.sellingPrice ?? it.selling_price ?? it.unitPrice ?? it.price ?? 0
-          );
-          return sum + sPrice * qty;
-        }, 0)
-      );
-      newVendorSubtotal = roundCurrency(
-        availableItems.reduce((sum, it) => {
-          const qty = Math.max(1, Number(it.qty ?? it.quantity ?? 1));
-          const vPrice = Number(
-            it.vendorPrice ?? it.vendor_price ?? it.unitPrice ?? it.price ?? 0
-          );
-          return sum + vPrice * qty;
-        }, 0)
-      );
-      newTaxAmount = gstEnabled
-        ? Math.round((newSubtotal * gstPercent) / 100)
-        : 0;
       newDeliveryCharge = existingDelivery;
-      newGrandTotal = roundCurrency(
-        newSubtotal + newTaxAmount + newDeliveryCharge
-      );
+      const buyerBilling = calculateGstBilling({
+        side: 'buyer',
+        items: mapOrderItemsToGstInputs(
+          updatedItems,
+          'buyer',
+          gstPercent
+        ),
+        shippingInclGst: newDeliveryCharge,
+        gstEnabled,
+        defaultGstPercent: gstPercent,
+        sellerGstin: mappedSettings.gstSettings?.gstinNumber,
+        sellerAddress: mappedSettings.platformAddress || mappedSettings.address,
+        buyerAddress: String(
+          masterRow?.customer_address ||
+            existingSnap?.customerDetails?.address ||
+            ''
+        ),
+      });
+
+      const vendorBilling = calculateGstBilling({
+        side: 'vendor',
+        items: mapOrderItemsToGstInputs(
+          updatedItems,
+          'vendor',
+          gstPercent
+        ),
+        shippingInclGst: 0,
+        gstEnabled: true,
+        defaultGstPercent: gstPercent,
+        sellerAddress: existingSnap?.vendorDetails?.address,
+        buyerGstin: mappedSettings.gstSettings?.gstinNumber,
+        buyerAddress: mappedSettings.platformAddress || mappedSettings.address,
+      });
+
+      newSubtotal = buyerBilling.itemsGrossInclGst;
+      newVendorSubtotal = vendorBilling.itemsGrossInclGst;
+      newTaxAmount = buyerBilling.totalTaxAmt;
+      newGrandTotal = buyerBilling.grandTotal;
       newAdvanceShare = fullPrepaid
         ? newGrandTotal
         : Math.min(newGrandTotal, existingAdvanceShare);
       newCodBalance = fullPrepaid
         ? 0
-        : roundCurrency(Math.max(0, newGrandTotal - newAdvanceShare));
-      newAdminCommission = roundCurrency((newVendorSubtotal * commRate) / 100);
-      newVendorNetPayout = roundCurrency(
-        Math.max(0, newVendorSubtotal - newAdminCommission)
-      );
+        : round2(Math.max(0, newGrandTotal - newAdvanceShare));
+      // Principal-to-Principal Buy-Sell model: Zero commission, Vendor receives exact TP of available items
+      newAdminCommission = 0;
+      newVendorNetPayout = vendorBilling.grandTotal;
     }
 
     const updatedSnapshot = buildSubOrderInvoiceSnapshot({
@@ -3076,8 +3666,8 @@ export const marketplaceService = {
       gstEnabled,
       gstPercent,
       gstinNumber:
-        existingSnap?.gstState?.gstinNumber ||
-        mappedSettings.gstSettings?.gstinNumber,
+        mappedSettings.gstSettings?.gstinNumber ||
+        existingSnap?.gstState?.gstinNumber,
       settings: mappedSettings,
     });
 
@@ -3091,7 +3681,9 @@ export const marketplaceService = {
       delivery_charge: newDeliveryCharge,
       grand_total: newGrandTotal,
       advance_share: newAdvanceShare,
+      advance_paid: newAdvanceShare,
       cod_balance_payable: newCodBalance,
+      cod_payable: newCodBalance,
       admin_commission_amount: newAdminCommission,
       vendor_net_payout: newVendorNetPayout,
       status: nextStatus,
@@ -3116,6 +3708,8 @@ export const marketplaceService = {
       );
       const {
         vendor_subtotal: _vs,
+        advance_paid: _ap,
+        cod_payable: _cp,
         stock_confirmed: _sc,
         stock_confirmed_at: _sca,
         cancellation_reason: _cr,
@@ -3897,6 +4491,17 @@ export const marketplaceService = {
       themeSettings: nextTheme,
     };
 
+    if (merged.integrationSettings) {
+      writeLocalIntegrationSettings(merged.integrationSettings);
+    }
+    writeLocalCompanyBillingMeta({
+      legalName: merged.legalName,
+      companyCin: merged.companyCin,
+      companyStateName: merged.companyStateName,
+      companyStateCode: merged.companyStateCode,
+      allowVendorPrintBuyerInvoice: merged.allowVendorPrintBuyerInvoice,
+    });
+
     const rowPayload = mapStoreSettingsToAppSettingsRow(merged);
     let { error } = await supabase
       .from('app_settings')
@@ -3904,18 +4509,35 @@ export const marketplaceService = {
 
     if (error && isMissingColumnOrSchemaError(error)) {
       const {
-        default_commission_percent: _dc,
-        category_commissions: _cc,
-        platform_support_phone: _psp,
-        platform_address: _pa,
-        default_dispatch_mode: _ddm,
-        platform_email: _pe,
-        ...fallbackRow
+        enable_packaging_video: _epv,
+        integration_settings: _is,
+        legal_name: _ln,
+        cin: _cin,
+        state_name: _sn,
+        state_code: _sc,
+        allow_vendor_print_buyer_invoice: _avp,
+        ...step1Row
       } = rowPayload;
-      const retry = await supabase
+      const retry1 = await supabase
         .from('app_settings')
-        .upsert(fallbackRow, { onConflict: 'id' });
-      error = retry.error;
+        .upsert(step1Row, { onConflict: 'id' });
+      error = retry1.error;
+
+      if (error && isMissingColumnOrSchemaError(error)) {
+        const {
+          default_commission_percent: _dc,
+          category_commissions: _cc,
+          platform_support_phone: _psp,
+          platform_address: _pa,
+          default_dispatch_mode: _ddm,
+          platform_email: _pe,
+          ...fallbackRow
+        } = step1Row;
+        const retry2 = await supabase
+          .from('app_settings')
+          .upsert(fallbackRow, { onConflict: 'id' });
+        error = retry2.error;
+      }
     }
 
     if (error) {
@@ -3929,18 +4551,22 @@ export const marketplaceService = {
     name: string;
     code: string;
     logoUrl: string;
+    isActive?: boolean;
   }): Promise<CourierPartner> {
     const cleanName = partner.name.trim();
     const cleanCode = (
-      partner.code.trim() || cleanName.replace(/[^A-Za-z0-9]/g, '')
-    ).toUpperCase();
+      normalizeCourierKey(partner.code) ||
+      normalizeCourierKey(cleanName) ||
+      'courier'
+    );
     const cleanLogo = partner.logoUrl.trim();
+    const isActive = partner.isActive !== false;
 
     const dbPayload: Record<string, unknown> = {
       name: cleanName,
       code: cleanCode,
       logo_url: cleanLogo,
-      is_active: true,
+      is_active: isActive,
     };
     if (partner.id && isUuid(partner.id)) {
       dbPayload.id = partner.id;
@@ -3956,17 +4582,17 @@ export const marketplaceService = {
       // Graceful local persistence fallback if courier_partners SQL table hasn't been created yet
       const current = readLocalCourierPartners();
       const nextPartner: CourierPartner = {
-        id: partner.id || `cp-${cleanCode.toLowerCase()}-${Date.now()}`,
+        id: partner.id || `cp-${cleanCode}-${Date.now()}`,
         name: cleanName,
         code: cleanCode,
         logoUrl: cleanLogo,
-        isActive: true,
+        isActive,
         createdAt: new Date().toISOString(),
       };
       const existingIdx = current.findIndex(
         (c) =>
           (partner.id && c.id === partner.id) ||
-          c.code.toUpperCase() === cleanCode
+          normalizeCourierKey(c.code) === cleanCode
       );
       const updated =
         existingIdx >= 0
@@ -4014,14 +4640,29 @@ export const marketplaceService = {
   async updateOrderCourierDetails(params: {
     masterOrderId: string;
     subOrderId?: string;
+    courierCode?: string;
     courierName: string;
     courierLogoUrl?: string;
     awbNumber: string;
+    routingCode?: string;
     numBoxes?: number;
   }): Promise<void> {
-    const cleanCourier = params.courierName.trim();
-    const cleanLogo = (params.courierLogoUrl || '').trim();
+    const resolved = resolveCourierBranding(
+      {
+        courierCode: params.courierCode,
+        courierName: params.courierName,
+        courierLogoUrl: params.courierLogoUrl,
+      },
+      readLocalCourierPartners()
+    );
+    const cleanCourier = params.courierName.trim() || resolved.courierName;
+    const cleanCode =
+      normalizeCourierKey(params.courierCode) ||
+      resolved.courierCode ||
+      normalizeCourierKey(cleanCourier);
+    const cleanLogo = (params.courierLogoUrl || resolved.courierLogoUrl || '').trim();
     const cleanAwb = params.awbNumber.trim();
+    const cleanRouting = (params.routingCode || '').trim().toUpperCase();
     const safeBoxes =
       typeof params.numBoxes === 'number' && !Number.isNaN(params.numBoxes)
         ? Math.max(1, Math.min(999, Math.round(params.numBoxes)))
@@ -4029,11 +4670,13 @@ export const marketplaceService = {
 
     const buildSubPatch = (): Record<string, unknown> => {
       const p: Record<string, unknown> = {
+        courier_code: cleanCode,
         courier_name: cleanCourier,
         courier_logo_url: cleanLogo,
         tracking_number: cleanAwb,
         awb_number: cleanAwb,
       };
+      if (cleanRouting) p.routing_code = cleanRouting;
       if (safeBoxes !== undefined) p.num_boxes = safeBoxes;
       return p;
     };
@@ -4049,6 +4692,8 @@ export const marketplaceService = {
 
       if (error && isMissingColumnOrSchemaError(error)) {
         const {
+          courier_code: _cc,
+          routing_code: _rc,
           awb_number: _awb,
           courier_logo_url: _cl,
           num_boxes: _nb,
@@ -4071,6 +4716,8 @@ export const marketplaceService = {
 
       if (error && isMissingColumnOrSchemaError(error)) {
         const {
+          courier_code: _cc,
+          routing_code: _rc,
           awb_number: _awb,
           courier_logo_url: _cl,
           num_boxes: _nb,
@@ -4153,6 +4800,7 @@ export function getStorefrontVisibleProducts(
 
   return allProducts.filter((p) => {
     if (!p.isActive) return false;
+    if (p.approvalStatus !== 'approved') return false;
     return vendorActiveMap.get(p.vendorId) === true;
   });
 }

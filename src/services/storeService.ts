@@ -21,6 +21,7 @@ import {
   Vendor,
   VendorSubOrder,
 } from '../types/store';
+import { calculateGstBilling, round2 } from '../utils/gstCalculator';
 
 export const B2B_VENDOR_MIN_ORDER = 1500;
 
@@ -44,10 +45,12 @@ export interface B2BCartEvaluation {
   allVendorsMeetMin: boolean;
   firstShortfallGroup: CartVendorGroupSummary | null;
   itemsSubtotal: number;
+  subTotalExclGst: number;
   gstEnabled: boolean;
   gstPercent: number;
   taxAmount: number;
   totalDeliveryCharge: number;
+  roundOff: number;
   grandTotal: number;
   advancePayableNow: number;
   remainingCodBalance: number;
@@ -129,19 +132,54 @@ export function evaluateB2BCartVendorGroups(
     }
   );
 
-  const itemsSubtotal = groups.reduce((s, g) => s + g.subtotal, 0);
+  const itemsSubtotal = round2(groups.reduce((s, g) => s + g.subtotal, 0));
   const gstEnabled = Boolean(
-    settings.gstSettings?.enableGst ?? settings.enableGST
+    settings.gstSettings?.enableGst ?? settings.enableGST ?? true
   );
   const gstPercent =
     settings.gstSettings?.defaultGstPercent ?? settings.gstPercent ?? 18;
-  const taxAmount = gstEnabled
-    ? Math.round((itemsSubtotal * gstPercent) / 100)
-    : 0;
-  const totalDeliveryCharge = groups.reduce((s, g) => s + g.deliveryCharge, 0);
-  const grandTotal = itemsSubtotal + taxAmount + totalDeliveryCharge;
-  const advancePayableNow = advMultiplier * totalDeliveryCharge;
-  const remainingCodBalance = Math.max(0, grandTotal - advancePayableNow);
+  const totalDeliveryCharge = round2(
+    groups.reduce((s, g) => s + g.deliveryCharge, 0)
+  );
+
+  // Reverse-GST breakdown across all cart items + shipping (SAC 996812 @ 18%)
+  const billingItems = groups.flatMap((g) =>
+    g.items.map(({ cartItem, product }) => ({
+      id: product.id,
+      sku: product.sku,
+      name: product.name,
+      hsnCode: product.hsnCode || '83013000',
+      qty: cartItem.quantity,
+      rateInclGst: cartItem.unitPrice ?? product.price,
+      gstPercent:
+        typeof product.gstPercent === 'number' && !Number.isNaN(product.gstPercent)
+          ? product.gstPercent
+          : gstPercent,
+      isAvailable: true,
+    }))
+  );
+
+  const buyerBilling = calculateGstBilling({
+    side: 'buyer',
+    items: billingItems,
+    shippingInclGst: totalDeliveryCharge,
+    gstEnabled,
+    defaultGstPercent: gstPercent,
+    sellerGstin: settings.gstSettings?.gstinNumber,
+    sellerAddress: settings.platformAddress || settings.address,
+  });
+
+  const subTotalExclGst = buyerBilling.subTotalExclGst;
+  const taxAmount = buyerBilling.totalTaxAmt;
+  const roundOff = buyerBilling.roundOff;
+  const grandTotal = buyerBilling.grandTotal;
+  const advancePayableNow = Math.min(
+    grandTotal,
+    advMultiplier * totalDeliveryCharge
+  );
+  const remainingCodBalance = round2(
+    Math.max(0, grandTotal - advancePayableNow)
+  );
 
   const firstShortfallGroup =
     groups.find((g) => !g.meetsMinimum) || null;
@@ -151,10 +189,12 @@ export function evaluateB2BCartVendorGroups(
     allVendorsMeetMin: groups.length > 0 && firstShortfallGroup === null,
     firstShortfallGroup,
     itemsSubtotal,
+    subTotalExclGst,
     gstEnabled,
     gstPercent,
     taxAmount,
     totalDeliveryCharge,
+    roundOff,
     grandTotal,
     advancePayableNow,
     remainingCodBalance,

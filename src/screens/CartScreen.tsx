@@ -433,21 +433,13 @@ export const CartScreen: React.FC<CartScreenProps> = ({
               </h3>
               <div className="flex items-center justify-between text-[13px] text-neutral-600 tabular-nums">
                 <span>
-                  Items Subtotal ({b2bEval.groups.length}{' '}
+                  Items Subtotal (incl. GST · {b2bEval.groups.length}{' '}
                   {b2bEval.groups.length === 1 ? 'Shipment' : 'Shipments'})
                 </span>
                 <span className="font-semibold text-neutral-900">
                   {formatRupees(b2bEval.itemsSubtotal)}
                 </span>
               </div>
-              {gstEnabled && (
-                <div className="flex items-center justify-between text-[13px] text-neutral-600 tabular-nums">
-                  <span>GST ({b2bEval.gstPercent}%)</span>
-                  <span className="font-semibold text-neutral-900">
-                    {formatRupees(b2bEval.taxAmount)}
-                  </span>
-                </div>
-              )}
               <div className="flex items-center justify-between text-[13px] text-neutral-600 tabular-nums">
                 <span className="flex items-center gap-1">
                   <Truck className="w-3.5 h-3.5 text-neutral-400" />
@@ -457,6 +449,25 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                   {formatRupees(b2bEval.totalDeliveryCharge)}
                 </span>
               </div>
+              {gstEnabled && (
+                <div className="flex items-center justify-between text-[12px] text-neutral-500 tabular-nums">
+                  <span>
+                    Incl. GST (Taxable: {formatRupees(b2bEval.subTotalExclGst)})
+                  </span>
+                  <span className="font-semibold text-neutral-700">
+                    {formatRupees(b2bEval.taxAmount)}
+                  </span>
+                </div>
+              )}
+              {Math.abs(b2bEval.roundOff) > 0.001 && (
+                <div className="flex items-center justify-between text-[12px] text-neutral-500 tabular-nums">
+                  <span>Round off</span>
+                  <span className="font-semibold text-neutral-700">
+                    {b2bEval.roundOff < 0 ? '-' : '+'}
+                    {formatRupees(Math.abs(b2bEval.roundOff))}
+                  </span>
+                </div>
+              )}
               <div className="pt-2 border-t border-dashed border-neutral-200 flex items-center justify-between text-[15px] font-extrabold text-neutral-950 tabular-nums">
                 <span>Grand Total</span>
                 <span>{formatRupees(b2bEval.grandTotal)}</span>

@@ -1,4 +1,8 @@
 import { StoreSettings, Vendor, VendorDispatchMode } from '../types/store';
+import {
+  detectIndianStateCode,
+  INDIAN_GST_STATES,
+} from '../utils/gstCalculator';
 
 export interface DispatchModeMeta {
   value: VendorDispatchMode;
@@ -166,15 +170,78 @@ export function extractPincode(
   return match ? match[1] : '';
 }
 
+export function getPlatformLegalName(
+  settings?: Partial<StoreSettings> | null
+): string {
+  const raw = (settings?.legalName || '').trim();
+  return raw || getPlatformBrandName(settings);
+}
+
+export function getPlatformCin(
+  settings?: Partial<StoreSettings> | null
+): string {
+  return (settings?.companyCin || '').trim();
+}
+
+export function getPlatformStateInfo(
+  settings?: Partial<StoreSettings> | null
+): { stateName: string; stateCode: string } {
+  const rawDigits = String(settings?.companyStateCode || '').replace(/\D/g, '');
+  const explicitCode = rawDigits ? rawDigits.padStart(2, '0').slice(-2) : '';
+  const explicitName = (settings?.companyStateName || '').trim();
+
+  if (explicitCode.length === 2) {
+    const matchedState = INDIAN_GST_STATES.find((s) => s.code === explicitCode);
+    if (matchedState) {
+      return {
+        stateCode: matchedState.code,
+        stateName: explicitName || matchedState.name,
+      };
+    }
+  }
+
+  const detected = detectIndianStateCode({
+    gstin: settings?.gstSettings?.gstinNumber,
+    stateName: explicitName,
+    address: getPlatformAddress(settings),
+  });
+
+  return {
+    stateCode: detected?.code || '09',
+    stateName: explicitName || detected?.name || 'Uttar Pradesh',
+  };
+}
+
 /**
- * Masks a buyer mobile number as XXXXXX1234 (strictly showing only last 4 digits)
- * for Pickup Challan and masked buyer contact displays.
+ * Masks a buyer mobile number as XXXXXX1234 (showing only last 4 digits)
  */
 export function maskBuyerPhoneLast4(phone?: string): string {
   const digits = String(phone || '').replace(/\D/g, '');
   if (digits.length < 4) return 'XXXXXXXXXX';
   const last4 = digits.slice(-4);
   return `XXXXXX${last4}`;
+}
+
+/**
+ * Masks a 10-digit buyer mobile number matching reference `invoice to buyer.pdf`:
+ * e.g. `7012345873` -> `70xxxxx873` (first 2 + xxxxx + last 3)
+ */
+export function maskBuyerPhoneInvoice(phone?: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const ten = digits.length >= 10 ? digits.slice(-10) : digits;
+  if (ten.length < 5) return 'xxxxxxxxxx';
+  return `${ten.slice(0, 2)}xxxxx${ten.slice(-3)}`;
+}
+
+/**
+ * Masks a 10-digit buyer mobile number matching reference `picup challan.pdf`:
+ * e.g. `7012345873` -> `70xxxxxx73` (first 2 + xxxxxx + last 2)
+ */
+export function maskBuyerPhonePickup(phone?: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  const ten = digits.length >= 10 ? digits.slice(-10) : digits;
+  if (ten.length < 4) return 'xxxxxxxxxx';
+  return `${ten.slice(0, 2)}xxxxxx${ten.slice(-2)}`;
 }
 
 export function formatMaskedBuyerPhone(

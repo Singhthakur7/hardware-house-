@@ -148,10 +148,18 @@ export interface ComputedCommissionBreakdown {
   vendorNetPayout: number;
   grossAmount: number;
   vendorBaseAmount: number;
+  customerSellingAmount: number;
   adminMarkupMargin: number;
   isZeroed: boolean;
 }
 
+/**
+ * Principal-to-Principal (Buy-Sell Trading) payout calculation:
+ * - Hardware House purchases from Vendor at Vendor's TP (incl. GST)
+ * - Hardware House sells to Buyer at Admin's Selling Price (incl. GST)
+ * - Commission / Platform Fee is strictly ₹0 (0%).
+ * - Cancelled & RTO sub-orders are automatically zeroed (₹0).
+ */
 export function computeSubOrderCommission(params: {
   subOrder: Pick<
     VendorSubOrder,
@@ -169,61 +177,40 @@ export function computeSubOrderCommission(params: {
   productsMap?: Map<string, Product>;
   settings?: StoreSettings;
 }): ComputedCommissionBreakdown {
-  const { subOrder, parentOrderStatus, vendor, productsMap, settings } = params;
+  const { subOrder, parentOrderStatus } = params;
   const vendorBaseAmount = getSubOrderVendorBaseTotal(subOrder);
-  const customerItemSubtotal = roundCurrency(
+  const customerSellingAmount = roundCurrency(
     subOrder.subtotal || vendorBaseAmount
   );
-  const adminMarkupMargin = roundCurrency(
-    Math.max(0, customerItemSubtotal - vendorBaseAmount)
-  );
   const grossAmount = vendorBaseAmount;
-
-  // Determine first item's category for category-level fallback
-  const firstProductId = subOrder.items?.[0]?.productId;
-  const firstProduct = firstProductId
-    ? productsMap?.get(firstProductId)
-    : undefined;
-  const categoryId = firstProduct?.categoryId || firstProduct?.category;
-
-  const resolved = resolveEffectiveCommissionRate({
-    vendor,
-    categoryId,
-    settings,
-  });
-
-  const rate =
-    typeof subOrder.commissionRate === 'number' &&
-    !Number.isNaN(subOrder.commissionRate)
-      ? subOrder.commissionRate
-      : resolved.rate;
 
   if (
     isZeroCommissionStatus(subOrder.status) ||
     isZeroCommissionStatus(parentOrderStatus)
   ) {
     return {
-      commissionRate: rate,
+      commissionRate: 0,
       adminCommissionAmount: 0,
       vendorNetPayout: 0,
       grossAmount,
       vendorBaseAmount,
+      customerSellingAmount,
       adminMarkupMargin: 0,
       isZeroed: true,
     };
   }
 
-  const adminCommissionAmount = roundCurrency((vendorBaseAmount * rate) / 100);
-  const vendorNetPayout = roundCurrency(
-    Math.max(0, vendorBaseAmount - adminCommissionAmount)
+  const adminMarkupMargin = roundCurrency(
+    Math.max(0, customerSellingAmount - vendorBaseAmount)
   );
 
   return {
-    commissionRate: rate,
-    adminCommissionAmount,
-    vendorNetPayout,
+    commissionRate: 0,
+    adminCommissionAmount: 0,
+    vendorNetPayout: vendorBaseAmount,
     grossAmount,
     vendorBaseAmount,
+    customerSellingAmount,
     adminMarkupMargin,
     isZeroed: false,
   };
@@ -239,10 +226,12 @@ export interface OrderCommissionRow {
   vendorName: string;
   subOrderStatus: SubOrderStatus;
   masterOrderStatus: OrderStatus;
-  grossAmount: number;
-  commissionRate: number;
-  adminCommissionAmount: number;
-  vendorNetPayout: number;
+  grossAmount: number; // Vendor TP (incl. GST)
+  customerSellingAmount: number; // Customer Selling Subtotal (Super Admin only)
+  tradingMargin: number; // Selling - Vendor TP (Super Admin only)
+  commissionRate: number; // Always 0 in Principal-to-Principal model
+  adminCommissionAmount: number; // Always 0
+  vendorNetPayout: number; // Vendor TP (incl. GST) Net Payable (0 on RTO/Cancelled)
   isZeroed: boolean;
   rtoReason?: string;
 }
@@ -254,16 +243,20 @@ export interface VendorLedgerRow {
   totalOrdersCount: number;
   deliveredOrdersCount: number;
   rtoOrCancelledCount: number;
-  grossSales: number;
-  adminCommission: number;
-  netPayable: number;
+  grossSales: number; // Vendor TP (incl. GST) total for non-voided orders
+  customerSellingTotal: number; // Super Admin only
+  tradingMargin: number; // Super Admin only
+  adminCommission: number; // Always 0
+  netPayable: number; // Strictly Vendor TP (incl. GST) Net Payable
   paidAmount: number;
   balanceDue: number;
 }
 
 export interface PlatformCommissionSummary {
-  totalGrossSales: number;
-  totalPlatformCommission: number;
+  totalGrossSales: number; // Total Vendor TP Payable Value
+  totalCustomerSelling: number; // Total Customer Selling Value (Super Admin only)
+  totalTradingMargin: number; // Selling - Vendor TP (Super Admin only)
+  totalPlatformCommission: number; // Always 0
   totalNetVendorPayable: number;
   totalSettledPayouts: number;
   totalPendingPayouts: number;
@@ -312,9 +305,11 @@ export function buildOrderCommissionRows(
         vendorName: sub.vendorName || vendor?.shopName || 'Vendor',
         subOrderStatus: sub.status,
         masterOrderStatus: order.orderStatus,
-        grossAmount: calc.grossAmount,
-        commissionRate: calc.commissionRate,
-        adminCommissionAmount: calc.adminCommissionAmount,
+        grossAmount: calc.vendorBaseAmount,
+        customerSellingAmount: calc.customerSellingAmount,
+        tradingMargin: calc.adminMarkupMargin,
+        commissionRate: 0,
+        adminCommissionAmount: 0,
         vendorNetPayout: calc.vendorNetPayout,
         isZeroed: calc.isZeroed,
         rtoReason: sub.rtoReason || order.rtoReason,
@@ -374,12 +369,12 @@ export function buildVendorLedger(
 
   const ledgerRows: VendorLedgerRow[] = vendors.map((vendor) => {
     const vRows = rowsByVendor.get(vendor.id) || [];
-    const resolved = resolveEffectiveCommissionRate({ vendor, settings });
 
     let deliveredOrdersCount = 0;
     let rtoOrCancelledCount = 0;
     let grossSales = 0;
-    let adminCommission = 0;
+    let customerSellingTotal = 0;
+    let tradingMargin = 0;
     let netPayable = 0;
 
     vRows.forEach((r) => {
@@ -391,7 +386,10 @@ export function buildVendorLedger(
         return;
       }
       grossSales = roundCurrency(grossSales + r.grossAmount);
-      adminCommission = roundCurrency(adminCommission + r.adminCommissionAmount);
+      customerSellingTotal = roundCurrency(
+        customerSellingTotal + r.customerSellingAmount
+      );
+      tradingMargin = roundCurrency(tradingMargin + r.tradingMargin);
       netPayable = roundCurrency(netPayable + r.vendorNetPayout);
     });
 
@@ -400,13 +398,15 @@ export function buildVendorLedger(
 
     return {
       vendor,
-      effectiveCommissionRate: resolved.rate,
-      rateSource: resolved.source,
+      effectiveCommissionRate: 0,
+      rateSource: 'global',
       totalOrdersCount: vRows.length,
       deliveredOrdersCount,
       rtoOrCancelledCount,
       grossSales,
-      adminCommission,
+      customerSellingTotal,
+      tradingMargin,
+      adminCommission: 0,
       netPayable,
       paidAmount,
       balanceDue,
@@ -416,8 +416,14 @@ export function buildVendorLedger(
   const totalGrossSales = roundCurrency(
     orderRows.reduce((s, r) => s + (r.isZeroed ? 0 : r.grossAmount), 0)
   );
-  const totalPlatformCommission = roundCurrency(
-    orderRows.reduce((s, r) => s + r.adminCommissionAmount, 0)
+  const totalCustomerSelling = roundCurrency(
+    orderRows.reduce(
+      (s, r) => s + (r.isZeroed ? 0 : r.customerSellingAmount),
+      0
+    )
+  );
+  const totalTradingMargin = roundCurrency(
+    orderRows.reduce((s, r) => s + (r.isZeroed ? 0 : r.tradingMargin), 0)
   );
   const totalNetVendorPayable = roundCurrency(
     orderRows.reduce((s, r) => s + r.vendorNetPayout, 0)
@@ -440,7 +446,9 @@ export function buildVendorLedger(
     orderRows,
     summary: {
       totalGrossSales,
-      totalPlatformCommission,
+      totalCustomerSelling,
+      totalTradingMargin,
+      totalPlatformCommission: 0,
       totalNetVendorPayable,
       totalSettledPayouts,
       totalPendingPayouts,
