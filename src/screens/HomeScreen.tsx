@@ -22,21 +22,17 @@ import {
 import { BrandLogo, HardwareArtwork } from '../components/HardwareArtwork';
 import { ProductCard } from '../components/ProductCard';
 
-interface VendorFilterOption {
-  id: string;
-  name: string;
-}
-
 interface HomeScreenProps {
   settings: StoreSettings;
   categories: Category[];
   products: Product[];
   banners: PromoBanner[];
   notifications: NotificationItem[];
-  vendorOptions: VendorFilterOption[];
-  selectedVendorId: string;
+  brandOptions: string[];
+  selectedBrand: string;
+  excludedVendorNames?: Set<string>;
   cartCount: number;
-  onSelectVendor: (vendorId: string) => void;
+  onSelectBrand: (brand: string) => void;
   getCartQty: (productId: string) => number;
   onOpenProduct: (productId: string) => void;
   onOpenCategory: (categoryId: string) => void;
@@ -52,16 +48,38 @@ interface HomeScreenProps {
   onOpenCustomerLogin?: () => void;
 }
 
+function getCleanProductBrands(
+  product: Product,
+  excludedVendorNames?: Set<string>
+): string[] {
+  const vendorLower = (product.vendorName || '').trim().toLowerCase();
+  const list: string[] = [];
+  const pushIfClean = (raw?: string) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    if (lower === vendorLower || excludedVendorNames?.has(lower)) return;
+    list.push(trimmed);
+  };
+  pushIfClean((product as Product & { brand?: string }).brand);
+  product.variants?.forEach((v) => pushIfClean(v.brand));
+  product.specifications?.forEach((s) => {
+    if (s.key?.trim().toLowerCase() === 'brand') pushIfClean(s.value);
+  });
+  return list;
+}
+
 export const HomeScreen: React.FC<HomeScreenProps> = ({
   settings,
   categories,
   products,
   banners,
   notifications,
-  vendorOptions,
-  selectedVendorId,
+  brandOptions,
+  selectedBrand,
+  excludedVendorNames,
   cartCount,
-  onSelectVendor,
+  onSelectBrand,
   getCartQty,
   onOpenProduct,
   onOpenCategory,
@@ -116,43 +134,60 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const trimmedQuery = searchQuery.trim().toLowerCase();
   const searchResults = useMemo(() => {
     if (!trimmedQuery) return [];
-    return products.filter(
-      (p) =>
+    return products.filter((p) => {
+      const cleanBrands = getCleanProductBrands(p, excludedVendorNames);
+      return (
         p.name.toLowerCase().includes(trimmedQuery) ||
         p.categoryId.toLowerCase().includes(trimmedQuery) ||
         p.subCategory.toLowerCase().includes(trimmedQuery) ||
-        p.vendorName.toLowerCase().includes(trimmedQuery) ||
         p.description.toLowerCase().includes(trimmedQuery) ||
+        cleanBrands.some((b) => b.toLowerCase().includes(trimmedQuery)) ||
         p.variants?.some(
           (v) =>
             v.label.toLowerCase().includes(trimmedQuery) ||
-            v.brand.toLowerCase().includes(trimmedQuery) ||
             v.sku.toLowerCase().includes(trimmedQuery)
         ) ||
-        p.specifications.some(
-          (s) =>
-            s.key.toLowerCase().includes(trimmedQuery) ||
+        p.specifications.some((s) => {
+          const keyLower = s.key.trim().toLowerCase();
+          if (keyLower === 'vendor' || keyLower === 'seller' || keyLower === 'supplier') {
+            return false;
+          }
+          if (
+            keyLower === 'brand' &&
+            excludedVendorNames?.has(s.value.trim().toLowerCase())
+          ) {
+            return false;
+          }
+          return (
+            keyLower.includes(trimmedQuery) ||
             s.value.toLowerCase().includes(trimmedQuery)
-        )
-    );
-  }, [products, trimmedQuery]);
+          );
+        })
+      );
+    });
+  }, [products, trimmedQuery, excludedVendorNames]);
 
   const filteredCatalogProducts = useMemo(() => {
-    const vendorScoped =
-      selectedVendorId === 'all'
+    const selectedBrandLower = selectedBrand.trim().toLowerCase();
+    const brandScoped =
+      selectedBrand === 'all'
         ? products
-        : products.filter((p) => p.vendorId === selectedVendorId);
+        : products.filter((p) =>
+            getCleanProductBrands(p, excludedVendorNames).some(
+              (b) => b.toLowerCase() === selectedBrandLower
+            )
+          );
     const catScoped =
       quickCategoryFilter === 'all'
-        ? vendorScoped
-        : vendorScoped.filter((p) => p.categoryId === quickCategoryFilter);
+        ? brandScoped
+        : brandScoped.filter((p) => p.categoryId === quickCategoryFilter);
 
-    if (selectedVendorId !== 'all' || quickCategoryFilter !== 'all') {
+    if (selectedBrand !== 'all' || quickCategoryFilter !== 'all') {
       return catScoped;
     }
     const featured = catScoped.filter((p) => p.popular);
     return featured.length >= 4 ? featured : catScoped.slice(0, 12);
-  }, [products, selectedVendorId, quickCategoryFilter]);
+  }, [products, selectedBrand, quickCategoryFilter, excludedVendorNames]);
 
   const homeCategoryTiles = useMemo(
     () => [
@@ -240,7 +275,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search products, brands, sizes or vendor..."
+              placeholder="Search products, brands, sizes..."
               className="w-full h-[42px] pl-10 pr-9 bg-white rounded-xl text-[13.5px] text-neutral-900 placeholder:text-neutral-400 shadow-sm focus:outline-none focus:ring-2 focus:ring-white/70"
             />
             {searchQuery && (
@@ -472,17 +507,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               </div>
             </section>
 
-            {/* Shop by Vendor / Store Filter Row */}
-            {vendorOptions.length > 1 && (
+            {/* Shop by Brand Filter Row (Strict Vendor Privacy — Product Brands Only) */}
+            {brandOptions.length > 0 && (
               <section className="px-4 pt-4">
                 <div className="flex items-center justify-between mb-2">
                   <h2 className="text-[14px] font-bold text-neutral-900">
-                    Shop by Vendor / Store
+                    Shop by Brand
                   </h2>
-                  {selectedVendorId !== 'all' && (
+                  {selectedBrand !== 'all' && (
                     <button
                       type="button"
-                      onClick={() => onSelectVendor('all')}
+                      onClick={() => onSelectBrand('all')}
                       className="text-[11.5px] font-semibold text-[#E85D1A]"
                     >
                       Show All
@@ -492,29 +527,30 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
                   <button
                     type="button"
-                    onClick={() => onSelectVendor('all')}
+                    onClick={() => onSelectBrand('all')}
                     className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
-                      selectedVendorId === 'all'
+                      selectedBrand === 'all'
                         ? 'bg-[#E85D1A] text-white'
                         : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200/70'
                     }`}
                   >
-                    All Stores
+                    All Brands
                   </button>
-                  {vendorOptions.map((v) => {
-                    const active = selectedVendorId === v.id;
+                  {brandOptions.map((brand) => {
+                    const active =
+                      selectedBrand.toLowerCase() === brand.toLowerCase();
                     return (
                       <button
-                        key={v.id}
+                        key={brand}
                         type="button"
-                        onClick={() => onSelectVendor(v.id)}
+                        onClick={() => onSelectBrand(brand)}
                         className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition ${
                           active
                             ? 'bg-[#E85D1A] text-white'
                             : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200/70'
                         }`}
                       >
-                        {v.name}
+                        {brand}
                       </button>
                     );
                   })}
@@ -526,12 +562,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             <section className="px-4 pt-5">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="text-[16px] font-bold text-neutral-900">
-                  {selectedVendorId === 'all' && quickCategoryFilter === 'all'
+                  {selectedBrand === 'all' && quickCategoryFilter === 'all'
                     ? 'Popular Hardware Products'
                     : `${
-                        selectedVendorId !== 'all'
-                          ? vendorOptions.find((v) => v.id === selectedVendorId)
-                              ?.name || 'Store'
+                        selectedBrand !== 'all'
+                          ? selectedBrand
                           : homeCategoryTiles.find(
                               (c) => c.id === quickCategoryFilter
                             )?.name || 'Hardware'
@@ -558,7 +593,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                     <button
                       type="button"
                       onClick={() => {
-                        onSelectVendor('all');
+                        onSelectBrand('all');
                         setQuickCategoryFilter('all');
                       }}
                       className="mt-2 text-xs font-bold text-[#E85D1A]"

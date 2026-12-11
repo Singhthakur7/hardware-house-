@@ -23,6 +23,7 @@ import { ProductImage, WhatsAppIcon } from '../components/HardwareArtwork';
 interface ProductDetailsScreenProps {
   product: Product;
   settings: StoreSettings;
+  excludedVendorNames?: Set<string>;
   isWishlisted: boolean;
   getVariantCartQty: (productId: string, variantId?: string) => number;
   onBack: () => void;
@@ -38,6 +39,7 @@ interface ProductDetailsScreenProps {
 export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
   product,
   settings,
+  excludedVendorNames,
   isWishlisted,
   getVariantCartQty,
   onBack,
@@ -146,9 +148,40 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
   const discount = getDiscountPercent(selectedVariant.price, selectedVariant.mrp);
   const isVariantInStock = product.inStock && selectedVariant.stock > 0;
 
+  const isSafeBrand = (raw?: string): boolean => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return false;
+    const lower = trimmed.toLowerCase();
+    if (lower === (product.vendorName || '').trim().toLowerCase()) return false;
+    if (excludedVendorNames?.has(lower)) return false;
+    return true;
+  };
+
+  const safeSpecifications = useMemo(
+    () =>
+      (product.specifications || []).filter((spec) => {
+        const keyLower = (spec.key || '').trim().toLowerCase();
+        if (
+          keyLower === 'vendor' ||
+          keyLower === 'vendor name' ||
+          keyLower === 'seller' ||
+          keyLower === 'seller name' ||
+          keyLower === 'supplier'
+        ) {
+          return false;
+        }
+        if (keyLower === 'brand' && !isSafeBrand(spec.value)) {
+          return false;
+        }
+        return true;
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [product.specifications, product.vendorName, excludedVendorNames]
+  );
+
   const visibleSpecs = showAllSpecs
-    ? product.specifications
-    : product.specifications.slice(0, 3);
+    ? safeSpecifications
+    : safeSpecifications.slice(0, 3);
 
   // Split rating string like "0.0 (0 reviews)" into score + count for exact visual fidelity
   const ratingMatch = product.rating.match(/^([\d.]+)\s*(.*)$/);
@@ -353,14 +386,12 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
             <span className="font-semibold text-neutral-800">
               {settings.storeName || 'Hardware House'}
             </span>
-            {selectedVariant.brand &&
-              selectedVariant.brand.trim().toLowerCase() !==
-                (product.vendorName || '').trim().toLowerCase() && (
-                <>
-                  <span aria-hidden="true"> · </span>
-                  <span>Brand: {selectedVariant.brand}</span>
-                </>
-              )}
+            {isSafeBrand(selectedVariant.brand) && (
+              <>
+                <span aria-hidden="true"> · </span>
+                <span>Brand: {selectedVariant.brand}</span>
+              </>
+            )}
             <span aria-hidden="true"> · </span>
             <span className="tabular-nums">SKU: {selectedVariant.sku}</span>
           </p>
@@ -446,9 +477,7 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
                         )}
                       </div>
                       <p className="text-[11.5px] text-neutral-500 truncate mt-0.5">
-                        {variant.brand &&
-                        variant.brand.trim().toLowerCase() !==
-                          (product.vendorName || '').trim().toLowerCase()
+                        {isSafeBrand(variant.brand)
                           ? `${variant.brand} · `
                           : ''}
                         {variant.unit} ·{' '}
@@ -530,7 +559,7 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
           </div>
 
           {/* Product Specifications Table (Exact 2-column bordered table from screenshots) */}
-          {product.specifications.length > 0 && (
+          {safeSpecifications.length > 0 && (
             <section className="mt-6">
               <h3 className="text-[16.5px] font-bold text-neutral-900 mb-3">
                 Product Specifications
@@ -564,7 +593,7 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
                 </table>
               </div>
 
-              {product.specifications.length > 3 && (
+              {safeSpecifications.length > 3 && (
                 <button
                   type="button"
                   onClick={() => setShowAllSpecs((prev) => !prev)}

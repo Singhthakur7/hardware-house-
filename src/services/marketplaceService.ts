@@ -253,16 +253,33 @@ function isUuid(str?: string): boolean {
   return Boolean(str && UUID_REGEX.test(str));
 }
 
-const refreshSubscribers = new Set<() => void>();
+const refreshSubscribers = new Set<() => void | Promise<void>>();
 
 function triggerLiveRefresh() {
   refreshSubscribers.forEach((fn) => {
     try {
-      fn();
+      void fn();
     } catch {
       // ignore
     }
   });
+}
+
+async function awaitLiveRefresh(): Promise<void> {
+  const tasks: Promise<unknown>[] = [];
+  refreshSubscribers.forEach((fn) => {
+    try {
+      const res = fn();
+      if (res && typeof (res as Promise<unknown>).then === 'function') {
+        tasks.push(res as Promise<unknown>);
+      }
+    } catch {
+      // ignore
+    }
+  });
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
 }
 
 export function getNextVendorCode(existingVendors: Array<{ vendorCode?: string }>): string {
@@ -3638,6 +3655,9 @@ export const marketplaceService = {
     recalculatedVendorSubtotal: number;
     recalculatedGrandTotal: number;
     recalculatedCodBalance: number;
+    nextStatus: SubOrderStatus;
+    awbNumber: string;
+    updatedItems: OrderItem[];
   }> {
     const { masterOrderId, subOrderId, itemAvailabilities } = params;
     const nowIso = new Date().toISOString();
@@ -3661,9 +3681,8 @@ export const marketplaceService = {
         supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
       ]);
 
-    const subRow: Record<string, unknown> | null =
-      (rawSubRow as Record<string, unknown> | null) ||
-      ((Array.isArray(allSubRows)
+    const matchedFromAllSubs = (
+      Array.isArray(allSubRows)
         ? allSubRows.find((r) => {
             const rec = r as Record<string, unknown>;
             return (
@@ -3672,7 +3691,14 @@ export const marketplaceService = {
               String(rec.id || '') === subOrderId
             );
           }) || (allSubRows.length === 1 ? allSubRows[0] : null)
-        : null) as Record<string, unknown> | null) ||
+        : null
+    ) as Record<string, unknown> | null;
+
+    const dbSubRow: Record<string, unknown> | null =
+      (rawSubRow as Record<string, unknown> | null) || matchedFromAllSubs;
+
+    const subRow: Record<string, unknown> | null =
+      dbSubRow ||
       (masterRow
         ? {
             sub_order_id: subOrderId,
@@ -3721,7 +3747,8 @@ export const marketplaceService = {
 
     const availableItems = updatedItems.filter((it) => isOrderItemAvailable(it));
     const unavailableCount = updatedItems.length - availableItems.length;
-    const allUnavailable = availableItems.length === 0;
+    const allUnavailable =
+      updatedItems.length > 0 && availableItems.length === 0;
 
     const existingSnap =
       subRow.invoice_snapshot &&
@@ -3870,8 +3897,38 @@ export const marketplaceService = {
     });
 
     const targetSubOrderId = String(subRow.sub_order_id || subOrderId);
+    const subRowPk =
+      dbSubRow && dbSubRow.id !== undefined && dbSubRow.id !== null
+        ? dbSubRow.id
+        : null;
+    const existingSubCols = dbSubRow ? new Set(Object.keys(dbSubRow)) : null;
 
-    const subUpdatePayload: Record<string, unknown> = {
+    const filterPayloadToCols = (
+      payload: Record<string, unknown>,
+      allowedCols: Set<string> | null
+    ): Record<string, unknown> => {
+      if (!allowedCols) return payload;
+      const filtered: Record<string, unknown> = {};
+      Object.entries(payload).forEach(([key, val]) => {
+        if (allowedCols.has(key)) {
+          filtered[key] = val;
+        }
+      });
+      return filtered;
+    };
+
+    const runSubOrderUpdate = async (patch: Record<string, unknown>) => {
+      const cleanPatch = filterPayloadToCols(patch, existingSubCols);
+      if (Object.keys(cleanPatch).length === 0) {
+        return { error: null };
+      }
+      const query = supabase.from('sub_orders').update(cleanPatch);
+      return subRowPk !== null
+        ? query.eq('id', subRowPk)
+        : query.eq('sub_order_id', targetSubOrderId);
+    };
+
+    const fullSubUpdatePayload: Record<string, unknown> = {
       items: updatedItems,
       subtotal: newSubtotal,
       vendor_subtotal: newVendorSubtotal,
@@ -3894,41 +3951,39 @@ export const marketplaceService = {
       cancellation_reason: cancellationReason,
     };
 
-    let { error: subUpdateErr } = await supabase
-      .from('sub_orders')
-      .update(subUpdatePayload)
-      .eq('sub_order_id', targetSubOrderId);
+    let subUpdateErr: { code?: string; message?: string } | null = null;
 
-    if (subUpdateErr) {
-      console.warn(
-        '[ConfirmStockAvailability] Primary sub_orders update failed, trying schema-safe fallback:',
-        subUpdateErr
-      );
-      const {
-        vendor_subtotal: _vs,
-        advance_paid: _ap,
-        cod_payable: _cp,
-        stock_confirmed: _sc,
-        stock_confirmed_at: _sca,
-        cancellation_reason: _cr,
-        awb_number: _awb,
-        admin_commission_amount: _ac,
-        vendor_net_payout: _vnp,
-        ...fallbackSubPatch
-      } = subUpdatePayload;
-      const retry1 = await supabase
-        .from('sub_orders')
-        .update(fallbackSubPatch)
-        .eq('sub_order_id', targetSubOrderId);
-      subUpdateErr = retry1.error;
+    if (dbSubRow) {
+      const primaryRes = await runSubOrderUpdate(fullSubUpdatePayload);
+      subUpdateErr = primaryRes.error;
 
-      // Second fallback: core base columns only (in case invoice_snapshot or advance_share/cod_balance_payable is missing)
-      if (subUpdateErr) {
+      // If Postgres CHECK constraint rejects 'Packed', retry gracefully with 'Ready for Dispatch'
+      if (
+        subUpdateErr &&
+        !allUnavailable &&
+        nextStatus === 'Packed' &&
+        (subUpdateErr.code === '23514' ||
+          (subUpdateErr.message || '').toLowerCase().includes('check constraint'))
+      ) {
         console.warn(
-          '[ConfirmStockAvailability] Secondary sub_orders update failed, trying core columns fallback:',
+          '[ConfirmStockAvailability] Status "Packed" rejected by DB constraint, falling back to "Ready for Dispatch":',
           subUpdateErr
         );
-        const coreSubPatch: Record<string, unknown> = {
+        nextStatus = 'Ready for Dispatch';
+        const constraintRetry = await runSubOrderUpdate({
+          ...fullSubUpdatePayload,
+          status: nextStatus,
+        });
+        subUpdateErr = constraintRetry.error;
+      }
+
+      // Schema-safe fallback omitting optional columns if any remain incompatible
+      if (subUpdateErr) {
+        console.warn(
+          '[ConfirmStockAvailability] Primary sub_orders update failed, trying core columns fallback:',
+          subUpdateErr
+        );
+        const coreRetry = await runSubOrderUpdate({
           items: updatedItems,
           subtotal: newSubtotal,
           tax_amount: newTaxAmount,
@@ -3936,62 +3991,39 @@ export const marketplaceService = {
           grand_total: newGrandTotal,
           status: nextStatus,
           shipping_label_unlocked: shippingLabelUnlocked,
+          stock_confirmed: true,
+          stock_confirmed_at: nowIso,
           tracking_number: allUnavailable ? '' : awb,
-        };
-        const retry2 = await supabase
-          .from('sub_orders')
-          .update(coreSubPatch)
-          .eq('sub_order_id', targetSubOrderId);
-        subUpdateErr = retry2.error;
+        });
+        subUpdateErr = coreRetry.error;
       }
 
-      // Third fallback: minimal items + status + shipping_label_unlocked
+      // Final fallback: update items + totals + unlock flags WITHOUT status (in case status enum/check is custom)
       if (subUpdateErr) {
         console.warn(
-          '[ConfirmStockAvailability] Core sub_orders update failed, trying minimal items+status+label update:',
+          '[ConfirmStockAvailability] Retrying sub_orders update without status column:',
           subUpdateErr
         );
-        const retry3 = await supabase
-          .from('sub_orders')
-          .update({
-            items: updatedItems,
-            status: nextStatus,
-            shipping_label_unlocked: shippingLabelUnlocked,
-          })
-          .eq('sub_order_id', targetSubOrderId);
-        subUpdateErr = retry3.error;
+        const noStatusRetry = await runSubOrderUpdate({
+          items: updatedItems,
+          subtotal: newSubtotal,
+          grand_total: newGrandTotal,
+          shipping_label_unlocked: shippingLabelUnlocked,
+          stock_confirmed: true,
+          stock_confirmed_at: nowIso,
+        });
+        subUpdateErr = noStatusRetry.error;
       }
+    }
 
-      // Fourth fallback: strictly items + status (in case shipping_label_unlocked is not yet added in Supabase)
-      if (subUpdateErr) {
-        console.warn(
-          '[ConfirmStockAvailability] Trying items+status only fallback (without shipping_label_unlocked):',
-          subUpdateErr
-        );
-        const retry4 = await supabase
-          .from('sub_orders')
-          .update({
-            items: updatedItems,
-            status: nextStatus,
-          })
-          .eq('sub_order_id', targetSubOrderId);
-        subUpdateErr = retry4.error;
-      }
-
-      // Fifth fallback: status only
-      if (subUpdateErr) {
-        console.warn(
-          '[ConfirmStockAvailability] Trying status-only fallback:',
-          subUpdateErr
-        );
-        const retry5 = await supabase
-          .from('sub_orders')
-          .update({
-            status: nextStatus,
-          })
-          .eq('sub_order_id', targetSubOrderId);
-        subUpdateErr = retry5.error;
-      }
+    if (subUpdateErr) {
+      console.error(
+        '[ConfirmStockAvailability] Supabase rejected sub_orders update:',
+        subUpdateErr
+      );
+      throw new Error(
+        `Could not save stock availability (${subUpdateErr.message || subUpdateErr.code || 'Database update rejected'}).`
+      );
     }
 
     // Persist local override immediately so UI unlocks Step 2 and reflects recalculated totals right away
@@ -4014,16 +4046,6 @@ export const marketplaceService = {
       stockConfirmedAt: nowIso,
       cancellationReason: cancellationReason || undefined,
     });
-
-    if (subUpdateErr) {
-      console.error(
-        '[ConfirmStockAvailability] Supabase rejected sub_orders update:',
-        subUpdateErr
-      );
-      throw new Error(
-        `Could not save stock availability (${subUpdateErr.message || subUpdateErr.code || 'Database update rejected'}).`
-      );
-    }
 
     // Recalculate parent master_orders totals across all sibling sub-orders
     const siblingRows = (Array.isArray(allSubRows) ? allSubRows : []).map(
@@ -4048,18 +4070,37 @@ export const marketplaceService = {
       }
     );
 
-    if (siblingRows.length > 0 && masterRow) {
+    if (masterRow) {
+      const existingMasterCols = new Set(
+        Object.keys(masterRow as Record<string, unknown>)
+      );
+      const effectiveSiblings =
+        siblingRows.length > 0
+          ? siblingRows
+          : [
+              {
+                items: updatedItems,
+                subtotal: newSubtotal,
+                tax_amount: newTaxAmount,
+                delivery_charge: newDeliveryCharge,
+                grand_total: newGrandTotal,
+                admin_commission_amount: newAdminCommission,
+                vendor_net_payout: newVendorNetPayout,
+                status: nextStatus,
+              } as Record<string, unknown>,
+            ];
+
       const masterSubtotal = roundCurrency(
-        siblingRows.reduce((s, r) => s + Number(r.subtotal || 0), 0)
+        effectiveSiblings.reduce((s, r) => s + Number(r.subtotal || 0), 0)
       );
       const masterTax = roundCurrency(
-        siblingRows.reduce((s, r) => s + Number(r.tax_amount || 0), 0)
+        effectiveSiblings.reduce((s, r) => s + Number(r.tax_amount || 0), 0)
       );
       const masterDelivery = roundCurrency(
-        siblingRows.reduce((s, r) => s + Number(r.delivery_charge || 0), 0)
+        effectiveSiblings.reduce((s, r) => s + Number(r.delivery_charge || 0), 0)
       );
       const masterGrand = roundCurrency(
-        siblingRows.reduce((s, r) => s + Number(r.grand_total || 0), 0)
+        effectiveSiblings.reduce((s, r) => s + Number(r.grand_total || 0), 0)
       );
       const masterAdvancePaid = roundCurrency(
         Math.min(
@@ -4071,19 +4112,19 @@ export const marketplaceService = {
         ? 0
         : roundCurrency(Math.max(0, masterGrand - masterAdvancePaid));
       const masterAdminComm = roundCurrency(
-        siblingRows.reduce(
+        effectiveSiblings.reduce(
           (s, r) => s + Number(r.admin_commission_amount || 0),
           0
         )
       );
       const masterVendorPayout = roundCurrency(
-        siblingRows.reduce((s, r) => s + Number(r.vendor_net_payout || 0), 0)
+        effectiveSiblings.reduce((s, r) => s + Number(r.vendor_net_payout || 0), 0)
       );
-      const mergedItems = siblingRows.flatMap((r) =>
+      const mergedItems = effectiveSiblings.flatMap((r) =>
         Array.isArray(r.items) ? (r.items as OrderItem[]) : []
       );
       const nextMasterStatus = deriveMasterOrderStatusFromSubOrders(
-        siblingRows.map(
+        effectiveSiblings.map(
           (r) =>
             ({
               status: String(r.status || 'New Order') as SubOrderStatus,
@@ -4092,38 +4133,39 @@ export const marketplaceService = {
         (masterRow.status as OrderStatus) || 'Pending'
       );
 
-      const masterPatch: Record<string, unknown> = {
-        subtotal: masterSubtotal,
-        tax_amount: masterTax,
-        total_delivery_charge: masterDelivery,
-        grand_total: masterGrand,
-        cod_balance_payable: masterCod,
-        admin_commission_amount: masterAdminComm,
-        vendor_net_payout: masterVendorPayout,
-        status: nextMasterStatus,
-        items: mergedItems,
-      };
+      const masterPatch = filterPayloadToCols(
+        {
+          subtotal: masterSubtotal,
+          tax_amount: masterTax,
+          total_delivery_charge: masterDelivery,
+          grand_total: masterGrand,
+          cod_balance_payable: masterCod,
+          admin_commission_amount: masterAdminComm,
+          vendor_net_payout: masterVendorPayout,
+          status: nextMasterStatus,
+          items: mergedItems,
+        },
+        existingMasterCols
+      );
 
-      const { error: mErr } = await supabase
-        .from('master_orders')
-        .update(masterPatch)
-        .eq('master_order_id', masterOrderId);
+      if (Object.keys(masterPatch).length > 0) {
+        const masterPk = (masterRow as Record<string, unknown>).id;
+        const mQuery = supabase.from('master_orders').update(masterPatch);
+        const { error: mErr } =
+          masterPk !== undefined && masterPk !== null
+            ? await mQuery.eq('id', masterPk)
+            : await mQuery.eq('master_order_id', masterOrderId);
 
-      if (mErr && isMissingColumnOrSchemaError(mErr)) {
-        const {
-          items: _mi,
-          admin_commission_amount: _mac,
-          vendor_net_payout: _mvp,
-          ...fallbackMasterPatch
-        } = masterPatch;
-        await supabase
-          .from('master_orders')
-          .update(fallbackMasterPatch)
-          .eq('master_order_id', masterOrderId);
+        if (mErr) {
+          console.warn(
+            '[ConfirmStockAvailability] Non-fatal master_orders sync warning:',
+            mErr
+          );
+        }
       }
     }
 
-    triggerLiveRefresh();
+    await awaitLiveRefresh();
     return {
       allUnavailable,
       availableCount: availableItems.length,
@@ -4131,6 +4173,9 @@ export const marketplaceService = {
       recalculatedVendorSubtotal: newVendorSubtotal,
       recalculatedGrandTotal: newGrandTotal,
       recalculatedCodBalance: newCodBalance,
+      nextStatus,
+      awbNumber: allUnavailable ? '' : awb,
+      updatedItems,
     };
   },
 

@@ -37,6 +37,7 @@ import {
   ArtworkKey,
   Category,
   Order,
+  OrderItem,
   Product,
   ProductVariant,
   StoreSettings,
@@ -148,6 +149,9 @@ interface VendorAdminPortalProps {
     recalculatedVendorSubtotal: number;
     recalculatedGrandTotal: number;
     recalculatedCodBalance: number;
+    nextStatus?: SubOrderStatus;
+    awbNumber?: string;
+    updatedItems?: OrderItem[];
   }>;
   onUpdateVendorOrderStatus: (
     order: Order,
@@ -253,12 +257,18 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     Record<string, number | undefined>
   >({});
 
-  // Per-item stock availability draft selections & confirmation loading map by subOrderId
+  // Per-item stock availability draft selections, confirmation loading, optimistic confirmed patch, and inline error map
   const [stockDraftsMap, setStockDraftsMap] = useState<
     Record<string, Record<number, 'available' | 'not_available'>>
   >({});
   const [confirmingStockMap, setConfirmingStockMap] = useState<
     Record<string, boolean>
+  >({});
+  const [localConfirmedSubOrders, setLocalConfirmedSubOrders] = useState<
+    Record<string, Partial<VendorSubOrder>>
+  >({});
+  const [stockConfirmErrorMap, setStockConfirmErrorMap] = useState<
+    Record<string, string>
   >({});
   // Editable No. of Boxes per sub-order before downloading Pickup Challan / AWB
   const [boxCountDrafts, setBoxCountDrafts] = useState<Record<string, number>>(
@@ -1883,7 +1893,22 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   </p>
                 </div>
               ) : (
-                displayedSubOrders.map(({ masterOrder, subOrder }, subIdx) => {
+                displayedSubOrders.map(({ masterOrder, subOrder: rawSubOrder }, subIdx) => {
+                  const localConfirmedPatch =
+                    localConfirmedSubOrders[rawSubOrder.subOrderId];
+                  const subOrder: VendorSubOrder = localConfirmedPatch
+                    ? {
+                        ...rawSubOrder,
+                        ...localConfirmedPatch,
+                        // Respect further backend progression (e.g. Ready for Dispatch / In Transit / Delivered)
+                        status:
+                          rawSubOrder.status !== 'New Order' &&
+                          rawSubOrder.status !== 'Packed'
+                            ? rawSubOrder.status
+                            : localConfirmedPatch.status || rawSubOrder.status,
+                      }
+                    : rawSubOrder;
+
                   const subIsRto = isRtoStatus(subOrder.status);
                   const isSubCancelled =
                     subOrder.status === 'Cancelled' ||
@@ -1919,13 +1944,16 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   const isConfirmingStock = Boolean(
                     confirmingStockMap[subOrder.subOrderId]
                   );
+                  const stockConfirmError =
+                    stockConfirmErrorMap[subOrder.subOrderId] || '';
 
-                  // Resolve current draft or saved availability per item
+                  // Resolve current draft or saved availability per item (every item defaults to 'available')
                   const savedDraft = stockDraftsMap[subOrder.subOrderId] || {};
                   const itemStates = (subOrder.items || []).map((item, idx) => {
                     const persisted: 'available' | 'not_available' =
                       isOrderItemAvailable(item) ? 'available' : 'not_available';
-                    const current = savedDraft[idx] ?? persisted;
+                    const current: 'available' | 'not_available' =
+                      savedDraft[idx] ?? persisted;
                     const vUnit =
                       typeof item.vendorPrice === 'number' && item.vendorPrice > 0
                         ? item.vendorPrice
@@ -1965,11 +1993,22 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                     : getSubOrderVendorBaseTotal(subOrder);
 
                   const handleConfirmStockClick = async () => {
-                    if (!onConfirmSubOrderStock || isDispatchedOrDone) return;
+                    if (!onConfirmSubOrderStock || isDispatchedOrDone || isConfirmingStock) {
+                      return;
+                    }
                     const payloadMap: Record<number, 'available' | 'not_available'> =
                       {};
                     itemStates.forEach((r) => {
-                      payloadMap[r.idx] = r.current;
+                      payloadMap[r.idx] =
+                        r.current === 'not_available'
+                          ? 'not_available'
+                          : 'available';
+                    });
+                    setStockConfirmErrorMap((prev) => {
+                      if (!prev[subOrder.subOrderId]) return prev;
+                      const next = { ...prev };
+                      delete next[subOrder.subOrderId];
+                      return next;
                     });
                     setConfirmingStockMap((prev) => ({
                       ...prev,
@@ -1981,6 +2020,29 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         subOrderId: subOrder.subOrderId,
                         itemAvailabilities: payloadMap,
                       });
+                      const confirmedStatus: SubOrderStatus =
+                        res.nextStatus ||
+                        (res.allUnavailable ? 'Cancelled' : 'Packed');
+                      setLocalConfirmedSubOrders((prev) => ({
+                        ...prev,
+                        [subOrder.subOrderId]: {
+                          stockConfirmed: true,
+                          stockConfirmedAt: new Date().toISOString(),
+                          shippingLabelUnlocked: !res.allUnavailable,
+                          status: confirmedStatus,
+                          vendorSubtotal: res.recalculatedVendorSubtotal,
+                          grandTotal: res.recalculatedGrandTotal,
+                          codBalanceToCollect: res.recalculatedCodBalance,
+                          awbNumber: res.awbNumber ?? subOrder.awbNumber,
+                          cancellationReason: res.allUnavailable
+                            ? 'Cancelled (Out of Stock)'
+                            : undefined,
+                          ...(Array.isArray(res.updatedItems) &&
+                          res.updatedItems.length > 0
+                            ? { items: res.updatedItems }
+                            : {}),
+                        },
+                      }));
                       setStockDraftsMap((prev) => {
                         const next = { ...prev };
                         delete next[subOrder.subOrderId];
@@ -2010,6 +2072,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         err instanceof Error && err.message
                           ? err.message
                           : 'Could not save stock availability. Please try again.';
+                      setStockConfirmErrorMap((prev) => ({
+                        ...prev,
+                        [subOrder.subOrderId]: errMsg,
+                      }));
                       onShowToast(errMsg, 'error');
                     } finally {
                       setConfirmingStockMap((prev) => ({
@@ -2160,7 +2226,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               <span>
                                 {isConfirmingStock
                                   ? 'Confirming...'
-                                  : 'Confirm Stock & Pack'}
+                                  : 'Confirm Stock & Proceed'}
                               </span>
                             </button>
                           )}
@@ -2363,6 +2429,21 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           </div>
                         </div>
 
+                        {/* Inline Error Banner if Supabase rejected the stock confirmation */}
+                        {stockConfirmError && (
+                          <div className="px-4 py-2.5 bg-rose-50 border-t border-rose-200 flex items-start gap-2 text-xs text-rose-800">
+                            <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <p className="font-bold">
+                                Stock confirmation failed
+                              </p>
+                              <p className="text-[11px] text-rose-700 break-words">
+                                {stockConfirmError}
+                              </p>
+                            </div>
+                          </div>
+                        )}
+
                         {/* Bottom Soft Amber Confirmation Bar matching reference image */}
                         <div className="px-4 py-3 bg-[#FFFBF2] border-t border-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                           <p className="text-[11.5px] text-slate-600">
@@ -2374,7 +2455,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 </strong>
                                 .
                               </span>
-                            ) : draftAvailableCount === 0 ? (
+                            ) : draftAvailableCount === 0 && itemStates.length > 0 ? (
                               <span className="text-rose-700 font-semibold">
                                 All items marked Not Available — confirming will
                                 automatically cancel this sub-order as{' '}
@@ -2399,7 +2480,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               disabled={isConfirmingStock}
                               onClick={handleConfirmStockClick}
                               className={`h-9 px-4 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                                draftAvailableCount === 0
+                                draftAvailableCount === 0 && itemStates.length > 0
                                   ? 'bg-rose-600 hover:bg-rose-700 text-white'
                                   : !isStockConfirmed || hasDraftChanges
                                   ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-xs'
@@ -2407,12 +2488,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               } disabled:opacity-60`}
                             >
                               {isConfirmingStock
-                                ? 'Saving...'
-                                : draftAvailableCount === 0
+                                ? 'Confirming...'
+                                : draftAvailableCount === 0 && itemStates.length > 0
                                 ? 'Cancel Order (Out of Stock)'
                                 : isStockConfirmed && !hasDraftChanges
                                 ? 'Stock Confirmed ✓'
-                                : 'Confirm Stock Availability'}
+                                : 'Confirm Stock & Proceed'}
                             </button>
                           )}
                         </div>
@@ -2443,8 +2524,9 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 Pickup Challan &amp; Invoices
                               </h4>
                               <p className="text-[11px] text-slate-500">
-                                Print and paste the shipping label on your box BEFORE
-                                recording the packing video in Step 3.
+                                {enablePackagingVideo
+                                  ? 'Print and paste the shipping label on your box BEFORE recording the packing video in Step 3.'
+                                  : 'Download and print the shipping label, Pickup Challan, and invoices for dispatch.'}
                               </p>
                             </div>
                           </div>

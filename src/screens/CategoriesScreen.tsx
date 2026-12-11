@@ -9,9 +9,10 @@ interface CategoriesScreenProps {
   products: Product[];
   selectedCategoryId: string;
   selectedSubCategory: string;
-  vendorOptions: { id: string; name: string }[];
-  selectedVendorId: string;
-  onSelectVendor: (vendorId: string) => void;
+  brandOptions: string[];
+  selectedBrand: string;
+  excludedVendorNames?: Set<string>;
+  onSelectBrand: (brand: string) => void;
   getCartQty: (productId: string) => number;
   onSelectCategory: (categoryId: string, subCategory?: string) => void;
   onOpenProduct: (productId: string) => void;
@@ -19,14 +20,36 @@ interface CategoriesScreenProps {
   onUpdateCartQty: (product: Product, qty: number) => void;
 }
 
+function getCleanProductBrands(
+  product: Product,
+  excludedVendorNames?: Set<string>
+): string[] {
+  const vendorLower = (product.vendorName || '').trim().toLowerCase();
+  const list: string[] = [];
+  const pushIfClean = (raw?: string) => {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return;
+    const lower = trimmed.toLowerCase();
+    if (lower === vendorLower || excludedVendorNames?.has(lower)) return;
+    list.push(trimmed);
+  };
+  pushIfClean((product as Product & { brand?: string }).brand);
+  product.variants?.forEach((v) => pushIfClean(v.brand));
+  product.specifications?.forEach((s) => {
+    if (s.key?.trim().toLowerCase() === 'brand') pushIfClean(s.value);
+  });
+  return list;
+}
+
 export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
   categories,
   products,
   selectedCategoryId,
   selectedSubCategory,
-  vendorOptions,
-  selectedVendorId,
-  onSelectVendor,
+  brandOptions,
+  selectedBrand,
+  excludedVendorNames,
+  onSelectBrand,
   getCartQty,
   onSelectCategory,
   onOpenProduct,
@@ -56,23 +79,33 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
 
   const filteredProducts = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const selectedBrandLower = selectedBrand.trim().toLowerCase();
     return products.filter((p) => {
+      const cleanBrands = getCleanProductBrands(p, excludedVendorNames);
       const catMatch =
         activeCategory.id === 'all' || p.categoryId === activeCategory.id;
       const subMatch =
         activeCategory.id === 'all' ||
         selectedSubCategory === 'All' ||
         p.subCategory === selectedSubCategory;
-      const vendorMatch =
-        selectedVendorId === 'all' || p.vendorId === selectedVendorId;
+      const brandMatch =
+        selectedBrand === 'all' ||
+        cleanBrands.some((b) => b.toLowerCase() === selectedBrandLower);
       const queryMatch =
         !q ||
         p.name.toLowerCase().includes(q) ||
-        p.vendorName.toLowerCase().includes(q) ||
-        p.subCategory.toLowerCase().includes(q);
-      return catMatch && subMatch && vendorMatch && queryMatch;
+        p.subCategory.toLowerCase().includes(q) ||
+        cleanBrands.some((b) => b.toLowerCase().includes(q));
+      return catMatch && subMatch && brandMatch && queryMatch;
     });
-  }, [products, activeCategory.id, selectedSubCategory, selectedVendorId, query]);
+  }, [
+    products,
+    activeCategory.id,
+    selectedSubCategory,
+    selectedBrand,
+    query,
+    excludedVendorNames,
+  ]);
 
   return (
     <div className="flex flex-col h-full bg-white">
@@ -190,21 +223,21 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
             </div>
           )}
 
-          {vendorOptions.length > 1 && (
+          {brandOptions.length > 0 && (
             <div className="shrink-0 px-3 py-2 border-b border-neutral-100 flex items-center justify-between gap-2 bg-[#FAFAFB]">
               <span className="text-[11px] font-semibold text-neutral-500 shrink-0">
-                Store:
+                Brand:
               </span>
               <select
-                aria-label="Filter by Vendor"
-                value={selectedVendorId}
-                onChange={(e) => onSelectVendor(e.target.value)}
+                aria-label="Filter by Brand"
+                value={selectedBrand}
+                onChange={(e) => onSelectBrand(e.target.value)}
                 className="flex-1 h-8 px-2.5 rounded-lg border border-neutral-200 bg-white text-[11.5px] font-semibold text-neutral-800 focus:outline-none focus:border-[#E85D1A]"
               >
-                <option value="all">All Hardware Stores</option>
-                {vendorOptions.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name}
+                <option value="all">All Brands</option>
+                {brandOptions.map((brand) => (
+                  <option key={brand} value={brand}>
+                    {brand}
                   </option>
                 ))}
               </select>

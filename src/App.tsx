@@ -153,7 +153,7 @@ export default function App() {
     isLiveFirebase: marketplaceService.isLiveFirebase(),
     firebaseHasProducts: true,
   });
-  const [selectedVendorId, setSelectedVendorId] = useState<string>('all');
+  const [selectedBrand, setSelectedBrand] = useState<string>('all');
 
   const [showSplash, setShowSplash] = useState<boolean>(() => {
     if (detectPortalFromUrl() !== 'storefront') return false;
@@ -402,31 +402,80 @@ export default function App() {
     [liveAllProducts, liveVendors]
   );
 
-  // Active Store / Vendor Filter Options for Customer Storefront
-  const vendorOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    visibleStorefrontProducts.forEach((p) => {
-      if (!map.has(p.vendorId)) {
-        map.set(p.vendorId, p.vendorName || IN_HOUSE_VENDOR_NAME);
-      }
-    });
+  // Permanent Storefront Privacy Blocklist: vendor shop/owner names must NEVER leak as storefront brands
+  const excludedVendorNames = useMemo(() => {
+    const blocked = new Set<string>([
+      'hardware house',
+      'n/a',
+      'na',
+      '-',
+      'none',
+      'unknown',
+    ]);
+    if (liveSettings.storeName?.trim()) {
+      blocked.add(liveSettings.storeName.trim().toLowerCase());
+    }
+    if (IN_HOUSE_VENDOR_NAME?.trim()) {
+      blocked.add(IN_HOUSE_VENDOR_NAME.trim().toLowerCase());
+    }
     liveVendors.forEach((v) => {
-      if (v.isActive && !map.has(v.vendorId)) {
-        map.set(v.vendorId, v.shopName);
+      if (v.shopName?.trim()) blocked.add(v.shopName.trim().toLowerCase());
+      if (v.ownerName?.trim()) blocked.add(v.ownerName.trim().toLowerCase());
+    });
+    liveAllProducts.forEach((p) => {
+      if (p.vendorName?.trim()) blocked.add(p.vendorName.trim().toLowerCase());
+    });
+    return blocked;
+  }, [liveVendors, liveAllProducts, liveSettings.storeName]);
+
+  // Dynamic Product Brand Filter Options for Customer Storefront (strictly product brands, zero vendor names)
+  const brandOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    const addCandidate = (raw?: string, productVendorName?: string) => {
+      const cleaned = (raw || '').trim();
+      if (!cleaned) return;
+      const lower = cleaned.toLowerCase();
+      if (excludedVendorNames.has(lower)) return;
+      if (
+        productVendorName &&
+        lower === productVendorName.trim().toLowerCase()
+      ) {
+        return;
+      }
+      if (!map.has(lower)) {
+        map.set(lower, cleaned);
+      }
+    };
+
+    visibleStorefrontProducts.forEach((p) => {
+      const topBrand = (p as Product & { brand?: string }).brand;
+      addCandidate(topBrand, p.vendorName);
+      if (Array.isArray(p.variants)) {
+        p.variants.forEach((v) => addCandidate(v.brand, p.vendorName));
+      }
+      if (Array.isArray(p.specifications)) {
+        p.specifications.forEach((s) => {
+          if (s.key?.trim().toLowerCase() === 'brand') {
+            addCandidate(s.value, p.vendorName);
+          }
+        });
       }
     });
-    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
-  }, [visibleStorefrontProducts, liveVendors]);
 
-  // Reset selected vendor filter if that vendor becomes suspended/removed
+    return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
+  }, [visibleStorefrontProducts, excludedVendorNames]);
+
+  // Reset selected brand filter if that brand no longer has approved products
   useEffect(() => {
     if (
-      selectedVendorId !== 'all' &&
-      !vendorOptions.some((v) => v.id === selectedVendorId)
+      selectedBrand !== 'all' &&
+      !brandOptions.some(
+        (b) => b.toLowerCase() === selectedBrand.toLowerCase()
+      )
     ) {
-      setSelectedVendorId('all');
+      setSelectedBrand('all');
     }
-  }, [selectedVendorId, vendorOptions]);
+  }, [selectedBrand, brandOptions]);
 
   // Cart Helpers (variant-aware + MOQ-enforced + preserves vendorId & vendorName)
   const getCartQty = useCallback(
@@ -1411,6 +1460,7 @@ export default function App() {
             <ProductDetailsScreen
               product={activeProduct}
               settings={liveSettings}
+              excludedVendorNames={excludedVendorNames}
               isWishlisted={store.wishlist.includes(activeProduct.id)}
               getVariantCartQty={getVariantCartQty}
               onBack={goBack}
@@ -1442,10 +1492,11 @@ export default function App() {
               products={visibleStorefrontProducts}
               banners={store.banners}
               notifications={store.notifications}
-              vendorOptions={vendorOptions}
-              selectedVendorId={selectedVendorId}
+              brandOptions={brandOptions}
+              selectedBrand={selectedBrand}
+              excludedVendorNames={excludedVendorNames}
               cartCount={totalCartBadgeCount}
-              onSelectVendor={setSelectedVendorId}
+              onSelectBrand={setSelectedBrand}
               getCartQty={getCartQty}
               onOpenProduct={openProduct}
               onOpenCategory={(catId) => openCategory(catId, 'All')}
@@ -1466,9 +1517,10 @@ export default function App() {
               products={visibleStorefrontProducts}
               selectedCategoryId={route.categoryId}
               selectedSubCategory={route.subCategory}
-              vendorOptions={vendorOptions}
-              selectedVendorId={selectedVendorId}
-              onSelectVendor={setSelectedVendorId}
+              brandOptions={brandOptions}
+              selectedBrand={selectedBrand}
+              excludedVendorNames={excludedVendorNames}
+              onSelectBrand={setSelectedBrand}
               getCartQty={getCartQty}
               onSelectCategory={selectCategoryInPlace}
               onOpenProduct={openProduct}
