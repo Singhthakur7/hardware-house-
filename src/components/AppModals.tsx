@@ -132,7 +132,7 @@ export const OffersModal: React.FC<OffersModalProps> = ({
             FREE DELIVERY
           </span>
           <h3 className="mt-2 text-[14.5px] font-bold text-neutral-900">
-            Zero Shipping Above ₹{settings.freeDeliveryThreshold.toLocaleString('en-IN')}
+            Zero Shipping Above ₹{(settings.freeDeliveryThreshold ?? 1500).toLocaleString('en-IN')}
           </h3>
           <p className="mt-1 text-xs text-neutral-600">
             Free site or shop delivery across Dadri, Greater Noida &amp; Surajpur.
@@ -173,13 +173,13 @@ export const EditProfileModal: React.FC<EditProfileModalProps> = ({
   onSave,
   onClose,
 }) => {
-  const [name, setName] = useState(profile.name);
+  const [name, setName] = useState(profile.name || '');
   const [email, setEmail] = useState(profile.email || '');
   const [shopName, setShopName] = useState(profile.shopName || '');
   const [gstin, setGstin] = useState(profile.gstin || '');
   const [gstinError, setGstinError] = useState('');
-  const [phone, setPhone] = useState(profile.phone);
-  const [address, setAddress] = useState(profile.address);
+  const [phone, setPhone] = useState(profile.phone || '');
+  const [address, setAddress] = useState(profile.address || '');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

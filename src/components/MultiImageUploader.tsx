@@ -20,6 +20,7 @@ export const MultiImageUploader: React.FC<MultiImageUploaderProps> = ({
 }) => {
   const [urlInput, setUrlInput] = useState('');
   const [isUploading, setIsUploading] = useState(false);
+  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
 
   const isDark = variant === 'dark';
   const remaining = Math.max(0, maxImages - images.length);
@@ -158,7 +159,7 @@ export const MultiImageUploader: React.FC<MultiImageUploaderProps> = ({
             {isUploading
               ? 'Uploading...'
               : remaining === 0
-              ? 'Max 6 Reached'
+              ? `Max ${maxImages} Reached`
               : 'Upload Photos'}
           </span>
           <input
@@ -235,11 +236,31 @@ export const MultiImageUploader: React.FC<MultiImageUploaderProps> = ({
                     : 'Click to set as Cover / Primary Image'
                 }
               >
-                <img
-                  src={url}
-                  alt={`Product photo ${idx + 1}`}
-                  className="w-full h-full object-contain p-1"
-                />
+                {failedUrls[url] ? (
+                  <div className="w-full h-full flex flex-col items-center justify-center p-2 text-center">
+                    <ImagePlus
+                      className={`w-5 h-5 ${
+                        isDark ? 'text-neutral-600' : 'text-neutral-400'
+                      }`}
+                    />
+                    <span
+                      className={`text-[9px] mt-1 font-semibold ${
+                        isDark ? 'text-neutral-500' : 'text-neutral-500'
+                      }`}
+                    >
+                      Image Error
+                    </span>
+                  </div>
+                ) : (
+                  <img
+                    src={url}
+                    alt={`Product photo ${idx + 1}`}
+                    onError={() =>
+                      setFailedUrls((prev) => ({ ...prev, [url]: true }))
+                    }
+                    className="w-full h-full object-contain p-1"
+                  />
+                )}
 
                 {isPrimary ? (
                   <span className="absolute bottom-1 left-1 px-1.5 py-0.5 rounded bg-[#E85D1A] text-white text-[9px] font-extrabold inline-flex items-center gap-0.5 shadow-xs">

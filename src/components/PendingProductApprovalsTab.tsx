@@ -66,7 +66,7 @@ export const PendingProductApprovalsTab: React.FC<
     const existing = drafts[product.id];
     if (existing) return existing;
     const sellingPrices: Record<string, string> = {};
-    product.variants.forEach((v) => {
+    (Array.isArray(product.variants) ? product.variants : []).forEach((v) => {
       const tp = Number(v.vendorPrice ?? v.price ?? product.vendorPrice ?? 0);
       const currentSell = Number(v.sellingPrice ?? v.price ?? 0);
       const suggested =
@@ -95,7 +95,7 @@ export const PendingProductApprovalsTab: React.FC<
   const applyMarkupPercent = (product: Product, pct: number) => {
     const current = getDraft(product);
     const nextPrices: Record<string, string> = {};
-    product.variants.forEach((v) => {
+    (Array.isArray(product.variants) ? product.variants : []).forEach((v) => {
       const tp = Number(v.vendorPrice ?? v.price ?? product.vendorPrice ?? 0);
       nextPrices[v.id] = String(Math.ceil(tp * (1 + pct / 100)));
     });
@@ -109,7 +109,7 @@ export const PendingProductApprovalsTab: React.FC<
     const draft = getDraft(product);
     const sellingPricesByVariantId: Record<string, number> = {};
 
-    for (const v of product.variants) {
+    for (const v of Array.isArray(product.variants) ? product.variants : []) {
       const tp = Number(v.vendorPrice ?? v.price ?? product.vendorPrice ?? 0);
       const sellVal = Number(draft.sellingPrices[v.id]);
       if (!sellVal || Number.isNaN(sellVal) || sellVal <= 0) {
@@ -141,6 +141,13 @@ export const PendingProductApprovalsTab: React.FC<
         delete next[product.id];
         return next;
       });
+    } catch (err) {
+      onShowToast(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not approve product. Please try again.',
+        'error'
+      );
     } finally {
       setBusyId(null);
     }
@@ -157,6 +164,13 @@ export const PendingProductApprovalsTab: React.FC<
       await onRejectProduct(product, reason);
       setRejectingId(null);
       setRejectReasonInput('');
+    } catch (err) {
+      onShowToast(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not reject product. Please try again.',
+        'error'
+      );
     } finally {
       setBusyId(null);
     }
@@ -369,7 +383,7 @@ export const PendingProductApprovalsTab: React.FC<
 
                 {/* Variants Pricing Table */}
                 <div className="space-y-2">
-                  {product.variants.map((v) => {
+                  {(Array.isArray(product.variants) ? product.variants : []).map((v) => {
                     const tp = Number(
                       v.vendorPrice ?? v.price ?? product.vendorPrice ?? 0
                     );

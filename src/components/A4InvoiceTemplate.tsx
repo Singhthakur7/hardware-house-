@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { InvoiceSnapshot } from '../types/store';
 import { formatRupees } from '../services/storeService';
 import { BrandLogo } from './HardwareArtwork';
@@ -15,6 +15,12 @@ const BAR_WIDTHS = [
 export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
   snapshot,
 }) => {
+  const [logoFailed, setLogoFailed] = useState(false);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [snapshot.platformLogoUrl]);
+
   const gstOn = snapshot.gstState.gstEnabled;
   const isInterstate = snapshot.gstState.supplyType === 'interstate';
   const roundOff = snapshot.totals.roundOff ?? 0;
@@ -26,14 +32,15 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
       {/* 1. Top Header: Platform Brand Left + TAX INVOICE / BILL OF SUPPLY & Barcode Right */}
       <div className="p-3.5 sm:p-4 border-b-2 border-slate-900 flex flex-col sm:flex-row sm:items-start justify-between gap-3 bg-white">
         <div className="flex items-start gap-2.5 min-w-0">
-          {snapshot.platformLogoUrl ? (
+          {snapshot.platformLogoUrl && !logoFailed ? (
             <img
               src={snapshot.platformLogoUrl}
               alt={snapshot.platformName}
-              className="w-10 h-10 object-contain rounded-lg border border-slate-200 shrink-0"
+              onError={() => setLogoFailed(true)}
+              className="h-11 w-auto max-w-[88px] object-contain rounded-lg bg-white p-0.5 border border-slate-200 shrink-0"
             />
           ) : (
-            <BrandLogo className="w-10 h-10 shrink-0" />
+            <BrandLogo className="w-11 h-11 shrink-0" />
           )}
           <div className="min-w-0">
             <h2 className="text-base sm:text-lg font-black uppercase tracking-tight text-slate-950 leading-tight">
@@ -197,7 +204,7 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
             <p className="text-xs sm:text-[13px] font-black text-slate-950">
               {snapshot.customerDetails.shopName &&
               snapshot.customerDetails.shopName.trim().toLowerCase() !==
-                snapshot.customerDetails.name.trim().toLowerCase()
+                (snapshot.customerDetails.name || '').trim().toLowerCase()
                 ? `${snapshot.customerDetails.shopName} (${snapshot.customerDetails.name})`
                 : snapshot.customerDetails.name}
             </p>

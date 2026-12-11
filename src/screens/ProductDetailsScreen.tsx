@@ -98,9 +98,14 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
   const touchStartXRef = useRef<number | null>(null);
 
   useEffect(() => {
-    setSelectedVariantId(variants[0].id);
     setShowAllSpecs(true);
     setActiveImageIdx(0);
+  }, [product.id]);
+
+  useEffect(() => {
+    setSelectedVariantId((prev) =>
+      variants.some((v) => v.id === prev) ? prev : variants[0].id
+    );
   }, [product.id, variants]);
 
   useEffect(() => {
@@ -184,7 +189,7 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
     : safeSpecifications.slice(0, 3);
 
   // Split rating string like "0.0 (0 reviews)" into score + count for exact visual fidelity
-  const ratingMatch = product.rating.match(/^([\d.]+)\s*(.*)$/);
+  const ratingMatch = (product.rating || '').match(/^([\d.]+)\s*(.*)$/);
   const ratingScore = ratingMatch ? ratingMatch[1] : '0.0';
   const ratingRest = ratingMatch ? ratingMatch[2] : '(0 reviews)';
 
@@ -361,8 +366,9 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
                         : 'border-neutral-200 opacity-75 hover:opacity-100'
                     }`}
                   >
-                    <img
-                      src={imgUrl}
+                    <ProductImage
+                      imageUrl={imgUrl}
+                      artworkKey={product.artworkKey}
                       alt={`${product.name} thumbnail ${idx + 1}`}
                       className="w-full h-full object-contain"
                     />
@@ -635,10 +641,10 @@ export const ProductDetailsScreen: React.FC<ProductDetailsScreenProps> = ({
           <span className="truncate">
             {existingVariantQty > 0
               ? `Update Cart (${quantity} × ${selectedVariant.label} · ₹${(
-                  selectedVariant.price * quantity
+                  Number(selectedVariant.price || 0) * quantity
                 ).toLocaleString('en-IN')})`
               : `Add to Cart · ₹${(
-                  selectedVariant.price * quantity
+                  Number(selectedVariant.price || 0) * quantity
                 ).toLocaleString('en-IN')}`}
           </span>
         </button>

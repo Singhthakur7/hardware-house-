@@ -115,12 +115,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }, [banners.length]);
 
   const handleTouchStart = (e: React.TouchEvent) => {
-    touchStartX.current = e.touches[0].clientX;
+    touchStartX.current = e.touches?.[0]?.clientX ?? null;
   };
 
   const handleTouchEnd = (e: React.TouchEvent) => {
     if (touchStartX.current === null || banners.length <= 1) return;
-    const diff = touchStartX.current - e.changedTouches[0].clientX;
+    const endX = e.changedTouches?.[0]?.clientX;
+    if (typeof endX !== 'number') {
+      touchStartX.current = null;
+      return;
+    }
+    const diff = touchStartX.current - endX;
     if (Math.abs(diff) > 36) {
       if (diff > 0) {
         setActiveSlide((prev) => (prev + 1) % banners.length);
@@ -137,32 +142,34 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     return products.filter((p) => {
       const cleanBrands = getCleanProductBrands(p, excludedVendorNames);
       return (
-        p.name.toLowerCase().includes(trimmedQuery) ||
-        p.categoryId.toLowerCase().includes(trimmedQuery) ||
-        p.subCategory.toLowerCase().includes(trimmedQuery) ||
-        p.description.toLowerCase().includes(trimmedQuery) ||
+        (p.name || '').toLowerCase().includes(trimmedQuery) ||
+        (p.categoryId || '').toLowerCase().includes(trimmedQuery) ||
+        (p.subCategory || '').toLowerCase().includes(trimmedQuery) ||
+        (p.description || '').toLowerCase().includes(trimmedQuery) ||
         cleanBrands.some((b) => b.toLowerCase().includes(trimmedQuery)) ||
-        p.variants?.some(
-          (v) =>
-            v.label.toLowerCase().includes(trimmedQuery) ||
-            v.sku.toLowerCase().includes(trimmedQuery)
-        ) ||
-        p.specifications.some((s) => {
-          const keyLower = s.key.trim().toLowerCase();
-          if (keyLower === 'vendor' || keyLower === 'seller' || keyLower === 'supplier') {
-            return false;
-          }
-          if (
-            keyLower === 'brand' &&
-            excludedVendorNames?.has(s.value.trim().toLowerCase())
-          ) {
-            return false;
-          }
-          return (
-            keyLower.includes(trimmedQuery) ||
-            s.value.toLowerCase().includes(trimmedQuery)
-          );
-        })
+        (Array.isArray(p.variants) &&
+          p.variants.some(
+            (v) =>
+              (v.label || '').toLowerCase().includes(trimmedQuery) ||
+              (v.sku || '').toLowerCase().includes(trimmedQuery)
+          )) ||
+        (Array.isArray(p.specifications) &&
+          p.specifications.some((s) => {
+            const keyLower = (s.key || '').trim().toLowerCase();
+            if (keyLower === 'vendor' || keyLower === 'seller' || keyLower === 'supplier') {
+              return false;
+            }
+            if (
+              keyLower === 'brand' &&
+              excludedVendorNames?.has((s.value || '').trim().toLowerCase())
+            ) {
+              return false;
+            }
+            return (
+              keyLower.includes(trimmedQuery) ||
+              (s.value || '').toLowerCase().includes(trimmedQuery)
+            );
+          }))
       );
     });
   }, [products, trimmedQuery, excludedVendorNames]);

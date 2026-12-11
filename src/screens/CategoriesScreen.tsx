@@ -74,7 +74,10 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
 
   const subCategoryTabs = useMemo(() => {
     if (activeCategory.id === 'all') return [];
-    return ['All', ...activeCategory.subCategories];
+    const subs = Array.isArray(activeCategory.subCategories)
+      ? activeCategory.subCategories
+      : [];
+    return ['All', ...subs];
   }, [activeCategory]);
 
   const filteredProducts = useMemo(() => {
@@ -93,8 +96,8 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
         cleanBrands.some((b) => b.toLowerCase() === selectedBrandLower);
       const queryMatch =
         !q ||
-        p.name.toLowerCase().includes(q) ||
-        p.subCategory.toLowerCase().includes(q) ||
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.subCategory || '').toLowerCase().includes(q) ||
         cleanBrands.some((b) => b.toLowerCase().includes(q));
       return catMatch && subMatch && brandMatch && queryMatch;
     });

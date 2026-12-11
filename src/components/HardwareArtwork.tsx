@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArtworkKey } from '../types/store';
 import { BRAND_LOGO_URL } from '../data/initialData';
 
@@ -558,6 +558,10 @@ export const ProductImage: React.FC<ProductImageProps> = ({
   className = 'w-full h-full object-contain',
 }) => {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [imageUrl]);
 
   if (imageUrl && imageUrl.trim() !== '' && !failed) {
     return (

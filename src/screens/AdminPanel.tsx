@@ -394,8 +394,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const q = productSearch.trim().toLowerCase();
     if (!q) return true;
     return (
-      p.name.toLowerCase().includes(q) ||
-      p.subCategory.toLowerCase().includes(q)
+      (p.name || '').toLowerCase().includes(q) ||
+      (p.subCategory || '').toLowerCase().includes(q)
     );
   });
 

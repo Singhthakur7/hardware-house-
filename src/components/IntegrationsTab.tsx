@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -171,6 +171,43 @@ export const IntegrationsTab: React.FC<IntegrationsTabProps> = ({
   const [savingCourier, setSavingCourier] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [failedLogos, setFailedLogos] = useState<Record<string, boolean>>({});
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const cfg: IntegrationSettings = {
+      ...DEFAULT_INTEGRATION_SETTINGS,
+      ...(settings.integrationSettings || {}),
+    };
+    setCourierProvider(cfg.courierProvider || 'manual');
+    setCourierMode(cfg.courierMode || 'sandbox');
+    setAutoAssignAwb(Boolean(cfg.courierAutoAssignAwb));
+    setPickupLocationName(
+      cfg.courierPickupLocation || 'Hardware House Primary Warehouse'
+    );
+    setCourierAccountId(cfg.courierAccountId || '');
+    setCourierWebhookUrl(
+      cfg.courierWebhookUrl ||
+        settings.logisticsSettings?.dispatchAlertEndpoint ||
+        ''
+    );
+    setRazorpayEnabled(Boolean(cfg.razorpayEnabled));
+    setRazorpayMode(cfg.razorpayMode || 'test');
+    setRazorpayKeyId(cfg.razorpayKeyId || '');
+    setPartialCodOnlineAdvance(cfg.razorpayEnablePartialCod !== false);
+    setRazorpayWebhookUrl(cfg.razorpayWebhookUrl || '');
+  }, [
+    settings.integrationSettings,
+    settings.logisticsSettings?.dispatchAlertEndpoint,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const resetCourierForm = () => {
     setEditingCourierId(null);
@@ -316,7 +353,10 @@ export const IntegrationsTab: React.FC<IntegrationsTabProps> = ({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 1800);
+      if (copyTimerRef.current) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedKey(null), 1800);
     } catch {
       onShowToast('Copy failed — please select and copy manually.', 'info');
     }
@@ -497,10 +537,17 @@ export const IntegrationsTab: React.FC<IntegrationsTabProps> = ({
                 AWB PDF Preview:
               </span>
               <div className="h-10 px-3 rounded-lg bg-white border border-neutral-300 flex items-center justify-center min-w-[130px]">
-                {previewBranding.courierLogoUrl ? (
+                {previewBranding.courierLogoUrl &&
+                !failedLogos[previewBranding.courierLogoUrl] ? (
                   <img
                     src={previewBranding.courierLogoUrl}
                     alt={previewBranding.courierName}
+                    onError={() =>
+                      setFailedLogos((prev) => ({
+                        ...prev,
+                        [previewBranding.courierLogoUrl]: true,
+                      }))
+                    }
                     className="max-h-7 max-w-[120px] object-contain"
                   />
                 ) : (
@@ -583,10 +630,17 @@ export const IntegrationsTab: React.FC<IntegrationsTabProps> = ({
 
                   {/* White PDF Box Preview */}
                   <div className="h-9 px-2.5 rounded-lg bg-white border border-neutral-300 flex items-center justify-center shrink-0 min-w-[92px] max-w-[120px]">
-                    {branding.courierLogoUrl ? (
+                    {branding.courierLogoUrl &&
+                    !failedLogos[branding.courierLogoUrl] ? (
                       <img
                         src={branding.courierLogoUrl}
                         alt={cp.name}
+                        onError={() =>
+                          setFailedLogos((prev) => ({
+                            ...prev,
+                            [branding.courierLogoUrl]: true,
+                          }))
+                        }
                         className="max-h-6 max-w-[100px] object-contain"
                       />
                     ) : (
@@ -622,8 +676,15 @@ export const IntegrationsTab: React.FC<IntegrationsTabProps> = ({
                       <button
                         type="button"
                         onClick={async () => {
-                          await onDeleteCourierPartner(cp.id);
-                          onShowToast(`Removed ${cp.name}.`, 'info');
+                          try {
+                            await onDeleteCourierPartner(cp.id);
+                            onShowToast(`Removed ${cp.name}.`, 'info');
+                          } catch {
+                            onShowToast(
+                              `Could not remove ${cp.name}. Please try again.`,
+                              'error'
+                            );
+                          }
                         }}
                         title="Delete custom courier"
                         className="h-7 w-7 rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 inline-flex items-center justify-center cursor-pointer"

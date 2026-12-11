@@ -203,10 +203,10 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
               orders.map((order) => {
                 const subOrders = order.subOrders || [];
                 const advancePaid =
-                  order.advancePayableNow ?? 2 * order.deliveryCharge;
+                  order.advancePayableNow ?? 2 * Number(order.deliveryCharge || 0);
                 const codBalance =
                   order.remainingCodBalance ??
-                  Math.max(0, (order.grandTotal || order.total) - advancePaid);
+                  Math.max(0, Number(order.grandTotal || order.total || 0) - advancePaid);
                 return (
                   <div
                     key={order.id}
@@ -223,7 +223,8 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                       </div>
                       <span
                         className={`text-[11px] font-bold px-2.5 py-1 rounded-lg border ${
-                          STATUS_STYLE[order.status]
+                          STATUS_STYLE[order.status] ||
+                          'bg-neutral-100 text-neutral-700 border-neutral-200'
                         }`}
                       >
                         {order.status}
@@ -931,8 +932,8 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                   </p>
                   <p>
                     Free delivery is available on orders above ₹
-                    {settings.freeDeliveryThreshold.toLocaleString('en-IN')}. Standard local
-                    delivery charge is ₹{settings.deliveryCharge}.
+                    {(settings.freeDeliveryThreshold ?? 1500).toLocaleString('en-IN')}. Standard local
+                    delivery charge is ₹{settings.deliveryCharge ?? 150}.
                   </p>
                 </>
               )}

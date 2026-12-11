@@ -152,13 +152,13 @@ export const QuickStockManagementTab: React.FC<QuickStockManagementTabProps> = (
       }
       if (!q) return true;
       return (
-        row.sku.toLowerCase().includes(q) ||
-        row.productName.toLowerCase().includes(q) ||
-        row.variantLabel.toLowerCase().includes(q) ||
-        row.hsnCode.toLowerCase().includes(q) ||
+        (row.sku || '').toLowerCase().includes(q) ||
+        (row.productName || '').toLowerCase().includes(q) ||
+        (row.variantLabel || '').toLowerCase().includes(q) ||
+        (row.hsnCode || '').toLowerCase().includes(q) ||
         (isSuperAdmin &&
-          (row.vendorName.toLowerCase().includes(q) ||
-            row.vendorCode.toLowerCase().includes(q)))
+          ((row.vendorName || '').toLowerCase().includes(q) ||
+            (row.vendorCode || '').toLowerCase().includes(q)))
       );
     });
   }, [stockRows, searchQuery, isSuperAdmin, vendorFilter, stockFilter]);
@@ -219,6 +219,10 @@ export const QuickStockManagementTab: React.FC<QuickStockManagementTabProps> = (
           variantId: row.hasMultipleVariants ? row.variantId : undefined,
           sku: row.sku,
         });
+        setDraftStocks((prev) => ({
+          ...prev,
+          [row.rowKey]: String(parsedStock),
+        }));
       }
       onShowToast(
         `Updated stock for ${modifiedRows.length} SKU(s) successfully!`,

@@ -352,7 +352,24 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
       setProfBankUpiId(activeVendor.bankUpiId || '');
       identifyVendorPushUser(activeVendor.vendorCode);
     }
-  }, [activeVendor]);
+  }, [
+    activeVendor?.id,
+    activeVendor?.vendorCode,
+    activeVendor?.shopName,
+    activeVendor?.ownerName,
+    activeVendor?.address,
+    activeVendor?.city,
+    activeVendor?.pickupPincode,
+    activeVendor?.whatsappNumber,
+    activeVendor?.phone,
+    activeVendor?.gstin,
+    activeVendor?.bankAccountHolder,
+    activeVendor?.bankName,
+    activeVendor?.bankAccountNumber,
+    activeVendor?.bankIfsc,
+    activeVendor?.bankBranch,
+    activeVendor?.bankUpiId,
+  ]);
 
   // Immediately enforce suspension if Super Admin blocks vendor while signed in
   useEffect(() => {
@@ -402,8 +419,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     if (!q) return myProducts;
     return myProducts.filter(
       (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.subCategory.toLowerCase().includes(q)
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.subCategory || '').toLowerCase().includes(q)
     );
   }, [myProducts, productSearch]);
 
@@ -588,10 +605,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     const matched = vendors.find(
       (v) =>
         (v.vendorCode?.toLowerCase() === cleanedId ||
-          v.loginId.toLowerCase() === cleanedId ||
-          v.phone.trim() === loginId.trim() ||
+          (v.loginId || '').toLowerCase() === cleanedId ||
+          (v.phone || '').trim() === loginId.trim() ||
           (cleanedDigits.length >= 10 &&
-            v.phone.replace(/\D/g, '').endsWith(cleanedDigits.slice(-10)))) &&
+            (v.phone || '').replace(/\D/g, '').endsWith(cleanedDigits.slice(-10)))) &&
         v.password === password
     );
 
@@ -2160,7 +2177,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <strong className="text-slate-900">
                                   {masterOrder.customerShopName &&
                                   masterOrder.customerShopName.trim().toLowerCase() !==
-                                    masterOrder.customerName.trim().toLowerCase()
+                                    (masterOrder.customerName || '').trim().toLowerCase()
                                     ? `${masterOrder.customerShopName} (${masterOrder.customerName})`
                                     : masterOrder.customerName}
                                 </strong>
@@ -2215,7 +2232,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <strong>
                                   {masterOrder.customerShopName &&
                                   masterOrder.customerShopName.trim().toLowerCase() !==
-                                    masterOrder.customerName.trim().toLowerCase()
+                                    (masterOrder.customerName || '').trim().toLowerCase()
                                     ? `${masterOrder.customerShopName} (${masterOrder.customerName})`
                                     : masterOrder.customerName}
                                 </strong>
@@ -2669,18 +2686,25 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    await persistBoxesIfChanged();
-                                    await generateAwbShippingLabelPDF({
-                                      subOrder: effectiveSubOrder,
-                                      masterOrder,
-                                      settings,
-                                      courierPartners: settings.courierPartners,
-                                      hideBuyerPhone: true,
-                                    });
-                                    onShowToast(
-                                      `Downloaded AWB Shipping Label PDF (${subOrder.subOrderId})!`,
-                                      'success'
-                                    );
+                                    try {
+                                      await persistBoxesIfChanged();
+                                      await generateAwbShippingLabelPDF({
+                                        subOrder: effectiveSubOrder,
+                                        masterOrder,
+                                        settings,
+                                        courierPartners: settings.courierPartners,
+                                        hideBuyerPhone: true,
+                                      });
+                                      onShowToast(
+                                        `Downloaded AWB Shipping Label PDF (${subOrder.subOrderId})!`,
+                                        'success'
+                                      );
+                                    } catch {
+                                      onShowToast(
+                                        'Could not generate AWB Shipping Label PDF. Please try again.',
+                                        'error'
+                                      );
+                                    }
                                   }}
                                   className="h-9 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
                                 >
@@ -2705,21 +2729,28 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    await persistBoxesIfChanged();
-                                    await generatePickupChallanPDF({
-                                      subOrder: effectiveSubOrder,
-                                      masterOrder,
-                                      settings,
-                                      courierPartners: settings.courierPartners,
-                                      mode: activeDispatchMode,
-                                      numBoxes: currentBoxes,
-                                      priceMode: 'selling',
-                                      hideBuyerPhone: true,
-                                    });
-                                    onShowToast(
-                                      `Downloaded Pickup Challan PDF (${currentBoxes} box${currentBoxes > 1 ? 'es' : ''})!`,
-                                      'success'
-                                    );
+                                    try {
+                                      await persistBoxesIfChanged();
+                                      await generatePickupChallanPDF({
+                                        subOrder: effectiveSubOrder,
+                                        masterOrder,
+                                        settings,
+                                        courierPartners: settings.courierPartners,
+                                        mode: activeDispatchMode,
+                                        numBoxes: currentBoxes,
+                                        priceMode: 'selling',
+                                        hideBuyerPhone: true,
+                                      });
+                                      onShowToast(
+                                        `Downloaded Pickup Challan PDF (${currentBoxes} box${currentBoxes > 1 ? 'es' : ''})!`,
+                                        'success'
+                                      );
+                                    } catch {
+                                      onShowToast(
+                                        'Could not generate Pickup Challan PDF. Please try again.',
+                                        'error'
+                                      );
+                                    }
                                   }}
                                   className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                                 >
@@ -2730,16 +2761,23 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    await generateInvoiceToVendorPDF({
-                                      subOrder: effectiveSubOrder,
-                                      masterOrder,
-                                      settings,
-                                      vendorGstin: activeVendor.gstin,
-                                    });
-                                    onShowToast(
-                                      `Downloaded Invoice to Vendor PDF (${subOrder.subOrderId})!`,
-                                      'success'
-                                    );
+                                    try {
+                                      await generateInvoiceToVendorPDF({
+                                        subOrder: effectiveSubOrder,
+                                        masterOrder,
+                                        settings,
+                                        vendorGstin: activeVendor.gstin,
+                                      });
+                                      onShowToast(
+                                        `Downloaded Invoice to Vendor PDF (${subOrder.subOrderId})!`,
+                                        'success'
+                                      );
+                                    } catch {
+                                      onShowToast(
+                                        'Could not generate Invoice to Vendor PDF. Please try again.',
+                                        'error'
+                                      );
+                                    }
                                   }}
                                   className="h-9 px-3.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                                 >
@@ -2750,19 +2788,26 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    const buyerSnap = ensureSubOrderInvoiceSnapshot(
-                                      effectiveSubOrder,
-                                      masterOrder,
-                                      settings,
-                                      1
-                                    );
-                                    await generateInvoicePDF(buyerSnap, undefined, {
-                                      hideBuyerPhone: true,
-                                    });
-                                    onShowToast(
-                                      `Downloaded Buyer Tax Invoice PDF (${subOrder.subOrderId})!`,
-                                      'success'
-                                    );
+                                    try {
+                                      const buyerSnap = ensureSubOrderInvoiceSnapshot(
+                                        effectiveSubOrder,
+                                        masterOrder,
+                                        settings,
+                                        1
+                                      );
+                                      await generateInvoicePDF(buyerSnap, undefined, {
+                                        hideBuyerPhone: true,
+                                      });
+                                      onShowToast(
+                                        `Downloaded Buyer Tax Invoice PDF (${subOrder.subOrderId})!`,
+                                        'success'
+                                      );
+                                    } catch {
+                                      onShowToast(
+                                        'Could not generate Buyer Tax Invoice PDF. Please try again.',
+                                        'error'
+                                      );
+                                    }
                                   }}
                                   className="h-9 px-3.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                                 >
@@ -2774,16 +2819,23 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   <button
                                     type="button"
                                     onClick={async () => {
-                                      await generateVendorDispatchSlipPDF({
-                                        mode: activeDispatchMode,
-                                        subOrder: effectiveSubOrder,
-                                        masterOrder,
-                                        settings,
-                                      });
-                                      onShowToast(
-                                        `Downloaded ${activeDispatchMeta.slipTitle} (${subOrder.subOrderId})!`,
-                                        'success'
-                                      );
+                                      try {
+                                        await generateVendorDispatchSlipPDF({
+                                          mode: activeDispatchMode,
+                                          subOrder: effectiveSubOrder,
+                                          masterOrder,
+                                          settings,
+                                        });
+                                        onShowToast(
+                                          `Downloaded ${activeDispatchMeta.slipTitle} (${subOrder.subOrderId})!`,
+                                          'success'
+                                        );
+                                      } catch {
+                                        onShowToast(
+                                          'Could not generate Dispatch Slip PDF. Please try again.',
+                                          'error'
+                                        );
+                                      }
                                     }}
                                     className="h-9 px-3 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                                   >
@@ -3003,15 +3055,22 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    await onUpdateSubOrderStatus(
-                                      masterOrder.id,
-                                      subOrder.subOrderId,
-                                      'Ready for Dispatch'
-                                    );
-                                    onShowToast(
-                                      `Sub-Order ${subOrder.subOrderId} marked Ready for Dispatch!`,
-                                      'success'
-                                    );
+                                    try {
+                                      await onUpdateSubOrderStatus(
+                                        masterOrder.id,
+                                        subOrder.subOrderId,
+                                        'Ready for Dispatch'
+                                      );
+                                      onShowToast(
+                                        `Sub-Order ${subOrder.subOrderId} marked Ready for Dispatch!`,
+                                        'success'
+                                      );
+                                    } catch {
+                                      onShowToast(
+                                        'Could not update sub-order status. Please try again.',
+                                        'error'
+                                      );
+                                    }
                                   }}
                                   className={`h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
                                     subOrder.status === 'Ready for Dispatch'
@@ -3025,15 +3084,22 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    await onUpdateSubOrderStatus(
-                                      masterOrder.id,
-                                      subOrder.subOrderId,
-                                      'In Transit'
-                                    );
-                                    onShowToast(
-                                      `Sub-Order ${subOrder.subOrderId} marked Dispatched (In Transit)!`,
-                                      'success'
-                                    );
+                                    try {
+                                      await onUpdateSubOrderStatus(
+                                        masterOrder.id,
+                                        subOrder.subOrderId,
+                                        'In Transit'
+                                      );
+                                      onShowToast(
+                                        `Sub-Order ${subOrder.subOrderId} marked Dispatched (In Transit)!`,
+                                        'success'
+                                      );
+                                    } catch {
+                                      onShowToast(
+                                        'Could not update sub-order status. Please try again.',
+                                        'error'
+                                      );
+                                    }
                                   }}
                                   className={`h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
                                     subOrder.status === 'In Transit'
@@ -3047,15 +3113,22 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    await onUpdateSubOrderStatus(
-                                      masterOrder.id,
-                                      subOrder.subOrderId,
-                                      'Delivered'
-                                    );
-                                    onShowToast(
-                                      `Sub-Order ${subOrder.subOrderId} marked Delivered!`,
-                                      'success'
-                                    );
+                                    try {
+                                      await onUpdateSubOrderStatus(
+                                        masterOrder.id,
+                                        subOrder.subOrderId,
+                                        'Delivered'
+                                      );
+                                      onShowToast(
+                                        `Sub-Order ${subOrder.subOrderId} marked Delivered!`,
+                                        'success'
+                                      );
+                                    } catch {
+                                      onShowToast(
+                                        'Could not update sub-order status. Please try again.',
+                                        'error'
+                                      );
+                                    }
                                   }}
                                   className={`h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
                                     subOrder.status === 'Delivered'
@@ -3289,17 +3362,24 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           type="button"
                           onClick={async () => {
                             if (product.vendorId !== activeVendor.id) return;
-                            const nextActive = !product.isActive;
-                            await onUpdateProduct(product.id, {
-                              isActive: nextActive,
-                              inStock: nextActive && product.stock > 0,
-                            });
-                            onShowToast(
-                              nextActive
-                                ? 'Product set Active'
-                                : 'Product marked Inactive',
-                              'info'
-                            );
+                            try {
+                              const nextActive = !product.isActive;
+                              await onUpdateProduct(product.id, {
+                                isActive: nextActive,
+                                inStock: nextActive && product.stock > 0,
+                              });
+                              onShowToast(
+                                nextActive
+                                  ? 'Product set Active'
+                                  : 'Product marked Inactive',
+                                'info'
+                              );
+                            } catch {
+                              onShowToast(
+                                'Could not update product status. Please try again.',
+                                'error'
+                              );
+                            }
                           }}
                           className={`h-7 px-2.5 rounded-lg text-[11px] font-bold ${
                             product.isActive && product.inStock
@@ -3943,11 +4023,15 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  if (confirmDelete.vendorId === activeVendor.id) {
-                    await onDeleteProduct(confirmDelete.id);
-                    onShowToast('Product deleted', 'info');
+                  try {
+                    if (confirmDelete.vendorId === activeVendor.id) {
+                      await onDeleteProduct(confirmDelete.id);
+                      onShowToast('Product deleted', 'info');
+                    }
+                    setConfirmDelete(null);
+                  } catch {
+                    onShowToast('Could not delete product. Please try again.', 'error');
                   }
-                  setConfirmDelete(null);
                 }}
                 className="h-9 px-4 rounded-lg bg-rose-600 text-white text-xs font-bold"
               >

@@ -27,6 +27,7 @@ import {
   LogOut,
   Megaphone,
   Menu,
+  Moon,
   Package,
   Palette,
   Percent,
@@ -42,6 +43,7 @@ import {
   ShieldCheck,
   ShoppingBag,
   Store,
+  Sun,
   Trash2,
   Truck,
   Users,
@@ -302,6 +304,18 @@ const ARTWORK_OPTIONS: { key: ArtworkKey; label: string }[] = [
   { key: 'acrylic-paint', label: 'Acrylic Paint Bucket' },
 ];
 
+const ADMIN_THEME_STORAGE_KEY = 'hh_super_admin_theme';
+
+function readAdminTheme(): 'night' | 'day' {
+  try {
+    return window.localStorage.getItem(ADMIN_THEME_STORAGE_KEY) === 'day'
+      ? 'day'
+      : 'night';
+  } catch {
+    return 'night';
+  }
+}
+
 function readSuperSession(): boolean {
   try {
     return (
@@ -344,6 +358,20 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   onShowToast,
 }) => {
   const [isAuthed, setIsAuthed] = useState<boolean>(() => readSuperSession());
+  const [adminTheme, setAdminTheme] = useState<'night' | 'day'>(() =>
+    readAdminTheme()
+  );
+  const toggleAdminTheme = () => {
+    setAdminTheme((prev) => {
+      const next: 'night' | 'day' = prev === 'day' ? 'night' : 'day';
+      try {
+        window.localStorage.setItem(ADMIN_THEME_STORAGE_KEY, next);
+      } catch {
+        // Ignore storage quota / private mode errors
+      }
+      return next;
+    });
+  };
   const [loginEmail, setLoginEmail] = useState('admin@hardwarehouse.com');
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPw, setShowLoginPw] = useState(false);
@@ -561,6 +589,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [cpLogoUrl, setCpLogoUrl] = useState('');
   const [cpUploading, setCpUploading] = useState(false);
   const [cpSaving, setCpSaving] = useState(false);
+  const [failedCpLogos, setFailedCpLogos] = useState<Record<string, boolean>>({});
 
   const [sAdminPassword, setSAdminPassword] = useState(
     settings.adminPassword || SUPER_ADMIN_CONFIG.password
@@ -905,15 +934,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     if (!q) return orders.slice(0, 8);
     return orders.filter(
       (o) =>
-        o.id.toLowerCase().includes(q) ||
+        (o.id || '').toLowerCase().includes(q) ||
         (o.invoiceNumber || '').toLowerCase().includes(q) ||
-        o.customerName.toLowerCase().includes(q) ||
-        o.customerPhone.includes(q) ||
+        (o.customerName || '').toLowerCase().includes(q) ||
+        (o.customerPhone || '').includes(q) ||
         (o.subOrders || []).some(
           (s) =>
-            s.subOrderId.toLowerCase().includes(q) ||
-            s.vendorCode.toLowerCase().includes(q) ||
-            s.vendorName.toLowerCase().includes(q)
+            (s.subOrderId || '').toLowerCase().includes(q) ||
+            (s.vendorCode || '').toLowerCase().includes(q) ||
+            (s.vendorName || '').toLowerCase().includes(q)
         )
     );
   }, [orders, masterOrderQuery]);
@@ -925,9 +954,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     return vendors.filter(
       (v) =>
         (v.vendorCode || '').toLowerCase().includes(q) ||
-        v.shopName.toLowerCase().includes(q) ||
-        v.ownerName.toLowerCase().includes(q) ||
-        v.phone.includes(q)
+        (v.shopName || '').toLowerCase().includes(q) ||
+        (v.ownerName || '').toLowerCase().includes(q) ||
+        (v.phone || '').includes(q)
     );
   }, [vendors, vendorSearch]);
 
@@ -958,8 +987,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       }
       if (!q) return true;
       return (
-        p.name.toLowerCase().includes(q) ||
-        p.vendorName.toLowerCase().includes(q) ||
+        (p.name || '').toLowerCase().includes(q) ||
+        (p.vendorName || '').toLowerCase().includes(q) ||
         (p.vendorCode || '').toLowerCase().includes(q)
       );
     });
@@ -996,16 +1025,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
       }
       if (
         orderVendorFilter !== 'all' &&
-        !o.items.some((i) => i.vendorId === orderVendorFilter)
+        !(o.items || []).some((i) => i.vendorId === orderVendorFilter)
       ) {
         return false;
       }
       if (!q) return true;
       return (
-        o.orderId.toLowerCase().includes(q) ||
-        o.customerName.toLowerCase().includes(q) ||
-        o.phone.includes(q) ||
-        (o.subOrders || []).some((s) => s.subOrderId.toLowerCase().includes(q))
+        (o.orderId || '').toLowerCase().includes(q) ||
+        (o.customerName || '').toLowerCase().includes(q) ||
+        (o.phone || '').includes(q) ||
+        (o.subOrders || []).some((s) =>
+          (s.subOrderId || '').toLowerCase().includes(q)
+        )
       );
     });
   }, [orders, orderStatusFilter, orderVendorFilter, orderSearch]);
@@ -1685,9 +1716,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   // ==================== LOGIN SCREEN ====================
   if (!isAuthed) {
     return (
-      <div className="min-h-[100dvh] bg-neutral-950 text-white flex flex-col items-center justify-center p-4">
+      <div
+        className={`min-h-[100dvh] bg-neutral-950 text-white flex flex-col items-center justify-center p-4 transition-colors duration-200 ${
+          adminTheme === 'day' ? 'super-admin-day-mode' : ''
+        }`}
+      >
         <div className="w-full max-w-md bg-neutral-900 border border-neutral-800 rounded-2xl p-6 sm:p-8 shadow-2xl space-y-5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={onBackToStore}
@@ -1696,10 +1731,39 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <ArrowLeft className="w-4 h-4" />
               <span>Back to Storefront</span>
             </button>
-            <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#E85D1A]">
-              <Shield className="w-3.5 h-3.5" />
-              Super Admin (/admin)
-            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleAdminTheme}
+                aria-label={
+                  adminTheme === 'day'
+                    ? 'Switch Super Admin to Night Mode'
+                    : 'Switch Super Admin to Day Mode'
+                }
+                title={
+                  adminTheme === 'day'
+                    ? 'Switch to Night Mode'
+                    : 'Switch to Day Mode'
+                }
+                className="h-7 px-2.5 rounded-lg border border-neutral-700 bg-neutral-800/70 hover:bg-neutral-800 text-[11px] font-semibold text-neutral-200 inline-flex items-center gap-1 transition cursor-pointer"
+              >
+                {adminTheme === 'day' ? (
+                  <>
+                    <Moon className="w-3.5 h-3.5 text-indigo-600" />
+                    <span>Night</span>
+                  </>
+                ) : (
+                  <>
+                    <Sun className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Day</span>
+                  </>
+                )}
+              </button>
+              <span className="inline-flex items-center gap-1 text-[11px] font-bold text-[#E85D1A]">
+                <Shield className="w-3.5 h-3.5" />
+                Super Admin (/admin)
+              </span>
+            </div>
           </div>
 
           <div className="flex items-center gap-3.5">
@@ -1782,7 +1846,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
   // ==================== AUTHENTICATED SUPER ADMIN DASHBOARD ====================
   return (
-    <div className="min-h-[100dvh] bg-neutral-950 text-neutral-100 flex flex-col overflow-x-hidden">
+    <div
+      className={`min-h-[100dvh] bg-neutral-950 text-neutral-100 flex flex-col overflow-x-hidden transition-colors duration-200 ${
+        adminTheme === 'day' ? 'super-admin-day-mode' : ''
+      }`}
+    >
       {/* Top Bar */}
       <header className="sticky top-0 z-30 bg-neutral-900/95 backdrop-blur-md border-b border-neutral-800 safe-top">
         <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
@@ -1816,6 +1884,33 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 <span className="sm:hidden">Alerts</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={toggleAdminTheme}
+              aria-label={
+                adminTheme === 'day'
+                  ? 'Switch Super Admin to Night Mode'
+                  : 'Switch Super Admin to Day Mode'
+              }
+              title={
+                adminTheme === 'day'
+                  ? 'Switch to Night Mode (Dark Theme)'
+                  : 'Switch to Day Mode (Light Theme)'
+              }
+              className="h-9 px-2.5 sm:px-3 rounded-lg border border-neutral-700 bg-neutral-800/70 hover:bg-neutral-800 text-xs font-semibold text-neutral-200 flex items-center gap-1.5 whitespace-nowrap transition cursor-pointer"
+            >
+              {adminTheme === 'day' ? (
+                <>
+                  <Moon className="w-3.5 h-3.5 text-indigo-600 shrink-0" />
+                  <span className="hidden sm:inline">Night Mode</span>
+                </>
+              ) : (
+                <>
+                  <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span className="hidden sm:inline">Day Mode</span>
+                </>
+              )}
+            </button>
             <button
               type="button"
               onClick={onBackToStore}
@@ -2095,7 +2190,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               <strong className="text-white">
                                 {order.customerShopName &&
                                 order.customerShopName.trim().toLowerCase() !==
-                                  order.customerName.trim().toLowerCase()
+                                  (order.customerName || '').trim().toLowerCase()
                                   ? `${order.customerShopName} (${order.customerName})`
                                   : order.customerName}
                               </strong>{' '}
@@ -2282,19 +2377,26 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         <button
                                           type="button"
                                           onClick={async () => {
-                                            const nextHold =
-                                              !sub.holdVideoForClaim;
-                                            await onToggleSubOrderClaimHold(
-                                              order.id,
-                                              sub.subOrderId,
-                                              nextHold
-                                            );
-                                            onShowToast(
-                                              nextHold
-                                                ? `Video held for claim/dispute on ${sub.subOrderId} (protected from auto-delete).`
-                                                : `Claim hold removed on ${sub.subOrderId}.`,
-                                              'info'
-                                            );
+                                            try {
+                                              const nextHold =
+                                                !sub.holdVideoForClaim;
+                                              await onToggleSubOrderClaimHold(
+                                                order.id,
+                                                sub.subOrderId,
+                                                nextHold
+                                              );
+                                              onShowToast(
+                                                nextHold
+                                                  ? `Video held for claim/dispute on ${sub.subOrderId} (protected from auto-delete).`
+                                                  : `Claim hold removed on ${sub.subOrderId}.`,
+                                                'info'
+                                              );
+                                            } catch {
+                                              onShowToast(
+                                                'Could not update claim hold. Please try again.',
+                                                'error'
+                                              );
+                                            }
                                           }}
                                           className={`h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 ${
                                             sub.holdVideoForClaim
@@ -2483,9 +2585,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               {subOrder.packingVideoUploadedAt && (
                                 <span>
                                   Uploaded:{' '}
-                                  {new Date(
-                                    subOrder.packingVideoUploadedAt
-                                  ).toLocaleTimeString('en-IN')}
+                                  {(() => {
+                                    const d = new Date(
+                                      subOrder.packingVideoUploadedAt
+                                    );
+                                    return Number.isNaN(d.getTime())
+                                      ? subOrder.packingVideoUploadedAt
+                                      : d.toLocaleTimeString('en-IN');
+                                  })()}
                                 </span>
                               )}
                             </div>
@@ -2507,18 +2614,25 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             <button
                               type="button"
                               onClick={async () => {
-                                const nextHold = !subOrder.holdVideoForClaim;
-                                await onToggleSubOrderClaimHold(
-                                  masterOrder.id,
-                                  subOrder.subOrderId,
-                                  nextHold
-                                );
-                                onShowToast(
-                                  nextHold
-                                    ? `Claim hold enabled for ${subOrder.subOrderId}. Video will NOT be auto-deleted.`
-                                    : `Claim hold disabled for ${subOrder.subOrderId}.`,
-                                  'info'
-                                );
+                                try {
+                                  const nextHold = !subOrder.holdVideoForClaim;
+                                  await onToggleSubOrderClaimHold(
+                                    masterOrder.id,
+                                    subOrder.subOrderId,
+                                    nextHold
+                                  );
+                                  onShowToast(
+                                    nextHold
+                                      ? `Claim hold enabled for ${subOrder.subOrderId}. Video will NOT be auto-deleted.`
+                                      : `Claim hold disabled for ${subOrder.subOrderId}.`,
+                                    'info'
+                                  );
+                                } catch {
+                                  onShowToast(
+                                    'Could not update claim hold. Please try again.',
+                                    'error'
+                                  );
+                                }
                               }}
                               className={`h-8 px-3 rounded-lg text-xs font-extrabold inline-flex items-center gap-1.5 ${
                                 subOrder.holdVideoForClaim
@@ -2579,14 +2693,21 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                 type="button"
                                 onClick={async () => {
                                   if (!onApproveSubOrderVideo) return;
-                                  await onApproveSubOrderVideo(
-                                    masterOrder.id,
-                                    subOrder.subOrderId
-                                  );
-                                  onShowToast(
-                                    `Approved ${subOrder.subOrderId}! Shipping label unlocked for [${subOrder.vendorCode}].`,
-                                    'success'
-                                  );
+                                  try {
+                                    await onApproveSubOrderVideo(
+                                      masterOrder.id,
+                                      subOrder.subOrderId
+                                    );
+                                    onShowToast(
+                                      `Approved ${subOrder.subOrderId}! Shipping label unlocked for [${subOrder.vendorCode}].`,
+                                      'success'
+                                    );
+                                  } catch {
+                                    onShowToast(
+                                      'Could not approve packing video. Please try again.',
+                                      'error'
+                                    );
+                                  }
                                 }}
                                 className="flex-1 h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm cursor-pointer"
                               >
@@ -2630,15 +2751,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                 type="button"
                                 onClick={async () => {
                                   if (!onRejectSubOrderVideo) return;
-                                  await onRejectSubOrderVideo(
-                                    masterOrder.id,
-                                    subOrder.subOrderId,
-                                    noteVal
-                                  );
-                                  onShowToast(
-                                    `Rejected video for ${subOrder.subOrderId}. Vendor requested to re-upload.`,
-                                    'info'
-                                  );
+                                  try {
+                                    await onRejectSubOrderVideo(
+                                      masterOrder.id,
+                                      subOrder.subOrderId,
+                                      noteVal
+                                    );
+                                    onShowToast(
+                                      `Rejected video for ${subOrder.subOrderId}. Vendor requested to re-upload.`,
+                                      'info'
+                                    );
+                                  } catch {
+                                    onShowToast(
+                                      'Could not reject packing video. Please try again.',
+                                      'error'
+                                    );
+                                  }
                                 }}
                                 className="h-9 px-3.5 rounded-xl bg-rose-950/90 hover:bg-rose-900 text-rose-200 border border-rose-800 text-xs font-bold flex items-center gap-1 shrink-0 cursor-pointer"
                               >
@@ -2789,7 +2917,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             <strong>
                               {order.customerShopName &&
                               order.customerShopName.trim().toLowerCase() !==
-                                order.customerName.trim().toLowerCase()
+                                (order.customerName || '').trim().toLowerCase()
                                 ? `${order.customerShopName} (${order.customerName})`
                                 : order.customerName}
                             </strong>{' '}
@@ -2868,11 +2996,18 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                 });
                                 return;
                               }
-                              await onUpdateOrderStatus(order.orderId, next);
-                              onShowToast(
-                                `Master Order ${order.orderId} marked ${next}`,
-                                'success'
-                              );
+                              try {
+                                await onUpdateOrderStatus(order.orderId, next);
+                                onShowToast(
+                                  `Master Order ${order.orderId} marked ${next}`,
+                                  'success'
+                                );
+                              } catch {
+                                onShowToast(
+                                  'Could not update master order status.',
+                                  'error'
+                                );
+                              }
                             }}
                             className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-700 text-xs font-bold text-white"
                           >
@@ -3003,15 +3138,22 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                             });
                                             return;
                                           }
-                                          await onUpdateSubOrderStatus(
-                                            order.orderId,
-                                            sub.subOrderId,
-                                            next
-                                          );
-                                          onShowToast(
-                                            `Sub-Order ${sub.subOrderId} marked ${next}`,
-                                            'success'
-                                          );
+                                          try {
+                                            await onUpdateSubOrderStatus(
+                                              order.orderId,
+                                              sub.subOrderId,
+                                              next
+                                            );
+                                            onShowToast(
+                                              `Sub-Order ${sub.subOrderId} marked ${next}`,
+                                              'success'
+                                            );
+                                          } catch {
+                                            onShowToast(
+                                              'Could not update sub-order status.',
+                                              'error'
+                                            );
+                                          }
                                         }}
                                         className="h-7 px-2 rounded-lg bg-neutral-900 border border-neutral-700 text-[11px] font-bold text-white"
                                       >
@@ -3174,19 +3316,26 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       <button
                                         type="button"
                                         onClick={async () => {
-                                          const nextHold =
-                                            !sub.holdVideoForClaim;
-                                          await onToggleSubOrderClaimHold(
-                                            order.id,
-                                            sub.subOrderId,
-                                            nextHold
-                                          );
-                                          onShowToast(
-                                            nextHold
-                                              ? `Claim hold enabled for ${sub.subOrderId}`
-                                              : `Claim hold disabled for ${sub.subOrderId}`,
-                                            'info'
-                                          );
+                                          try {
+                                            const nextHold =
+                                              !sub.holdVideoForClaim;
+                                            await onToggleSubOrderClaimHold(
+                                              order.id,
+                                              sub.subOrderId,
+                                              nextHold
+                                            );
+                                            onShowToast(
+                                              nextHold
+                                                ? `Claim hold enabled for ${sub.subOrderId}`
+                                                : `Claim hold disabled for ${sub.subOrderId}`,
+                                              'info'
+                                            );
+                                          } catch {
+                                            onShowToast(
+                                              'Could not update claim hold.',
+                                              'error'
+                                            );
+                                          }
                                         }}
                                         className={`h-7 px-2.5 rounded-lg text-[11px] font-bold inline-flex items-center gap-1 ${
                                           sub.holdVideoForClaim
@@ -3288,7 +3437,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         value={
                                           courierPartners.find(
                                             (cp) =>
-                                              cp.name.toLowerCase() ===
+                                              (cp.name || '').toLowerCase() ===
                                               (
                                                 courierDrafts[sub.subOrderId]
                                                   ?.courierName ??
@@ -3347,9 +3496,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         const val = e.target.value;
                                         const matched = courierPartners.find(
                                           (cp) =>
-                                            cp.name.toLowerCase() ===
+                                            (cp.name || '').toLowerCase() ===
                                               val.trim().toLowerCase() ||
-                                            cp.code.toLowerCase() ===
+                                            (cp.code || '').toLowerCase() ===
                                               val.trim().toLowerCase()
                                         );
                                         setCourierDrafts((prev) => ({
@@ -3476,12 +3625,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         };
                                         const matchedCp = courierPartners.find(
                                           (cp) =>
-                                            cp.name.toLowerCase() ===
-                                              draft.courierName
+                                            (cp.name || '').toLowerCase() ===
+                                              (draft.courierName || '')
                                                 .trim()
                                                 .toLowerCase() ||
-                                            cp.code.toLowerCase() ===
-                                              draft.courierName
+                                            (cp.code || '').toLowerCase() ===
+                                              (draft.courierName || '')
                                                 .trim()
                                                 .toLowerCase()
                                         );
@@ -3888,17 +4037,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                         <button
                           type="button"
                           onClick={async () => {
-                            const nextState = !v.isActive;
-                            await onUpdateVendor(v.id, {
-                              isActive: nextState,
-                              status: nextState ? 'approved' : 'blocked',
-                            });
-                            onShowToast(
-                              nextState
-                                ? `Activated [${v.vendorCode}] ${v.shopName}`
-                                : `Suspended [${v.vendorCode}] ${v.shopName}`,
-                              'info'
-                            );
+                            try {
+                              const nextState = !v.isActive;
+                              await onUpdateVendor(v.id, {
+                                isActive: nextState,
+                                status: nextState ? 'approved' : 'blocked',
+                              });
+                              onShowToast(
+                                nextState
+                                  ? `Activated [${v.vendorCode}] ${v.shopName}`
+                                  : `Suspended [${v.vendorCode}] ${v.shopName}`,
+                                'info'
+                              );
+                            } catch {
+                              onShowToast(
+                                'Could not update vendor status. Please try again.',
+                                'error'
+                              );
+                            }
                           }}
                           className={`h-8 px-3 rounded-lg text-xs font-bold flex items-center gap-1.5 ${
                             v.isActive
@@ -4980,10 +5136,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                       className="flex items-center justify-between gap-2 bg-neutral-900 border border-neutral-800 rounded-lg px-2.5 py-2"
                     >
                       <div className="flex items-center gap-2 min-w-0">
-                        {cp.logoUrl ? (
+                        {cp.logoUrl && !failedCpLogos[cp.logoUrl] ? (
                           <img
                             src={cp.logoUrl}
                             alt={cp.name}
+                            onError={() =>
+                              setFailedCpLogos((prev) => ({
+                                ...prev,
+                                [cp.logoUrl]: true,
+                              }))
+                            }
                             className="h-7 w-14 object-contain rounded bg-white p-0.5 shrink-0"
                           />
                         ) : (
@@ -5017,8 +5179,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
-                              await onDeleteCourierPartner(cp.id);
-                              onShowToast(`Removed ${cp.name}`, 'info');
+                              try {
+                                await onDeleteCourierPartner(cp.id);
+                                onShowToast(`Removed ${cp.name}`, 'info');
+                              } catch {
+                                onShowToast(
+                                  `Could not remove ${cp.name}.`,
+                                  'error'
+                                );
+                              }
                             }}
                             className="h-6 px-1.5 rounded bg-rose-950/80 hover:bg-rose-900 text-rose-300 text-[10px] font-bold cursor-pointer"
                           >
@@ -5647,14 +5816,21 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 type="button"
                 onClick={async () => {
                   if (!newResetPw.trim()) return;
-                  await onUpdateVendor(resetPwVendor.id, {
-                    password: newResetPw.trim(),
-                  });
-                  onShowToast(
-                    `Password updated for [${resetPwVendor.vendorCode}]`,
-                    'success'
-                  );
-                  setResetPwVendor(null);
+                  try {
+                    await onUpdateVendor(resetPwVendor.id, {
+                      password: newResetPw.trim(),
+                    });
+                    onShowToast(
+                      `Password updated for [${resetPwVendor.vendorCode}]`,
+                      'success'
+                    );
+                    setResetPwVendor(null);
+                  } catch {
+                    onShowToast(
+                      'Could not update vendor password. Please try again.',
+                      'error'
+                    );
+                  }
                 }}
                 className="h-9 px-4 rounded-lg bg-[#E85D1A] text-white text-xs font-bold"
               >
@@ -5690,12 +5866,19 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  await onDeleteVendor(confirmDeleteVendor.id);
-                  onShowToast(
-                    `Deleted ${confirmDeleteVendor.shopName}`,
-                    'info'
-                  );
-                  setConfirmDeleteVendor(null);
+                  try {
+                    await onDeleteVendor(confirmDeleteVendor.id);
+                    onShowToast(
+                      `Deleted ${confirmDeleteVendor.shopName}`,
+                      'info'
+                    );
+                    setConfirmDeleteVendor(null);
+                  } catch {
+                    onShowToast(
+                      'Could not delete vendor. Please try again.',
+                      'error'
+                    );
+                  }
                 }}
                 className="h-9 px-4 rounded-lg bg-rose-600 text-white text-xs font-bold"
               >
@@ -6169,9 +6352,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  await onDeleteProduct(confirmDeleteProduct.id);
-                  onShowToast('Product deleted', 'info');
-                  setConfirmDeleteProduct(null);
+                  try {
+                    await onDeleteProduct(confirmDeleteProduct.id);
+                    onShowToast('Product deleted', 'info');
+                    setConfirmDeleteProduct(null);
+                  } catch {
+                    onShowToast(
+                      'Could not delete product. Please try again.',
+                      'error'
+                    );
+                  }
                 }}
                 className="h-9 px-4 rounded-lg bg-rose-600 text-white text-xs font-bold"
               >

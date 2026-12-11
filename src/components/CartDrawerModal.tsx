@@ -47,6 +47,7 @@ interface CartDrawerModalProps {
     customerName: string;
     email?: string;
     shopName?: string;
+    buyerGstin?: string;
     mobile: string;
     address: string;
     paymentMode: PaymentMode;

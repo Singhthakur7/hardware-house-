@@ -37,6 +37,14 @@ function encodeRouteToHash(route: RouteState): string {
   return `#${parts.join('')}`;
 }
 
+function safeDecodeURIComponent(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function parseHashToRoute(hash: string): RouteState {
   const clean = (hash || '#/home').replace(/^#/, '');
   const [pathPart, queryPart] = clean.split('?');
@@ -50,7 +58,7 @@ function parseHashToRoute(hash: string): RouteState {
   if (segments[0] === 'product' && segments[1]) {
     return {
       ...DEFAULT_ROUTE,
-      productId: decodeURIComponent(segments[1]),
+      productId: safeDecodeURIComponent(segments[1]),
       modal,
     };
   }
@@ -58,7 +66,7 @@ function parseHashToRoute(hash: string): RouteState {
     return {
       ...DEFAULT_ROUTE,
       tab: 'categories',
-      categoryId: segments[1] ? decodeURIComponent(segments[1]) : 'all',
+      categoryId: segments[1] ? safeDecodeURIComponent(segments[1]) : 'all',
       modal,
     };
   }

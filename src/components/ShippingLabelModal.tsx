@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   Printer,
@@ -22,6 +22,7 @@ import {
   normalizeDispatchMode,
 } from '../services/dispatchPrivacyService';
 import {
+  DEFAULT_HARDWARE_HOUSE_LOGO_URL,
   generateAwbShippingLabelPDF,
   generateVendorDispatchSlipPDF,
   resolveCourierPartnerForOrder,
@@ -44,6 +45,25 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
   isSuperAdmin = false,
   onClose,
 }) => {
+  const platformLogoUrl =
+    settings.themeSettings?.logoUrl?.trim() || DEFAULT_HARDWARE_HOUSE_LOGO_URL;
+  const resolvedCourier =
+    subOrder && masterOrder
+      ? resolveCourierPartnerForOrder(subOrder, masterOrder, settings)
+      : { courierName: '', courierCode: '', courierLogoUrl: '' };
+  const { courierName, courierCode, courierLogoUrl } = resolvedCourier;
+
+  const [platformLogoFailed, setPlatformLogoFailed] = useState(false);
+  const [courierLogoFailed, setCourierLogoFailed] = useState(false);
+
+  useEffect(() => {
+    setPlatformLogoFailed(false);
+  }, [platformLogoUrl]);
+
+  useEffect(() => {
+    setCourierLogoFailed(false);
+  }, [courierLogoUrl]);
+
   if (!subOrder || !masterOrder) return null;
 
   const activeMode: VendorDispatchMode =
@@ -54,10 +74,6 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
   const platformBrand = getPlatformBrandName(settings);
   const platformAddress = getPlatformAddress(settings);
   const platformSupportPhone = getPlatformSupportPhone(settings);
-  const platformLogoUrl = settings.themeSettings?.logoUrl || '';
-
-  const { courierName, courierCode, courierLogoUrl } =
-    resolveCourierPartnerForOrder(subOrder, masterOrder, settings);
 
   const awbCode =
     (
@@ -100,21 +116,25 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
     : 'AWB Shipping Label (Outer Box Label)';
 
   const handleDownloadPdf = async () => {
-    if (isHubOnlyMode) {
-      await generateVendorDispatchSlipPDF({
-        mode: activeMode,
-        subOrder,
-        masterOrder,
-        settings,
-      });
-    } else {
-      await generateAwbShippingLabelPDF({
-        subOrder,
-        masterOrder,
-        settings,
-        courierPartners: settings.courierPartners,
-        hideBuyerPhone: !isSuperAdmin,
-      });
+    try {
+      if (isHubOnlyMode) {
+        await generateVendorDispatchSlipPDF({
+          mode: activeMode,
+          subOrder,
+          masterOrder,
+          settings,
+        });
+      } else {
+        await generateAwbShippingLabelPDF({
+          subOrder,
+          masterOrder,
+          settings,
+          courierPartners: settings.courierPartners,
+          hideBuyerPhone: !isSuperAdmin,
+        });
+      }
+    } catch (err) {
+      console.error('[ShippingLabelModal] Failed to generate PDF:', err);
     }
   };
 
@@ -172,10 +192,11 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
           {isHubOnlyMode ? (
             <div className="bg-white border-2 border-slate-900 rounded-lg p-4 space-y-3 text-slate-900">
               <div className="flex items-center justify-between border-b-2 border-slate-900 pb-3">
-                {platformLogoUrl ? (
+                {platformLogoUrl && !platformLogoFailed ? (
                   <img
                     src={platformLogoUrl}
                     alt={platformBrand}
+                    onError={() => setPlatformLogoFailed(true)}
                     className="h-9 max-w-[120px] object-contain"
                   />
                 ) : (
@@ -209,10 +230,11 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
               {/* Row 1: Hardware House Logo | Dynamic Courier Partner Logo */}
               <div className="grid grid-cols-2 border-b-2 border-slate-950">
                 <div className="p-3 border-r-2 border-slate-950 flex items-center justify-center min-h-[58px]">
-                  {platformLogoUrl ? (
+                  {platformLogoUrl && !platformLogoFailed ? (
                     <img
                       src={platformLogoUrl}
                       alt={platformBrand}
+                      onError={() => setPlatformLogoFailed(true)}
                       className="max-h-10 max-w-[130px] object-contain"
                     />
                   ) : (
@@ -224,10 +246,11 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
                   )}
                 </div>
                 <div className="p-3 flex items-center justify-center min-h-[58px]">
-                  {courierLogoUrl ? (
+                  {courierLogoUrl && !courierLogoFailed ? (
                     <img
                       src={courierLogoUrl}
                       alt={courierName}
+                      onError={() => setCourierLogoFailed(true)}
                       className="max-h-10 max-w-[130px] object-contain"
                     />
                   ) : (
@@ -288,7 +311,7 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
                   <p className="text-sm font-black uppercase leading-snug">
                     {masterOrder.customerShopName &&
                     masterOrder.customerShopName.trim().toLowerCase() !==
-                      masterOrder.customerName.trim().toLowerCase()
+                      (masterOrder.customerName || '').trim().toLowerCase()
                       ? `${masterOrder.customerShopName} (${masterOrder.customerName})`
                       : masterOrder.customerName}
                   </p>

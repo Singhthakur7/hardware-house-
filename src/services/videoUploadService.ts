@@ -34,6 +34,7 @@ export function uploadPackingVideoToCloudinary(
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', CLOUDINARY_VIDEO_UPLOAD_ENDPOINT, true);
+    xhr.timeout = 180000; // 3-minute safety timeout
 
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable && onProgress) {
@@ -85,6 +86,18 @@ export function uploadPackingVideoToCloudinary(
           'Network error while uploading packing video. Please try again.'
         )
       );
+    };
+
+    xhr.ontimeout = () => {
+      reject(
+        new Error(
+          'Video upload timed out. Please check your internet connection and try a shorter clip.'
+        )
+      );
+    };
+
+    xhr.onabort = () => {
+      reject(new Error('Video upload was cancelled. Please try again.'));
     };
 
     xhr.send(formData);

@@ -129,6 +129,7 @@ export default function App() {
         email: savedSession.email || base.profile.email,
         phone: savedSession.phone || base.profile.phone,
         shopName: savedSession.shop_name || base.profile.shopName,
+        gstin: savedSession.buyer_gstin || base.profile.gstin,
         address: savedSession.address || base.profile.address,
         city: savedSession.city || base.profile.city,
         pincode: savedSession.pincode || base.profile.pincode,
@@ -273,6 +274,14 @@ export default function App() {
     },
     []
   );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
 
   const handleEnableOrderAlerts = useCallback(async () => {
     const result = await requestPushAlertPermission();
@@ -971,6 +980,7 @@ export default function App() {
     [
       store.cart,
       store.profile,
+      customerSession,
       visibleStorefrontProducts,
       liveVendors,
       liveSettings,

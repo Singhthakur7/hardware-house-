@@ -353,33 +353,41 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
     );
   }, [filteredRows]);
 
-  const handleDownloadVendorInvoice = (row: InvoiceRowEntry) => {
-    const matchedVendor =
-      activeVendor ||
-      vendors.find(
-        (v) =>
-          v.id === row.vendorId ||
-          v.vendorId === row.vendorId ||
-          v.vendorCode?.toUpperCase() === row.vendorCode
-      );
-    void generateInvoiceToVendorPDF({
-      subOrder: row.subOrder,
-      masterOrder: row.masterOrder,
-      settings,
-      vendorGstin: matchedVendor?.gstin,
-    });
-    onShowToast(`Downloaded Purchase Tax Invoice (${row.vendorInvoiceNo})`, 'success');
+  const handleDownloadVendorInvoice = async (row: InvoiceRowEntry) => {
+    try {
+      const matchedVendor =
+        activeVendor ||
+        vendors.find(
+          (v) =>
+            v.id === row.vendorId ||
+            v.vendorId === row.vendorId ||
+            v.vendorCode?.toUpperCase() === row.vendorCode
+        );
+      await generateInvoiceToVendorPDF({
+        subOrder: row.subOrder,
+        masterOrder: row.masterOrder,
+        settings,
+        vendorGstin: matchedVendor?.gstin,
+      });
+      onShowToast(`Downloaded Purchase Tax Invoice (${row.vendorInvoiceNo})`, 'success');
+    } catch {
+      onShowToast('Could not generate Purchase Tax Invoice PDF. Please try again.', 'error');
+    }
   };
 
-  const handleDownloadBuyerInvoice = (row: InvoiceRowEntry) => {
-    const snap = ensureSubOrderInvoiceSnapshot(
-      row.subOrder,
-      row.masterOrder,
-      settings,
-      row.splitIdx
-    );
-    void generateInvoicePDF(snap, undefined, { hideBuyerPhone: !isAdmin });
-    onShowToast(`Downloaded Buyer Tax Invoice (${row.buyerInvoiceNo})`, 'success');
+  const handleDownloadBuyerInvoice = async (row: InvoiceRowEntry) => {
+    try {
+      const snap = ensureSubOrderInvoiceSnapshot(
+        row.subOrder,
+        row.masterOrder,
+        settings,
+        row.splitIdx
+      );
+      await generateInvoicePDF(snap, undefined, { hideBuyerPhone: !isAdmin });
+      onShowToast(`Downloaded Buyer Tax Invoice (${row.buyerInvoiceNo})`, 'success');
+    } catch {
+      onShowToast('Could not generate Buyer Tax Invoice PDF. Please try again.', 'error');
+    }
   };
 
   const cardSurface = isAdmin

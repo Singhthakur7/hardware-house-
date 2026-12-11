@@ -61,18 +61,22 @@ export const ProductAnalyticsTab: React.FC<ProductAnalyticsTabProps> = ({
   }, [orders]);
 
   const analyticsRows = useMemo(() => {
+    const safeNum = (val: unknown, fallback = 0) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? n : fallback;
+    };
     return products.map((p) => {
-      const views = Math.max(0, Number(p.productViews || 0));
-      const addToCart = Math.max(0, Number(p.addToCartCount || 0));
-      const dbSold = Math.max(0, Number(p.unitsSold || 0));
+      const views = Math.max(0, safeNum(p.productViews, 0));
+      const addToCart = Math.max(0, safeNum(p.addToCartCount, 0));
+      const dbSold = Math.max(0, safeNum(p.unitsSold, 0));
       const orderSold = liveSoldUnitsByProduct.get(p.id) || 0;
       const unitsSold = Math.max(dbSold, orderSold);
       const primarySku =
         p.sku ||
         p.variants?.[0]?.sku ||
-        `HH-${p.id.slice(0, 6).toUpperCase()}`;
-      const vendorPrice = Number(p.vendorPrice ?? p.price ?? 0);
-      const sellingPrice = Number(p.sellingPrice ?? p.price ?? vendorPrice);
+        `HH-${(p.id || '').slice(0, 6).toUpperCase()}`;
+      const vendorPrice = safeNum(p.vendorPrice ?? p.price, 0);
+      const sellingPrice = safeNum(p.sellingPrice ?? p.price ?? vendorPrice, 0);
       const viewToCartRate =
         views > 0 ? Math.min(100, Math.round((addToCart / views) * 100)) : 0;
 
@@ -103,11 +107,11 @@ export const ProductAnalyticsTab: React.FC<ProductAnalyticsTabProps> = ({
       }
       if (!q) return true;
       return (
-        r.product.name.toLowerCase().includes(q) ||
-        r.sku.toLowerCase().includes(q) ||
+        (r.product.name || '').toLowerCase().includes(q) ||
+        (r.sku || '').toLowerCase().includes(q) ||
         (r.product.hsnCode || '').toLowerCase().includes(q) ||
         (isSuperAdmin &&
-          (r.product.vendorName.toLowerCase().includes(q) ||
+          ((r.product.vendorName || '').toLowerCase().includes(q) ||
             (r.product.vendorCode || '').toLowerCase().includes(q)))
       );
     });

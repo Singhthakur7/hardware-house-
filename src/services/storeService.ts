@@ -276,6 +276,8 @@ export const storeService = {
                   sku: c.sku,
                   hsnCode: c.hsnCode,
                   unitPrice: c.unitPrice,
+                  vendorPrice: c.vendorPrice,
+                  sellingPrice: c.sellingPrice,
                   mrp: c.mrp,
                   vendorId: c.vendorId || '',
                   vendorCode: c.vendorCode || 'V001',
@@ -415,7 +417,7 @@ export function buildProductInquiryMessage(
     `*Fulfilled By:* ${settings.storeName || 'Hardware House'}`,
     `*Price:* ₹${price} / ${unit}`,
     `*Quantity:* ${count} units (MOQ: ${product.moq})`,
-    `*Approx Total:* ₹${(price * count).toLocaleString('en-IN')}`,
+    `*Approx Total:* ₹${(Number(price || 0) * Number(count || 0)).toLocaleString('en-IN')}`,
     ``,
     `Please confirm availability and delivery timeline.`,
   ]
@@ -427,26 +429,28 @@ export function buildOrderWhatsAppMessage(
   order: Order,
   settings: StoreSettings
 ): string {
-  const itemLines = order.items
+  const itemLines = (order.items || [])
     .map(
       (item, idx) =>
-        `${idx + 1}. ${item.productName || item.name} (${item.variantLabel || item.unit}) x ${item.qty} @ ₹${item.unitPrice} = ₹${item.total.toLocaleString('en-IN')}`
+        `${idx + 1}. ${item.productName || item.name} (${item.variantLabel || item.unit}) x ${item.qty} @ ₹${Number(item.unitPrice || 0)} = ₹${Number(item.total || 0).toLocaleString('en-IN')}`
     )
     .join('\n');
 
   const subOrderLines = (order.subOrders || [])
     .map(
       (sub, idx) =>
-        `• *Shipment #${idx + 1} (${sub.subOrderId})*: ₹${sub.grandTotal.toLocaleString('en-IN')} | COD Balance: ₹${sub.codBalanceToCollect.toLocaleString('en-IN')}`
+        `• *Shipment #${idx + 1} (${sub.subOrderId})*: ₹${Number(sub.grandTotal || 0).toLocaleString('en-IN')} | COD Balance: ₹${Number(sub.codBalanceToCollect || 0).toLocaleString('en-IN')}`
     )
     .join('\n');
 
-  const advancePaid = order.advancePayableNow ?? 2 * order.deliveryCharge;
+  const deliveryCharge = Number(order.deliveryCharge || 0);
+  const grandTotal = Number(order.grandTotal || order.total || 0);
+  const advancePaid = order.advancePayableNow ?? 2 * deliveryCharge;
   const codBalance =
-    order.remainingCodBalance ?? Math.max(0, order.grandTotal - advancePaid);
+    order.remainingCodBalance ?? Math.max(0, grandTotal - advancePaid);
 
   const lines = [
-    `🧾 *B2B MASTER ORDER — ${settings.storeName.toUpperCase()}*`,
+    `🧾 *B2B MASTER ORDER — ${(settings.storeName || 'Hardware House').toUpperCase()}*`,
     `*Master Order ID:* ${order.id}`,
     `*Invoice No:* ${order.invoiceNumber || order.id}`,
     `*Date:* ${order.createdAt}`,
@@ -462,20 +466,20 @@ export function buildOrderWhatsAppMessage(
     `*Itemized Bill:*`,
     itemLines,
     `--------------------------------`,
-    `*Items Subtotal:* ₹${order.subtotal.toLocaleString('en-IN')}`,
+    `*Items Subtotal:* ₹${Number(order.subtotal || 0).toLocaleString('en-IN')}`,
   ];
 
   if (order.gstEnabled && order.taxAmount && order.taxAmount > 0) {
     lines.push(
-      `*GST (${order.gstPercent || 18}%):* ₹${order.taxAmount.toLocaleString('en-IN')}`
+      `*GST (${order.gstPercent || 18}%):* ₹${Number(order.taxAmount || 0).toLocaleString('en-IN')}`
     );
   }
 
   lines.push(
-    `*Total Delivery Charge:* ₹${order.deliveryCharge.toLocaleString('en-IN')}`,
-    `*Grand Total:* ₹${(order.grandTotal || order.total).toLocaleString('en-IN')}`,
-    `*Mandatory Advance Paid (2x Delivery):* ₹${advancePaid.toLocaleString('en-IN')}`,
-    `*Balance COD on Delivery:* ₹${codBalance.toLocaleString('en-IN')}`,
+    `*Total Delivery Charge:* ₹${deliveryCharge.toLocaleString('en-IN')}`,
+    `*Grand Total:* ₹${grandTotal.toLocaleString('en-IN')}`,
+    `*Mandatory Advance Paid (2x Delivery):* ₹${Number(advancePaid || 0).toLocaleString('en-IN')}`,
+    `*Balance COD on Delivery:* ₹${Number(codBalance || 0).toLocaleString('en-IN')}`,
     ``,
     `Please confirm packing video & dispatch from ${settings.location}.`
   );
@@ -488,29 +492,30 @@ export function buildVendorSubOrderWhatsAppAlert(
   masterOrder: Order,
   settings: StoreSettings
 ): string {
-  const itemCount = subOrder.items.reduce((s, i) => s + i.qty, 0);
-  const itemLines = subOrder.items
+  const safeItems = Array.isArray(subOrder.items) ? subOrder.items : [];
+  const itemCount = safeItems.reduce((s, i) => s + Number(i.qty || 0), 0);
+  const itemLines = safeItems
     .map(
       (it, idx) =>
-        `${idx + 1}. ${it.productName} (${it.variantLabel || it.unit}) x ${it.qty} = ₹${it.total.toLocaleString('en-IN')}`
+        `${idx + 1}. ${it.productName} (${it.variantLabel || it.unit}) x ${it.qty} = ₹${Number(it.total || 0).toLocaleString('en-IN')}`
     )
     .join('\n');
 
   return [
-    `📦 *NEW VENDOR SUB-ORDER ALERT — ${settings.storeName.toUpperCase()}*`,
+    `📦 *NEW VENDOR SUB-ORDER ALERT — ${(settings.storeName || 'Hardware House').toUpperCase()}*`,
     `*Sub-Order ID:* ${subOrder.subOrderId}`,
     `*Master Order ID:* ${subOrder.masterOrderId}`,
     `*Vendor:* ${subOrder.vendorName} (${subOrder.vendorCode})`,
     `--------------------------------`,
-    `*Customer:* ${masterOrder.customerName} (${masterOrder.customerPhone})`,
-    `*Delivery Address:* ${masterOrder.customerAddress}`,
-    `*Item Count:* ${itemCount} units (${subOrder.items.length} lines)`,
+    `*Customer:* ${masterOrder.customerName || 'B2B Buyer'}`,
+    `*Delivery Address:* ${masterOrder.customerAddress || masterOrder.address || ''}`,
+    `*Item Count:* ${itemCount} units (${safeItems.length} lines)`,
     `--------------------------------`,
     itemLines,
     `--------------------------------`,
-    `*Sub-Order Total:* ₹${subOrder.grandTotal.toLocaleString('en-IN')}`,
-    `*Prepaid Advance (2x Delivery):* ₹${subOrder.advanceAllocated.toLocaleString('en-IN')}`,
-    `*COD Balance to Collect:* ₹${subOrder.codBalanceToCollect.toLocaleString('en-IN')}`,
+    `*Sub-Order Total:* ₹${Number(subOrder.grandTotal || 0).toLocaleString('en-IN')}`,
+    `*Prepaid Advance (2x Delivery):* ₹${Number(subOrder.advanceAllocated || 0).toLocaleString('en-IN')}`,
+    `*COD Balance to Collect:* ₹${Number(subOrder.codBalanceToCollect || 0).toLocaleString('en-IN')}`,
     ``,
     `⚠️ *ACTION REQUIRED:* Open Vendor Portal (/vendor), pack items, and upload the Mandatory Packing Video to unlock your Shipping Label.`,
   ].join('\n');
@@ -556,11 +561,12 @@ export function getDiscountPercent(price: number, mrp: number): number {
 }
 
 export function formatRupees(amount: number, showDecimals = false): string {
+  const safe = Number.isFinite(Number(amount)) ? Number(amount) : 0;
   if (showDecimals) {
-    return `₹${amount.toLocaleString('en-IN', {
+    return `₹${safe.toLocaleString('en-IN', {
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
   }
-  return `₹${Math.round(amount).toLocaleString('en-IN')}`;
+  return `₹${Math.round(safe).toLocaleString('en-IN')}`;
 }

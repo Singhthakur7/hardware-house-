@@ -85,9 +85,13 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
       if (vendorFilter !== 'all' && row.vendorId !== vendorFilter) {
         return false;
       }
-      const rowDate = new Date(row.createdAt).toISOString().slice(0, 10);
-      if (dateFrom && rowDate < dateFrom) return false;
-      if (dateTo && rowDate > dateTo) return false;
+      const parsedDate = row.createdAt ? new Date(row.createdAt) : null;
+      const rowDate =
+        parsedDate && !Number.isNaN(parsedDate.getTime())
+          ? parsedDate.toISOString().slice(0, 10)
+          : '';
+      if (dateFrom && (!rowDate || rowDate < dateFrom)) return false;
+      if (dateTo && (!rowDate || rowDate > dateTo)) return false;
       return true;
     });
   }, [orderRows, vendorFilter, dateFrom, dateTo]);
@@ -513,11 +517,16 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                         </p>
                         <p className="text-[11px] text-neutral-400 mt-0.5">
                           {row.customerName} ·{' '}
-                          {new Date(row.createdAt).toLocaleDateString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
+                          {(() => {
+                            const d = new Date(row.createdAt);
+                            return Number.isNaN(d.getTime())
+                              ? row.createdAt || '—'
+                              : d.toLocaleDateString('en-IN', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                });
+                          })()}
                         </p>
                       </div>
                       <span
@@ -620,14 +629,16 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                           </p>
                           <p className="text-[11px] text-neutral-400">
                             {row.customerName} ·{' '}
-                            {new Date(row.createdAt).toLocaleDateString(
-                              'en-IN',
-                              {
-                                day: '2-digit',
-                                month: 'short',
-                                year: 'numeric',
-                              }
-                            )}
+                            {(() => {
+                              const d = new Date(row.createdAt);
+                              return Number.isNaN(d.getTime())
+                                ? row.createdAt || '—'
+                                : d.toLocaleDateString('en-IN', {
+                                    day: '2-digit',
+                                    month: 'short',
+                                    year: 'numeric',
+                                  });
+                            })()}
                           </p>
                         </td>
                         <td className="px-3 py-3">

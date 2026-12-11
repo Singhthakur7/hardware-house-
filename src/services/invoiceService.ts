@@ -31,8 +31,11 @@ import {
   resolveCourierBranding,
   ResolvedCourierBranding,
 } from '../utils/courierBranding';
+import { BRAND_LOGO_URL } from '../data/initialData';
 
 export { resolveCourierBranding };
+
+export const DEFAULT_HARDWARE_HOUSE_LOGO_URL = '/hardware-house-logo.png';
 export type { ResolvedCourierBranding };
 
 const ONES = [
@@ -320,18 +323,24 @@ async function loadImageForPdf(url?: string): Promise<LoadedLogoAsset | null> {
       resolve(asset);
     };
 
-    const timer = window.setTimeout(() => finish(null), 3000);
+    const timer = window.setTimeout(() => finish(null), 5000);
 
     try {
       const img = new Image();
-      img.crossOrigin = 'anonymous';
+      const isRemoteHttp =
+        /^https?:\/\//i.test(cleanUrl) &&
+        typeof window !== 'undefined' &&
+        !cleanUrl.startsWith(window.location.origin);
+      if (isRemoteHttp) {
+        img.crossOrigin = 'anonymous';
+      }
       img.onload = () => {
         window.clearTimeout(timer);
         try {
           const w = img.naturalWidth || img.width || 240;
           const h = img.naturalHeight || img.height || 80;
           const canvas = document.createElement('canvas');
-          const scale = Math.min(1, 480 / Math.max(w, h, 1));
+          const scale = Math.min(1, 768 / Math.max(w, h, 1));
           canvas.width = Math.max(1, Math.round(w * scale));
           canvas.height = Math.max(1, Math.round(h * scale));
           const ctx = canvas.getContext('2d');
@@ -362,6 +371,22 @@ async function loadImageForPdf(url?: string): Promise<LoadedLogoAsset | null> {
       finish(null);
     }
   });
+}
+
+async function loadPlatformLogoForPdf(
+  customLogoUrl?: string
+): Promise<LoadedLogoAsset | null> {
+  const candidates = [
+    (customLogoUrl || '').trim(),
+    DEFAULT_HARDWARE_HOUSE_LOGO_URL,
+    BRAND_LOGO_URL,
+  ].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+
+  for (const candidate of candidates) {
+    const loaded = await loadImageForPdf(candidate);
+    if (loaded) return loaded;
+  }
+  return null;
 }
 
 function drawFittedImageOrBadge(params: {
@@ -685,7 +710,9 @@ export function buildSubOrderInvoiceSnapshot(params: {
     platformCin: getPlatformCin(params.settings),
     platformStateName: platformState.stateName,
     platformStateCode: platformState.stateCode,
-    platformLogoUrl: params.settings.themeSettings?.logoUrl || '',
+    platformLogoUrl:
+      params.settings.themeSettings?.logoUrl?.trim() ||
+      DEFAULT_HARDWARE_HOUSE_LOGO_URL,
     platformEmail: getPlatformEmail(params.settings),
     platformLocation: platformAddress,
     platformAddress,
@@ -749,7 +776,8 @@ export function ensureSubOrderInvoiceSnapshot(
   const availableCount = (subOrder.items || []).filter((it) =>
     isInvoiceItemAvailable(it)
   ).length;
-  const currentLogo = settings.themeSettings?.logoUrl || '';
+  const currentLogo =
+    settings.themeSettings?.logoUrl?.trim() || DEFAULT_HARDWARE_HOUSE_LOGO_URL;
   const currentEmail = getPlatformEmail(settings);
   const currentLegal = getPlatformLegalName(settings);
   const currentCin = getPlatformCin(settings);
@@ -868,7 +896,8 @@ export function buildMasterOrderCombinedSnapshot(
   const availableResolvedCount = resolvedItems.filter((it) =>
     isInvoiceItemAvailable(it)
   ).length;
-  const currentLogo = settings.themeSettings?.logoUrl || '';
+  const currentLogo =
+    settings.themeSettings?.logoUrl?.trim() || DEFAULT_HARDWARE_HOUSE_LOGO_URL;
 
   if (
     order.masterInvoiceSnapshot &&
@@ -1006,7 +1035,7 @@ export async function generateInvoicePDF(
       ? `${rawVendorAddr} - ${vendorPin}`
       : rawVendorAddr;
 
-  const platformLogo = await loadImageForPdf(snapshot.platformLogoUrl);
+  const platformLogo = await loadPlatformLogoForPdf(snapshot.platformLogoUrl);
 
   // ================= 1. HEADER (Centered Title + Top-Right Platform Logo) =================
   drawFittedImageOrBadge({
@@ -1014,10 +1043,10 @@ export async function generateInvoicePDF(
     asset: platformLogo,
     fallbackText: platformBrand,
     subText: 'B2B HARDWARE',
-    x: pageW - margin - 34,
+    x: pageW - margin - 36,
     y: y - 1,
-    maxW: 34,
-    maxH: 13,
+    maxW: 36,
+    maxH: 14.5,
     align: 'right',
     accentColor: [232, 93, 26],
     framedFallback: true,
@@ -1664,7 +1693,7 @@ export async function generateAwbShippingLabelPDF(params: {
       : `${courierBrand.shortPrefix}/COD`);
 
   const [platformLogo, courierLogo] = await Promise.all([
-    loadImageForPdf(settings.themeSettings?.logoUrl),
+    loadPlatformLogoForPdf(settings.themeSettings?.logoUrl),
     loadImageForPdf(courierLogoUrl),
   ]);
 
@@ -1688,10 +1717,10 @@ export async function generateAwbShippingLabelPDF(params: {
     asset: platformLogo,
     fallbackText: brandName,
     subText: 'B2B HARDWARE',
-    x: boxX + 4,
-    y: y + 3,
-    maxW: boxW * 0.5 - 8,
-    maxH: row1H - 6,
+    x: boxX + 3,
+    y: y + 2,
+    maxW: boxW * 0.5 - 6,
+    maxH: row1H - 4,
     align: 'center',
     accentColor: [232, 93, 26],
     framedFallback: true,
@@ -1968,7 +1997,9 @@ export async function generateVendorDispatchSlipPDF(params: {
   const brandName = getPlatformBrandName(settings);
   const platformAddress = getPlatformAddress(settings);
   const platformSupportPhone = getPlatformSupportPhone(settings);
-  const platformLogo = await loadImageForPdf(settings.themeSettings?.logoUrl);
+  const platformLogo = await loadPlatformLogoForPdf(
+    settings.themeSettings?.logoUrl
+  );
 
   const buyerName =
     masterOrder?.customerName || subOrder.customerName || 'Verified Buyer';
@@ -1997,10 +2028,10 @@ export async function generateVendorDispatchSlipPDF(params: {
     doc,
     asset: platformLogo,
     fallbackText: brandName,
-    x: margin + 4,
-    y: y + 3,
+    x: margin + 3,
+    y: y + 2,
     maxW: 36,
-    maxH: 12,
+    maxH: 13.5,
     align: 'left',
     accentColor: [232, 93, 26],
   });
@@ -2228,7 +2259,7 @@ export async function generatePickupChallanPDF(params: {
   );
 
   const [platformLogo, courierLogo] = await Promise.all([
-    loadImageForPdf(settings.themeSettings?.logoUrl),
+    loadPlatformLogoForPdf(settings.themeSettings?.logoUrl),
     loadImageForPdf(courierLogoUrl),
   ]);
 
@@ -2254,10 +2285,10 @@ export async function generatePickupChallanPDF(params: {
     asset: platformLogo,
     fallbackText: brandName,
     subText: 'B2B HARDWARE',
-    x: pageW - margin - 34,
+    x: pageW - margin - 36,
     y: y - 1,
-    maxW: 34,
-    maxH: 13,
+    maxW: 36,
+    maxH: 14.5,
     align: 'right',
     accentColor: [232, 93, 26],
     framedFallback: true,
@@ -2646,7 +2677,9 @@ export async function generateInvoiceToVendorPDF(params: {
       fallbackSeqNum
     ).padStart(5, '0')}`;
 
-  const platformLogo = await loadImageForPdf(settings.themeSettings?.logoUrl);
+  const platformLogo = await loadPlatformLogoForPdf(
+    settings.themeSettings?.logoUrl
+  );
 
   // ================= 1. HEADER =================
   drawFittedImageOrBadge({
@@ -2654,10 +2687,10 @@ export async function generateInvoiceToVendorPDF(params: {
     asset: platformLogo,
     fallbackText: brandName,
     subText: 'B2B HARDWARE',
-    x: pageW - margin - 34,
+    x: pageW - margin - 36,
     y: y - 1,
-    maxW: 34,
-    maxH: 13,
+    maxW: 36,
+    maxH: 14.5,
     align: 'right',
     accentColor: [232, 93, 26],
     framedFallback: true,

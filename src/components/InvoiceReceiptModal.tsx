@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -72,6 +72,16 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
     if (vendorInvoiceTabs.length === 1) return vendorInvoiceTabs[0].id;
     return vendorInvoiceTabs[0]?.id || 'master';
   });
+
+  useEffect(() => {
+    if (initialSubOrderId) {
+      setSelectedTabId(initialSubOrderId);
+    } else if (vendorInvoiceTabs.length === 1) {
+      setSelectedTabId(vendorInvoiceTabs[0].id);
+    } else {
+      setSelectedTabId(vendorInvoiceTabs[0]?.id || 'master');
+    }
+  }, [order.id, initialSubOrderId, vendorInvoiceTabs.length]);
 
   const activeSnapshot: InvoiceSnapshot = useMemo(() => {
     if (selectedTabId === 'master') return combinedMasterSnapshot;

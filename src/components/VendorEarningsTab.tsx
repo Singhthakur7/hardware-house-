@@ -203,11 +203,16 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
                           {row.subOrderId}
                         </p>
                         <p className="text-[11px] text-neutral-500 mt-0.5">
-                          {new Date(row.createdAt).toLocaleDateString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
+                          {(() => {
+                            const d = new Date(row.createdAt);
+                            return Number.isNaN(d.getTime())
+                              ? row.createdAt || '—'
+                              : d.toLocaleDateString('en-IN', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                });
+                          })()}
                         </p>
                       </div>
                       <span
@@ -267,11 +272,16 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
                           {row.subOrderId}
                         </td>
                         <td className="px-3 py-3 text-neutral-600">
-                          {new Date(row.createdAt).toLocaleDateString('en-IN', {
-                            day: '2-digit',
-                            month: 'short',
-                            year: 'numeric',
-                          })}
+                          {(() => {
+                            const d = new Date(row.createdAt);
+                            return Number.isNaN(d.getTime())
+                              ? row.createdAt || '—'
+                              : d.toLocaleDateString('en-IN', {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                });
+                          })()}
                         </td>
                         <td className="px-3 py-3">
                           <span

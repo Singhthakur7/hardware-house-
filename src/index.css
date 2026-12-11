@@ -111,3 +111,326 @@
 .animate-scale-in {
   animation: scaleIn 200ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
+
+/* ============================================================================
+   SUPER ADMIN DAY MODE (LIGHT THEME)
+   Strictly scoped to .super-admin-day-mode inside /admin only.
+   Night Mode (default), Customer Storefront, and Vendor Portal are untouched.
+   ============================================================================ */
+.super-admin-day-mode {
+  color-scheme: light;
+  background-color: #f1f5f9 !important;
+  color: #0f172a !important;
+}
+
+/* Primary Page Canvas & Nested Inset Surfaces */
+.super-admin-day-mode .bg-neutral-950,
+.super-admin-day-mode .bg-neutral-950\/50,
+.super-admin-day-mode .bg-neutral-950\/60,
+.super-admin-day-mode .bg-neutral-950\/70,
+.super-admin-day-mode .bg-neutral-950\/80,
+.super-admin-day-mode .bg-neutral-950\/90 {
+  background-color: #f8fafc !important;
+}
+
+/* Cards, Sticky Header, Modals, Drawers & Mobile Bottom Bar */
+.super-admin-day-mode .bg-neutral-900,
+.super-admin-day-mode .bg-neutral-900\/70,
+.super-admin-day-mode .bg-neutral-900\/90 {
+  background-color: #ffffff !important;
+}
+
+.super-admin-day-mode .bg-neutral-900\/95 {
+  background-color: rgba(255, 255, 255, 0.96) !important;
+}
+
+.super-admin-day-mode .bg-neutral-900.rounded-2xl {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+
+/* Secondary Surfaces, Chips, Inactive Buttons & Hoverable Neutral Controls */
+.super-admin-day-mode .bg-neutral-800,
+.super-admin-day-mode .bg-neutral-800\/70,
+.super-admin-day-mode .bg-white\/5 {
+  background-color: #f1f5f9 !important;
+}
+
+.super-admin-day-mode .bg-neutral-700 {
+  background-color: #cbd5e1 !important;
+}
+
+/* Subtle Slate Backdrops for Modals in Day Mode */
+.super-admin-day-mode .bg-black\/70,
+.super-admin-day-mode .bg-black\/75 {
+  background-color: rgba(15, 23, 42, 0.52) !important;
+}
+
+/* Pickup Challan & Secondary Dark Slate Action Buttons */
+.super-admin-day-mode .bg-slate-800 {
+  background-color: #fef3c7 !important;
+  border: 1px solid #fde68a;
+}
+
+.super-admin-day-mode .hover\:bg-slate-700:hover {
+  background-color: #fde68a !important;
+}
+
+/* Neutral Borders & Table Dividers */
+.super-admin-day-mode .border-neutral-800,
+.super-admin-day-mode .border-neutral-800\/80,
+.super-admin-day-mode .border-neutral-800\/60,
+.super-admin-day-mode .border-neutral-900,
+.super-admin-day-mode .border-white\/10 {
+  border-color: #e2e8f0 !important;
+}
+
+.super-admin-day-mode .border-neutral-700 {
+  border-color: #cbd5e1 !important;
+}
+
+.super-admin-day-mode .divide-neutral-800\/80 > :not(:last-child) {
+  border-color: #e2e8f0 !important;
+}
+
+/* Neutral Text Hierarchy (High-Contrast Slate on Light Surfaces) */
+.super-admin-day-mode .text-white,
+.super-admin-day-mode .text-neutral-100 {
+  color: #0f172a !important;
+}
+
+.super-admin-day-mode .text-neutral-200 {
+  color: #1e293b !important;
+}
+
+.super-admin-day-mode .text-neutral-300,
+.super-admin-day-mode .text-slate-300 {
+  color: #334155 !important;
+}
+
+.super-admin-day-mode .text-neutral-400,
+.super-admin-day-mode .text-slate-400 {
+  color: #475569 !important;
+}
+
+.super-admin-day-mode .text-neutral-500 {
+  color: #64748b !important;
+}
+
+/* Brand & Accent Text Contrast on Light Surfaces */
+.super-admin-day-mode .text-\[\#FF8A3D\] {
+  color: #c2410c !important;
+}
+
+.super-admin-day-mode .text-\[\#25D366\] {
+  color: #15803d !important;
+}
+
+/* Semantic Status Banners, Badges & Tinted Surfaces */
+/* Emerald */
+.super-admin-day-mode .bg-emerald-950,
+.super-admin-day-mode .bg-emerald-950\/60,
+.super-admin-day-mode .bg-emerald-950\/70,
+.super-admin-day-mode .bg-emerald-950\/80 {
+  background-color: #ecfdf5 !important;
+}
+
+.super-admin-day-mode .border-emerald-800,
+.super-admin-day-mode .border-emerald-800\/60,
+.super-admin-day-mode .border-emerald-700,
+.super-admin-day-mode .border-emerald-500\/30 {
+  border-color: #a7f3d0 !important;
+}
+
+.super-admin-day-mode .text-emerald-300,
+.super-admin-day-mode .text-emerald-400,
+.super-admin-day-mode .text-emerald-400\/90 {
+  color: #047857 !important;
+}
+
+.super-admin-day-mode .hover\:bg-emerald-900\/80:hover {
+  background-color: #d1fae5 !important;
+}
+
+/* Amber */
+.super-admin-day-mode .bg-amber-950,
+.super-admin-day-mode .bg-amber-950\/80 {
+  background-color: #fffbeb !important;
+}
+
+.super-admin-day-mode .border-amber-800,
+.super-admin-day-mode .border-amber-800\/60,
+.super-admin-day-mode .border-amber-700,
+.super-admin-day-mode .border-amber-700\/60 {
+  border-color: #fde68a !important;
+}
+
+.super-admin-day-mode .text-amber-300,
+.super-admin-day-mode .text-amber-400 {
+  color: #b45309 !important;
+}
+
+.super-admin-day-mode .hover\:bg-amber-900\/80:hover {
+  background-color: #fef3c7 !important;
+}
+
+/* Rose & Red */
+.super-admin-day-mode .bg-rose-950,
+.super-admin-day-mode .bg-rose-950\/40,
+.super-admin-day-mode .bg-rose-950\/60,
+.super-admin-day-mode .bg-rose-950\/70,
+.super-admin-day-mode .bg-rose-950\/80,
+.super-admin-day-mode .bg-rose-950\/90 {
+  background-color: #fff1f2 !important;
+}
+
+.super-admin-day-mode .border-rose-800,
+.super-admin-day-mode .border-rose-800\/60,
+.super-admin-day-mode .border-rose-800\/70,
+.super-admin-day-mode .border-rose-700,
+.super-admin-day-mode .border-rose-700\/70,
+.super-admin-day-mode .border-rose-700\/80 {
+  border-color: #fecdd3 !important;
+}
+
+.super-admin-day-mode .text-rose-200,
+.super-admin-day-mode .text-rose-300,
+.super-admin-day-mode .text-rose-400,
+.super-admin-day-mode .text-red-400 {
+  color: #be123c !important;
+}
+
+.super-admin-day-mode .hover\:bg-rose-950:hover,
+.super-admin-day-mode .hover\:bg-rose-900:hover {
+  background-color: #ffe4e6 !important;
+}
+
+.super-admin-day-mode .hover\:text-rose-300:hover {
+  color: #be123c !important;
+}
+
+/* Indigo */
+.super-admin-day-mode .bg-indigo-950,
+.super-admin-day-mode .bg-indigo-900\/80 {
+  background-color: #eef2ff !important;
+}
+
+.super-admin-day-mode .border-indigo-800 {
+  border-color: #c7d2fe !important;
+}
+
+.super-admin-day-mode .text-indigo-200,
+.super-admin-day-mode .text-indigo-300 {
+  color: #4338ca !important;
+}
+
+.super-admin-day-mode .hover\:bg-indigo-800:hover {
+  background-color: #e0e7ff !important;
+}
+
+/* Orange */
+.super-admin-day-mode .bg-orange-950,
+.super-admin-day-mode .bg-orange-950\/50,
+.super-admin-day-mode .bg-orange-950\/60 {
+  background-color: #fff7ed !important;
+}
+
+.super-admin-day-mode .border-orange-800\/60,
+.super-admin-day-mode .border-orange-800\/70,
+.super-admin-day-mode .border-orange-700,
+.super-admin-day-mode .border-orange-700\/60,
+.super-admin-day-mode .border-orange-700\/70 {
+  border-color: #fed7aa !important;
+}
+
+.super-admin-day-mode .text-orange-300,
+.super-admin-day-mode .text-orange-400 {
+  color: #c2410c !important;
+}
+
+.super-admin-day-mode .hover\:bg-orange-950:hover {
+  background-color: #ffedd5 !important;
+}
+
+/* Sky & Violet */
+.super-admin-day-mode .text-sky-300,
+.super-admin-day-mode .text-sky-400 {
+  color: #0369a1 !important;
+}
+
+.super-admin-day-mode .text-violet-400 {
+  color: #6d28d9 !important;
+}
+
+/* Neutral Interactive Hover States */
+.super-admin-day-mode .hover\:bg-neutral-800:hover,
+.super-admin-day-mode .hover\:bg-neutral-700:hover {
+  background-color: #e2e8f0 !important;
+}
+
+.super-admin-day-mode .hover\:bg-neutral-800\/30:hover,
+.super-admin-day-mode .hover\:bg-neutral-800\/40:hover {
+  background-color: #f8fafc !important;
+}
+
+.super-admin-day-mode .hover\:border-neutral-700:hover {
+  border-color: #94a3b8 !important;
+}
+
+.super-admin-day-mode .hover\:text-white:hover,
+.super-admin-day-mode .hover\:text-neutral-200:hover {
+  color: #0f172a !important;
+}
+
+/* Form Controls: Inputs, Selects, Textareas */
+.super-admin-day-mode input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]),
+.super-admin-day-mode select,
+.super-admin-day-mode textarea {
+  background-color: #ffffff !important;
+  border-color: #cbd5e1 !important;
+  color: #0f172a !important;
+}
+
+.super-admin-day-mode input::placeholder,
+.super-admin-day-mode textarea::placeholder {
+  color: #64748b !important;
+}
+
+/* Preserve Crisp White Text on Solid Accent & Dark Pill Buttons/Badges */
+.super-admin-day-mode .bg-\[\#E85D1A\],
+.super-admin-day-mode .bg-\[\#E85D1A\] .text-white,
+.super-admin-day-mode .bg-emerald-600,
+.super-admin-day-mode .bg-emerald-600 .text-white,
+.super-admin-day-mode .bg-emerald-700,
+.super-admin-day-mode .bg-emerald-700 .text-white,
+.super-admin-day-mode .bg-rose-600,
+.super-admin-day-mode .bg-rose-600 .text-white,
+.super-admin-day-mode .bg-sky-600,
+.super-admin-day-mode .bg-sky-600 .text-white,
+.super-admin-day-mode .bg-orange-500,
+.super-admin-day-mode .bg-orange-500 .text-white,
+.super-admin-day-mode .bg-orange-600,
+.super-admin-day-mode .bg-orange-600 .text-white,
+.super-admin-day-mode .bg-\[\#25D366\],
+.super-admin-day-mode .bg-\[\#25D366\] .text-white,
+.super-admin-day-mode .from-red-600,
+.super-admin-day-mode .from-red-600 .text-white,
+.super-admin-day-mode .bg-slate-900,
+.super-admin-day-mode .bg-slate-900 .text-white {
+  color: #ffffff !important;
+}
+
+.super-admin-day-mode .bg-slate-900 .text-slate-300,
+.super-admin-day-mode .bg-slate-900 .text-slate-400 {
+  color: #cbd5e1 !important;
+}
+
+.super-admin-day-mode .bg-slate-900.hover\:bg-slate-800:hover {
+  background-color: #1e293b !important;
+}
+
+/* Preserve Dark Ink on Bright Amber Badges */
+.super-admin-day-mode .bg-amber-500,
+.super-admin-day-mode .bg-amber-500 .text-slate-950 {
+  color: #020617 !important;
+}
+

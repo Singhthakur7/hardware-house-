@@ -261,7 +261,14 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
         setEditingAddress(false);
       }
     }
-  }, [profile]);
+  }, [
+    profile.name,
+    profile.email,
+    profile.shopName,
+    profile.gstin,
+    profile.phone,
+    profile.address,
+  ]);
 
   // Dynamic calculations directly from live cart & app_settings (ZERO hardcoded values)
   const grandTotal = b2bEval.grandTotal;
@@ -398,6 +405,12 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
         advanceUpiRef: generatedRef,
       });
       setConfirmSheetOpen(false);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not place order. Please try again.';
+      onShowToast(msg, 'error');
     } finally {
       setIsSubmitting(false);
     }
