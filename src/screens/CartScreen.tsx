@@ -223,12 +223,6 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                 <p className="font-extrabold">
                   B2B Wholesale Rules: ₹1,500 Min / Shipment · Partial COD Only
                 </p>
-                <p className="text-[11px] text-slate-300 mt-0.5">
-                  Mandatory Advance = <strong>2 × Delivery Charge</strong> (
-                  {formatRupees(b2bEval.advancePayableNow)}). Remaining{' '}
-                  <strong>{formatRupees(b2bEval.remainingCodBalance)}</strong> is
-                  COD on delivery.
-                </p>
               </div>
             </div>
 
