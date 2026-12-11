@@ -473,9 +473,16 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                 <span>Grand Total</span>
                 <span>{formatRupees(b2bEval.grandTotal)}</span>
               </div>
-              <div className="pt-1.5 flex items-center justify-between text-[12.5px] font-bold text-emerald-700 tabular-nums">
-                <span>Mandatory Advance Payable Now (2× Delivery)</span>
-                <span>{formatRupees(b2bEval.advancePayableNow)}</span>
+              <div className="my-1.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] p-3 text-[#065F46]">
+                <div className="flex items-center gap-1.5 font-bold text-[13px] text-[#065F46]">
+                  <span aria-hidden="true">📦</span>
+                  <span>How Partial COD works</span>
+                </div>
+                <p className="mt-1 text-[12px] leading-relaxed text-[#047857]">
+                  Pay a small advance online to confirm your order. The
+                  remaining balance is collected at the time of delivery — easy
+                  and flexible.
+                </p>
               </div>
               <div className="flex items-center justify-between text-[13.5px] font-extrabold text-[#E85D1A] tabular-nums">
                 <span>Remaining Balance (COD on Delivery)</span>

@@ -48,6 +48,7 @@ import {
   Truck,
   Users,
   Video,
+  Wallet,
   Webhook,
   X,
   XCircle,
@@ -136,6 +137,8 @@ import { ProductAnalyticsTab } from '../components/ProductAnalyticsTab';
 import { PendingProductApprovalsTab } from '../components/PendingProductApprovalsTab';
 import { BillsInvoicesTab } from '../components/BillsInvoicesTab';
 import { IntegrationsTab } from '../components/IntegrationsTab';
+import { WalletRequestsTab } from '../components/WalletRequestsTab';
+import { walletService } from '../services/walletService';
 
 type SuperTab =
   | 'dashboard'
@@ -144,6 +147,7 @@ type SuperTab =
   | 'orders'
   | 'bills'
   | 'commissions'
+  | 'wallet-requests'
   | 'vendors'
   | 'products'
   | 'stock'
@@ -379,6 +383,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
 
   const [activeTab, setActiveTab] = useState<SuperTab>('dashboard');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [pendingWalletRequestsCount, setPendingWalletRequestsCount] =
+    useState<number>(0);
+
+  useEffect(() => {
+    if (!isAuthed) return;
+    let active = true;
+    void walletService
+      .fetchPendingWalletRequestsCount()
+      .then((count) => {
+        if (active) setPendingWalletRequestsCount(count);
+      })
+      .catch(() => {
+        // Non-blocking badge fetch
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAuthed]);
   const [pushPerm, setPushPerm] = useState<PushPermissionStatus>(() =>
     getPushPermissionStatus()
   );
@@ -1969,6 +1991,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                 id: 'commissions' as SuperTab,
                 label: 'Payouts & Settlements',
                 Icon: BadgeIndianRupee,
+              },
+              {
+                id: 'wallet-requests' as SuperTab,
+                label: 'Wallet Requests',
+                badge: pendingWalletRequestsCount,
+                Icon: Wallet,
               },
               {
                 id: 'vendors' as SuperTab,
@@ -3728,6 +3756,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
               }
               await onRecordPayout(input);
             }}
+            onShowToast={onShowToast}
+          />
+        )}
+
+        {/* ==================== TAB 3C: BUYER WALLET TOP-UP REQUESTS ==================== */}
+        {activeTab === 'wallet-requests' && (
+          <WalletRequestsTab
+            onPendingCountChange={setPendingWalletRequestsCount}
             onShowToast={onShowToast}
           />
         )}
@@ -6529,6 +6565,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     id: 'commissions' as SuperTab,
                     label: 'Payouts & Settlements',
                     Icon: BadgeIndianRupee,
+                  },
+                  {
+                    id: 'wallet-requests' as SuperTab,
+                    label: 'Wallet Requests',
+                    badge: pendingWalletRequestsCount,
+                    Icon: Wallet,
                   },
                   {
                     id: 'stock' as SuperTab,

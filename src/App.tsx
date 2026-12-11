@@ -29,6 +29,7 @@ import {
   marketplaceService,
   MarketplaceSnapshot,
 } from './services/marketplaceService';
+import { walletService } from './services/walletService';
 import {
   getPushPermissionStatus,
   identifyCustomerPushUser,
@@ -199,6 +200,33 @@ export default function App() {
     }
     setAuthChecked(true);
   }, []);
+
+  // Sync live wallet_balance from Supabase for the logged-in buyer (default ₹0.00)
+  useEffect(() => {
+    let active = true;
+    const phone = customerSession?.phone || store.profile.phone;
+    const userId = customerSession?.id || store.profile.id;
+    if (!isCustomerAuthenticated || (!phone && !userId)) {
+      setStore((prev) =>
+        prev.walletBalance === 0 ? prev : { ...prev, walletBalance: 0 }
+      );
+      return;
+    }
+    void walletService
+      .fetchCustomerWalletBalance({ userId, phone })
+      .then((liveBal) => {
+        if (!active) return;
+        setStore((prev) =>
+          prev.walletBalance === liveBal ? prev : { ...prev, walletBalance: liveBal }
+        );
+      })
+      .catch(() => {
+        // Keep current balance on transient network error
+      });
+    return () => {
+      active = false;
+    };
+  }, [isCustomerAuthenticated, customerSession?.id, customerSession?.phone]);
 
   const {
     route,
@@ -990,42 +1018,16 @@ export default function App() {
     ]
   );
 
-  // Wallet Add Money
-  const handleAddWalletMoney = useCallback(
-    (amount: number, bonus: number) => {
-      const nowLabel = new Date().toLocaleString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        hour: '2-digit',
-        minute: '2-digit',
-      });
-      setStore((prev) => ({
-        ...prev,
-        walletBalance: prev.walletBalance + amount + bonus,
-        transactions: [
-          {
-            id: `tx-${Date.now()}`,
-            type: 'credit',
-            amount,
-            bonus: bonus > 0 ? bonus : undefined,
-            title:
-              bonus > 0
-                ? `Wallet Recharge + ₹${bonus} Bonus`
-                : 'Wallet Top-up Added',
-            createdAt: nowLabel,
-          },
-          ...prev.transactions,
-        ],
-      }));
-      showToast(
-        bonus > 0
-          ? `Added ₹${amount.toLocaleString('en-IN')} + ₹${bonus} bonus to Wallet!`
-          : `Added ₹${amount.toLocaleString('en-IN')} to Wallet!`,
-        'success'
-      );
-    },
-    [showToast]
-  );
+  // Sync live Supabase wallet balance into app state (Admin-Approved Top-Up System)
+  const handleSyncWalletBalance = useCallback((liveBalance: number) => {
+    const safeBal =
+      Number.isFinite(liveBalance) && liveBalance >= 0
+        ? Math.round(liveBalance * 100) / 100
+        : 0;
+    setStore((prev) =>
+      prev.walletBalance === safeBal ? prev : { ...prev, walletBalance: safeBal }
+    );
+  }, []);
 
   // Profile updates
   const handleSaveProfile = useCallback(
@@ -1588,7 +1590,15 @@ export default function App() {
             <WalletScreen
               balance={store.walletBalance}
               transactions={store.transactions}
-              onAddMoney={handleAddWalletMoney}
+              profile={store.profile}
+              customerSession={customerSession}
+              onBalanceSync={handleSyncWalletBalance}
+              onRequireLogin={() =>
+                openCustomerLogin(
+                  'profile',
+                  'Please sign in with your mobile number to submit a wallet top-up request.'
+                )
+              }
               onShowToast={showToast}
             />
           ) : (

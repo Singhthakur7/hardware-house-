@@ -31,6 +31,15 @@ import {
   openExternalSafe,
 } from '../services/storeService';
 import { isValidIndianGstin, normalizeIndianGstin } from '../lib/customerAuth';
+import {
+  AddAddressScreen,
+  extractSixDigitPincode,
+  formatStructuredAddress,
+  isValidSixDigitPincode,
+  parseLegacyAddressToStructured,
+  readSavedDefaultAddress,
+  StructuredDeliveryAddress,
+} from './AddAddressScreen';
 
 interface CheckoutPaymentScreenProps {
   b2bEval: B2BCartEvaluation;
@@ -223,8 +232,29 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
   const [selectedMethod, setSelectedMethod] =
     useState<PaymentMethodChoice>('UPI app');
 
-  // Delivery address fields (pre-filled from live customer profile)
-  const [customerName, setCustomerName] = useState(profile.name || '');
+  // Delivery address fields (pre-filled from saved default structured address or live customer profile)
+  const initialStructured = useMemo<StructuredDeliveryAddress>(() => {
+    const saved = readSavedDefaultAddress();
+    if (saved && isValidSixDigitPincode(saved.pincode)) {
+      return {
+        ...saved,
+        fullName: saved.fullName || profile.name || '',
+        mobile: saved.mobile || (profile.phone || '').replace(/\D/g, '').slice(-10),
+      };
+    }
+    return parseLegacyAddressToStructured({
+      fullName: profile.name || '',
+      mobile: profile.phone || '',
+      rawAddress: profile.address || '',
+      isDefault: true,
+    });
+  }, []);
+
+  const [structuredAddress, setStructuredAddress] =
+    useState<StructuredDeliveryAddress>(initialStructured);
+  const [customerName, setCustomerName] = useState(
+    initialStructured.fullName || profile.name || ''
+  );
   const [email, setEmail] = useState(profile.email || '');
   const [shopName, setShopName] = useState(profile.shopName || '');
   const [buyerGstin, setBuyerGstin] = useState(
@@ -233,11 +263,33 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
   const [showGstBox, setShowGstBox] = useState<boolean>(
     Boolean(profile.gstin && profile.gstin.trim())
   );
-  const [mobile, setMobile] = useState(profile.phone || '');
-  const [address, setAddress] = useState(profile.address || '');
-  const [editingAddress, setEditingAddress] = useState<boolean>(
-    !profile.address || profile.address.trim().length < 5
+  const [mobile, setMobile] = useState(
+    initialStructured.mobile || profile.phone || ''
   );
+  const [address, setAddress] = useState(() => {
+    const formatted = formatStructuredAddress(initialStructured);
+    return isValidSixDigitPincode(initialStructured.pincode) && formatted.length >= 5
+      ? formatted
+      : profile.address || '';
+  });
+  const [pincode, setPincode] = useState(
+    () =>
+      initialStructured.pincode ||
+      extractSixDigitPincode(profile.address || '')
+  );
+  const [editingAddress, setEditingAddress] = useState<boolean>(
+    () =>
+      !isValidSixDigitPincode(
+        initialStructured.pincode || extractSixDigitPincode(profile.address || '')
+      ) ||
+      !(
+        (isValidSixDigitPincode(initialStructured.pincode)
+          ? formatStructuredAddress(initialStructured)
+          : profile.address || ''
+        ).trim().length >= 5
+      )
+  );
+  const [highlightPincodeError, setHighlightPincodeError] = useState(false);
 
   // Payment confirmation sheet state
   const [confirmSheetOpen, setConfirmSheetOpen] = useState(false);
@@ -247,17 +299,28 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    if (profile.name) setCustomerName(profile.name);
+    if (profile.name && !customerName) setCustomerName(profile.name);
     if (profile.email) setEmail(profile.email);
     if (profile.shopName) setShopName(profile.shopName);
     if (profile.gstin) {
       setBuyerGstin(normalizeIndianGstin(profile.gstin));
       setShowGstBox(true);
     }
-    if (profile.phone) setMobile(profile.phone);
-    if (profile.address) {
+    if (profile.phone && !mobile) {
+      setMobile(profile.phone.replace(/\D/g, '').slice(-10));
+    }
+    if (profile.address && !address) {
+      const parsed = parseLegacyAddressToStructured({
+        fullName: profile.name || customerName,
+        mobile: profile.phone || mobile,
+        rawAddress: profile.address,
+        isDefault: true,
+      });
+      setStructuredAddress(parsed);
       setAddress(profile.address);
-      if (profile.address.trim().length >= 5) {
+      const pin = extractSixDigitPincode(profile.address);
+      if (pin) setPincode(pin);
+      if (profile.address.trim().length >= 5 && isValidSixDigitPincode(pin)) {
         setEditingAddress(false);
       }
     }
@@ -317,21 +380,35 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
       return false;
     }
 
+    const effectivePin = isValidSixDigitPincode(pincode)
+      ? pincode
+      : extractSixDigitPincode(address);
+
     if (customerName.trim().length < 2) {
+      setHighlightPincodeError(false);
       setEditingAddress(true);
-      onShowToast('Please enter your full name for delivery', 'error');
+      onShowToast('Please enter your full name in delivery address', 'error');
       return false;
     }
 
-    if (mobile.replace(/\D/g, '').length < 10) {
+    if (!/^\d{10}$/.test(mobile.replace(/\D/g, ''))) {
+      setHighlightPincodeError(false);
       setEditingAddress(true);
       onShowToast('Please enter a valid 10-digit mobile number', 'error');
       return false;
     }
 
     if (address.trim().length < 5) {
+      setHighlightPincodeError(false);
       setEditingAddress(true);
-      onShowToast('Please enter your complete delivery address', 'error');
+      onShowToast('Please add your complete delivery address', 'error');
+      return false;
+    }
+
+    if (!isValidSixDigitPincode(effectivePin)) {
+      setHighlightPincodeError(true);
+      setEditingAddress(true);
+      onShowToast('Please enter a valid 6-digit Pincode before placing your order', 'error');
       return false;
     }
 
@@ -345,6 +422,20 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
     }
 
     return true;
+  };
+
+  const handleSaveStructuredAddress = (
+    nextStructured: StructuredDeliveryAddress,
+    formattedAddress: string
+  ) => {
+    setStructuredAddress(nextStructured);
+    setCustomerName(nextStructured.fullName);
+    setMobile(nextStructured.mobile);
+    setPincode(nextStructured.pincode);
+    setAddress(formattedAddress);
+    setHighlightPincodeError(false);
+    setEditingAddress(false);
+    onShowToast('Delivery address saved', 'success');
   };
 
   const handleStartPayment = () => {
@@ -442,6 +533,36 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
     },
   ];
 
+  const effectivePincode = isValidSixDigitPincode(pincode)
+    ? pincode
+    : extractSixDigitPincode(address);
+  const hasValidDeliveryAddress =
+    customerName.trim().length >= 2 &&
+    /^\d{10}$/.test(mobile.replace(/\D/g, '')) &&
+    address.trim().length >= 5 &&
+    isValidSixDigitPincode(effectivePincode);
+
+  if (editingAddress) {
+    return (
+      <AddAddressScreen
+        initialValue={{
+          ...structuredAddress,
+          fullName: structuredAddress.fullName || customerName,
+          mobile: (structuredAddress.mobile || mobile)
+            .replace(/\D/g, '')
+            .slice(-10),
+          pincode: effectivePincode || structuredAddress.pincode,
+        }}
+        highlightPincodeOnOpen={highlightPincodeError}
+        onBack={() => {
+          setHighlightPincodeError(false);
+          setEditingAddress(false);
+        }}
+        onSave={handleSaveStructuredAddress}
+      />
+    );
+  }
+
   return (
     <div className="flex flex-col h-full bg-[#F7F8FA] relative overflow-hidden">
       {/* Top Header Bar matching reference */}
@@ -508,84 +629,73 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
           </div>
         )}
 
-        {/* Compact Delivery Address Strip / Inline Editor */}
-        <section className="bg-white rounded-2xl border border-neutral-100 shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-4 py-3">
-          {!editingAddress && address.trim().length >= 5 ? (
+        {/* Compact Delivery Address Strip */}
+        <section
+          className={`bg-white rounded-2xl border shadow-[0_1px_2px_rgba(15,23,42,0.03)] px-4 py-3 ${
+            !hasValidDeliveryAddress
+              ? 'border-rose-200 bg-rose-50/30'
+              : 'border-neutral-100'
+          }`}
+        >
+          {hasValidDeliveryAddress ? (
             <div className="flex items-center justify-between gap-2.5">
               <div className="flex items-start gap-2.5 min-w-0">
                 <span className="w-8 h-8 rounded-full bg-orange-50 text-[#D96B27] flex items-center justify-center shrink-0 mt-0.5">
                   <MapPin className="w-4 h-4" />
                 </span>
                 <div className="min-w-0">
-                  <p className="text-[12.5px] font-bold text-neutral-900 truncate">
-                    {customerName || 'Delivery Address'}
-                    {mobile ? ` · ${mobile}` : ''}
-                  </p>
-                  <p className="text-[11.5px] text-neutral-500 line-clamp-1 mt-0.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <p className="text-[12.5px] font-bold text-neutral-900 truncate">
+                      {customerName}
+                      {mobile ? ` · ${mobile}` : ''}
+                    </p>
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-700 tabular-nums shrink-0">
+                      PIN {effectivePincode}
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] text-neutral-500 line-clamp-2 mt-0.5 leading-snug">
                     {address}
                   </p>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setEditingAddress(true)}
+                onClick={() => {
+                  setHighlightPincodeError(false);
+                  setEditingAddress(true);
+                }}
                 className="text-[12px] font-bold text-[#EB6116] hover:text-[#D8540D] px-2 py-1 shrink-0"
               >
                 Edit
               </button>
             </div>
           ) : (
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <MapPin className="w-4 h-4 text-[#D96B27]" />
-                  <h2 className="text-[13.5px] font-bold text-neutral-900">
-                    Delivery Details
-                  </h2>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex items-start gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-full bg-rose-50 text-rose-600 flex items-center justify-center shrink-0 mt-0.5">
+                  <MapPin className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold text-neutral-900">
+                    Delivery Address Required
+                  </p>
+                  <p className="text-[11.5px] font-medium text-rose-600 mt-0.5 leading-snug">
+                    {!isValidSixDigitPincode(effectivePincode)
+                      ? 'Please add a complete delivery address with a valid 6-digit Pincode.'
+                      : 'Please complete all required delivery address fields.'}
+                  </p>
                 </div>
-                {address.trim().length >= 5 && (
-                  <button
-                    type="button"
-                    onClick={() => setEditingAddress(false)}
-                    className="text-[12px] font-semibold text-neutral-500"
-                  >
-                    Done
-                  </button>
-                )}
               </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="text"
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Full Name"
-                  className="h-10 px-3 rounded-xl border border-neutral-200 text-[13px] text-neutral-900 focus:outline-none focus:border-[#D96B27]"
-                />
-                <input
-                  type="tel"
-                  value={mobile}
-                  onChange={(e) => setMobile(e.target.value)}
-                  placeholder="10-digit Mobile"
-                  className="h-10 px-3 rounded-xl border border-neutral-200 text-[13px] text-neutral-900 focus:outline-none focus:border-[#D96B27]"
-                />
-              </div>
-
-              <input
-                type="text"
-                value={shopName}
-                onChange={(e) => setShopName(e.target.value)}
-                placeholder="Shop / Business Name (optional)"
-                className="w-full h-10 px-3 rounded-xl border border-neutral-200 text-[13px] text-neutral-900 focus:outline-none focus:border-[#D96B27]"
-              />
-
-              <textarea
-                rows={2}
-                value={address}
-                onChange={(e) => setAddress(e.target.value)}
-                placeholder="Shop / Site Delivery Address, City & Pincode"
-                className="w-full p-3 rounded-xl border border-neutral-200 text-[13px] text-neutral-900 focus:outline-none focus:border-[#D96B27] resize-none"
-              />
+              <button
+                type="button"
+                onClick={() => {
+                  setHighlightPincodeError(!isValidSixDigitPincode(effectivePincode));
+                  setEditingAddress(true);
+                }}
+                className="h-9 px-3.5 rounded-xl bg-[#EB6116] hover:bg-[#D8540D] text-white text-[12px] font-bold whitespace-nowrap shrink-0 active:scale-95 transition"
+              >
+                Add address
+              </button>
             </div>
           )}
         </section>
