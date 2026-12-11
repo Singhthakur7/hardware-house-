@@ -1,6 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { InvoiceSnapshot } from '../types/store';
 import { formatRupees } from '../services/storeService';
+import {
+  getPlatformAddress,
+  getPlatformGstin,
+  getPlatformPan,
+  OFFICIAL_COMPANY_GST_DEFAULTS,
+} from '../services/dispatchPrivacyService';
 import { BrandLogo } from './HardwareArtwork';
 
 interface A4InvoiceTemplateProps {
@@ -26,6 +32,26 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
   const roundOff = snapshot.totals.roundOff ?? 0;
   const subTotalExclGst =
     snapshot.totals.subTotalExclGst ?? snapshot.totals.subtotal;
+  const platformBrand = (
+    snapshot.platformName || OFFICIAL_COMPANY_GST_DEFAULTS.brandName
+  ).trim();
+  const rawLegalName = (snapshot.platformLegalName || '').trim();
+  const platformLegalName =
+    rawLegalName && rawLegalName.toLowerCase() !== platformBrand.toLowerCase()
+      ? rawLegalName
+      : OFFICIAL_COMPANY_GST_DEFAULTS.tradeName;
+  const resolvedAddress = getPlatformAddress({
+    platformAddress: snapshot.platformAddress,
+    address: snapshot.platformLocation,
+  });
+  const resolvedGstin = getPlatformGstin(null, snapshot.gstState?.gstinNumber);
+  const resolvedPan = getPlatformPan(null, resolvedGstin);
+  const resolvedStateName =
+    (snapshot.platformStateName || snapshot.gstState?.sellerStateName || '').trim() ||
+    OFFICIAL_COMPANY_GST_DEFAULTS.stateName;
+  const resolvedStateCode =
+    (snapshot.platformStateCode || snapshot.gstState?.sellerStateCode || '').trim() ||
+    OFFICIAL_COMPANY_GST_DEFAULTS.stateCode;
 
   return (
     <div className="bg-white text-slate-950 border-2 border-slate-900 rounded-xl overflow-hidden text-left shadow-xs print:border-2 print:rounded-none">
@@ -47,8 +73,7 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
               {snapshot.platformName || 'Hardware House'}
             </h2>
             <p className="text-[11px] font-semibold text-slate-600 mt-0.5">
-              B2B Multi-Vendor Hardware Marketplace ·{' '}
-              {snapshot.platformLocation}
+              B2B Multi-Vendor Hardware Marketplace · {resolvedAddress}
             </p>
             <p className="text-[11px] font-mono text-slate-700">
               Support / WhatsApp: {snapshot.platformSupportPhone}
@@ -109,13 +134,10 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
             Sold By
           </p>
           <p className="text-xs sm:text-[13px] font-black text-slate-950 uppercase">
-            {snapshot.platformName || 'Hardware House'} — B2B Hardware Marketplace
+            {platformBrand} ({platformLegalName})
           </p>
           <p className="text-[11.5px] text-slate-700 leading-snug">
-            Address:{' '}
-            {snapshot.platformAddress ||
-              snapshot.platformLocation ||
-              'Railway Road, Dadri, Greater Noida, UP - 203207'}
+            Address: {resolvedAddress}
           </p>
           <p className="text-[11px] font-mono font-bold text-slate-800">
             Support: {snapshot.platformSupportPhone || '+91 7830831124'}
@@ -125,11 +147,12 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
               E-Mail: {snapshot.platformEmail}
             </p>
           )}
-          {gstOn && snapshot.gstState.gstinNumber && (
-            <p className="text-[11px] font-mono font-black text-slate-950 pt-0.5">
-              GSTIN: {snapshot.gstState.gstinNumber}
-            </p>
-          )}
+          <p className="text-[11px] font-mono font-black text-slate-950 pt-0.5">
+            GSTIN: {resolvedGstin} · PAN: {resolvedPan}
+          </p>
+          <p className="text-[11px] text-slate-700">
+            State: {resolvedStateName} (Code: {resolvedStateCode})
+          </p>
           {snapshot.vendorDetails?.address && (
             <div className="pt-1.5 mt-1.5 border-t border-slate-200">
               <p className="text-[10px] font-black uppercase tracking-wider text-slate-500">
@@ -522,7 +545,7 @@ export const A4InvoiceTemplate: React.FC<A4InvoiceTemplateProps> = ({
 
           <div className="sm:text-right space-y-1">
             <p className="font-black text-slate-950 text-[11px]">
-              For {snapshot.platformName || 'Hardware House'}
+              For {platformLegalName} ({platformBrand})
             </p>
             <p className="pt-3 font-bold text-slate-800 uppercase tracking-wider text-[10px]">
               Authorized Signatory

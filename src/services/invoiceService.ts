@@ -15,9 +15,12 @@ import {
   getPlatformBrandName,
   getPlatformCin,
   getPlatformEmail,
+  getPlatformGstin,
   getPlatformLegalName,
+  getPlatformPan,
   getPlatformStateInfo,
   getPlatformSupportPhone,
+  OFFICIAL_COMPANY_GST_DEFAULTS,
 } from './dispatchPrivacyService';
 import {
   calculateGstBilling,
@@ -649,10 +652,7 @@ export function buildSubOrderInvoiceSnapshot(params: {
 }): InvoiceSnapshot {
   const formattedDate = formatInvoiceDateTime(params.createdAt);
   const platformAddress = getPlatformAddress(params.settings);
-  const platformGstin =
-    params.gstinNumber ||
-    params.settings.gstSettings?.gstinNumber ||
-    '09AABCH2026H1Z5';
+  const platformGstin = getPlatformGstin(params.settings, params.gstinNumber);
   const effectiveGstPct = Number(
     params.gstPercent || params.settings.gstSettings?.defaultGstPercent || 18
   );
@@ -781,6 +781,8 @@ export function ensureSubOrderInvoiceSnapshot(
   const currentEmail = getPlatformEmail(settings);
   const currentLegal = getPlatformLegalName(settings);
   const currentCin = getPlatformCin(settings);
+  const currentAddress = getPlatformAddress(settings);
+  const currentGstin = getPlatformGstin(settings, masterOrder.gstinNumber);
   const resolvedBuyerGstin = (
     subOrder.buyerGstin ||
     masterOrder.buyerGstin ||
@@ -805,6 +807,8 @@ export function ensureSubOrderInvoiceSnapshot(
     (subOrder.invoiceSnapshot.platformEmail || '') === currentEmail &&
     (subOrder.invoiceSnapshot.platformLegalName || '') === currentLegal &&
     (subOrder.invoiceSnapshot.platformCin || '') === currentCin &&
+    (subOrder.invoiceSnapshot.platformAddress || '') === currentAddress &&
+    (subOrder.invoiceSnapshot.gstState?.gstinNumber || '') === currentGstin &&
     (subOrder.invoiceSnapshot.customerDetails?.gstin || '').trim() ===
       resolvedBuyerGstin &&
     (subOrder.invoiceSnapshot.customerDetails?.shopName || '').trim() ===
@@ -898,13 +902,19 @@ export function buildMasterOrderCombinedSnapshot(
   ).length;
   const currentLogo =
     settings.themeSettings?.logoUrl?.trim() || DEFAULT_HARDWARE_HOUSE_LOGO_URL;
+  const currentLegal = getPlatformLegalName(settings);
+  const currentAddress = getPlatformAddress(settings);
+  const currentGstin = getPlatformGstin(settings, order.gstinNumber);
 
   if (
     order.masterInvoiceSnapshot &&
     Math.round(order.masterInvoiceSnapshot.totals?.grandTotal ?? -1) ===
       Math.round((order.grandTotal || order.total) ?? -2) &&
     (order.masterInvoiceSnapshot.items?.length ?? -1) === availableResolvedCount &&
-    (order.masterInvoiceSnapshot.platformLogoUrl || '') === currentLogo
+    (order.masterInvoiceSnapshot.platformLogoUrl || '') === currentLogo &&
+    (order.masterInvoiceSnapshot.platformLegalName || '') === currentLegal &&
+    (order.masterInvoiceSnapshot.platformAddress || '') === currentAddress &&
+    (order.masterInvoiceSnapshot.gstState?.gstinNumber || '') === currentGstin
   ) {
     return order.masterInvoiceSnapshot;
   }
@@ -1005,21 +1015,32 @@ export async function generateInvoicePDF(
   const contentW = pageW - margin * 2; // 182mm
   let y = 12;
 
-  const platformBrand = (snapshot.platformName || 'Hardware House').trim();
-  const platformLegalName = (
-    snapshot.platformLegalName || platformBrand
+  const platformBrand = (
+    snapshot.platformName || OFFICIAL_COMPANY_GST_DEFAULTS.brandName
   ).trim();
+  const rawLegalName = (snapshot.platformLegalName || '').trim();
+  const platformLegalName =
+    rawLegalName && rawLegalName.toLowerCase() !== platformBrand.toLowerCase()
+      ? rawLegalName
+      : OFFICIAL_COMPANY_GST_DEFAULTS.tradeName;
   const platformCin = (snapshot.platformCin || '').trim();
-  const platformAddress =
-    snapshot.platformAddress ||
-    snapshot.platformLocation ||
-    'Railway Road, Dadri, Greater Noida, UP - 203207';
+  const platformAddress = getPlatformAddress({
+    platformAddress: snapshot.platformAddress,
+    address: snapshot.platformLocation,
+  });
   const platformEmail = snapshot.platformEmail || 'support@hardwarehouse.in';
   const platformPhone = snapshot.platformSupportPhone || '+91 7830831124';
-  const platformGstin = snapshot.gstState?.gstinNumber || '09AABCH2026H1Z5';
+  const platformGstin = getPlatformGstin(null, snapshot.gstState?.gstinNumber);
+  const platformPan = getPlatformPan(null, platformGstin);
+  const platformStateName =
+    (snapshot.platformStateName || snapshot.gstState?.sellerStateName || '').trim() ||
+    OFFICIAL_COMPANY_GST_DEFAULTS.stateName;
+  const platformStateCode =
+    (snapshot.platformStateCode || snapshot.gstState?.sellerStateCode || '').trim() ||
+    OFFICIAL_COMPANY_GST_DEFAULTS.stateCode;
   const brandSubtitle =
     platformLegalName.toLowerCase() !== platformBrand.toLowerCase()
-      ? `${platformBrand} by ${platformLegalName}`
+      ? `${platformBrand} (${platformLegalName})`
       : `${platformBrand} - B2B Hardware Marketplace`;
 
   // Ship From: Strictly ONLY Vendor Address & PIN Code (NO vendor name, phone, or GST)
@@ -1110,8 +1131,13 @@ export async function generateInvoicePDF(
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.6);
-  doc.text(platformLegalName, margin, leftY);
-  leftY += 4;
+  const billFromName =
+    platformLegalName.toLowerCase() !== platformBrand.toLowerCase()
+      ? `${platformBrand} (${platformLegalName})`
+      : platformLegalName;
+  const billFromNameLines = doc.splitTextToSize(billFromName, contentW * 0.48);
+  doc.text(billFromNameLines, margin, leftY);
+  leftY += billFromNameLines.length * 4;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.1);
@@ -1120,7 +1146,13 @@ export async function generateInvoicePDF(
   doc.text(billAddrLines, margin, leftY);
   leftY += billAddrLines.length * 3.8 + 0.6;
 
-  doc.text(`GSTIN/UIN: ${platformGstin}`, margin, leftY);
+  doc.text(`GSTIN: ${platformGstin}  |  PAN: ${platformPan}`, margin, leftY);
+  leftY += 3.8;
+  doc.text(
+    `State: ${platformStateName} (Code: ${platformStateCode})`,
+    margin,
+    leftY
+  );
   leftY += 3.8;
   if (platformCin) {
     doc.text(`CIN: ${platformCin}`, margin, leftY);
@@ -1543,7 +1575,7 @@ export async function generateInvoicePDF(
   doc.setFontSize(7.4);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `${brandSubtitle}  |  ${platformEmail}  |  ${platformPhone}`,
+    `For ${platformLegalName} (${platformBrand})  |  ${platformEmail}  |  ${platformPhone}`,
     pageW - margin,
     285.5,
     { align: 'right' }
@@ -1840,14 +1872,15 @@ export async function generateAwbShippingLabelPDF(params: {
 
   // ---------- ROW 4: Seller Band (Strictly Hardware House + Dynamic Legal Name) ----------
   const legalName = getPlatformLegalName(settings);
+  const sellerGstin = getPlatformGstin(settings);
   const sellerLabel =
     legalName.toLowerCase() !== brandName.toLowerCase()
-      ? `Seller: ${brandName}, by ${legalName}`
-      : `Seller: ${brandName}`;
+      ? `Seller: ${brandName} (${legalName}) | GSTIN: ${sellerGstin}`
+      : `Seller: ${brandName} | GSTIN: ${sellerGstin}`;
   const row4H = 14;
   doc.rect(boxX, y, boxW, row4H);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8.1);
+  doc.setFontSize(7.8);
   doc.setTextColor(0, 0, 0);
   doc.text(sellerLabel, boxX + 3, y + 5.2);
 
@@ -2090,11 +2123,15 @@ export async function generateVendorDispatchSlipPDF(params: {
     doc.text('DISPATCH TO (HUB PICKUP — ZERO BUYER INFO):', margin + 4, y + 6);
     doc.setFontSize(11);
     doc.setTextColor(15, 23, 42);
-    doc.text(`${brandName} Pickup Hub`, margin + 4, y + 12);
+    doc.text(
+      `${brandName} (${getPlatformLegalName(settings)}) Pickup Hub`,
+      margin + 4,
+      y + 12
+    );
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8.3);
     doc.text(
-      `${platformAddress}  |  Hub Support: ${platformSupportPhone}`,
+      `${platformAddress}  |  GSTIN: ${getPlatformGstin(settings)}  |  Hub Support: ${platformSupportPhone}`,
       margin + 4,
       y + 18.5
     );
@@ -2605,7 +2642,7 @@ export async function generatePickupChallanPDF(params: {
   doc.setFontSize(7.5);
   doc.setTextColor(100, 116, 139);
   doc.text(
-    `Generated by ${brandName} | Order: ${subOrder.subOrderId} | AWB: ${awbNumber}`,
+    `Generated by ${getPlatformLegalName(settings)} (${brandName}) | GSTIN: ${getPlatformGstin(settings)} | Order: ${subOrder.subOrderId} | AWB: ${awbNumber}`,
     pageW / 2,
     y + 27,
     { align: 'center' }
@@ -2650,7 +2687,8 @@ export async function generateInvoiceToVendorPDF(params: {
   const platformState = getPlatformStateInfo(settings);
   const platformAddress = getPlatformAddress(settings);
   const platformEmail = getPlatformEmail(settings);
-  const platformGstin = settings.gstSettings?.gstinNumber || '09AABCH2026H1Z5';
+  const platformGstin = getPlatformGstin(settings);
+  const platformPan = getPlatformPan(settings, platformGstin);
 
   const orderDate = formatInvoiceDateTime(
     subOrder.createdAt || masterOrder?.createdAt
@@ -2785,8 +2823,13 @@ export async function generateInvoiceToVendorPDF(params: {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.7);
-  doc.text(legalName.toUpperCase(), midX, rightY);
-  rightY += 4;
+  const buyerCompanyTitle =
+    legalName.toLowerCase() !== brandName.toLowerCase()
+      ? `${legalName.toUpperCase()} (${brandName})`
+      : legalName.toUpperCase();
+  const buyerTitleLines = doc.splitTextToSize(buyerCompanyTitle, contentW * 0.46);
+  doc.text(buyerTitleLines, midX, rightY);
+  rightY += buyerTitleLines.length * 4;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.1);
@@ -2795,10 +2838,10 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.text(pLines, midX, rightY);
   rightY += pLines.length * 3.8 + 0.5;
 
-  doc.text(`GSTIN/UIN: ${platformGstin}`, midX, rightY);
+  doc.text(`GSTIN: ${platformGstin}  |  PAN: ${platformPan}`, midX, rightY);
   rightY += 3.8;
   doc.text(
-    `State Name: ${platformState.stateName}, Code: ${platformState.stateCode}`,
+    `State: ${platformState.stateName} (Code: ${platformState.stateCode})`,
     midX,
     rightY
   );
@@ -3088,14 +3131,18 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.6);
   doc.setTextColor(71, 85, 105);
-  doc.text(`• ${brandName} is the Buyer - Vendor is the Seller.`, margin, y);
+  doc.text(
+    `• ${legalName} (${brandName}) is the Buyer - Vendor is the Seller.`,
+    margin,
+    y
+  );
   y += 4;
   doc.text('• All amounts are in INR (Rs.).', margin, y);
   y += 4;
   doc.text('• TDS u/s 194-O will be deducted at payout time.', margin, y);
   y += 4;
   doc.text(
-    `• This is a self-billing purchase invoice generated by ${brandName} on behalf of the vendor.`,
+    `• This is a self-billing purchase invoice generated by ${legalName} (${brandName}) on behalf of the vendor.`,
     margin,
     y
   );

@@ -18,6 +18,8 @@ import {
   extractPincode,
   getPlatformAddress,
   getPlatformBrandName,
+  getPlatformGstin,
+  getPlatformLegalName,
   getPlatformSupportPhone,
   normalizeDispatchMode,
 } from '../services/dispatchPrivacyService';
@@ -72,6 +74,8 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
     'courier_label';
   const modeMeta = DISPATCH_MODE_META[activeMode] || DISPATCH_MODE_META.courier_label;
   const platformBrand = getPlatformBrandName(settings);
+  const platformLegalName = getPlatformLegalName(settings);
+  const platformGstin = getPlatformGstin(settings);
   const platformAddress = getPlatformAddress(settings);
   const platformSupportPhone = getPlatformSupportPhone(settings);
 
@@ -343,7 +347,8 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
               {/* Row 4: Seller Band (Strictly Hardware House) */}
               <div className="px-3 py-2 border-b-2 border-slate-950 text-[11px]">
                 <p className="font-bold text-slate-950">
-                  Seller: {platformBrand}
+                  Seller: {platformBrand} ({platformLegalName}) · GSTIN:{' '}
+                  {platformGstin}
                 </p>
                 <p className="text-slate-700 leading-snug">
                   Address: {platformAddress}

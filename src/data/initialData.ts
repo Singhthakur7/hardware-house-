@@ -48,17 +48,20 @@ export const INITIAL_WHATSAPP_SETTINGS: WhatsAppAutomationSettings = {
 
 export const INITIAL_GST_SETTINGS: GstSettings = {
   enableGst: false,
-  gstinNumber: '',
+  gstinNumber: '09ACOPA6092Q1ZU',
   defaultGstPercent: 18,
 };
 
 export const INITIAL_SETTINGS: StoreSettings = {
   storeName: 'Hardware House',
+  legalName: 'M/S AGRAWAL INDUSTRIES',
+  companyStateName: 'Uttar Pradesh',
+  companyStateCode: '09',
   location: 'Dadri, Greater Noida',
   whatsappNumber: '917830831124',
   displayPhone: '+91 7830831124',
   supportPhone: '+91 7830831124',
-  address: 'Main Market, GT Road, Dadri, Greater Noida, UP 203207',
+  address: 'Sabji Mandi, Jaiganj, Aligarh, Uttar Pradesh - 202001',
   adminPin: '1234',
   adminPassword: '',
   freeDeliveryThreshold: 15000,

@@ -4,6 +4,25 @@ import {
   INDIAN_GST_STATES,
 } from '../utils/gstCalculator';
 
+export const OFFICIAL_COMPANY_GST_DEFAULTS = {
+  tradeName: 'M/S AGRAWAL INDUSTRIES',
+  brandName: 'Hardware House',
+  gstin: '09ACOPA6092Q1ZU',
+  pan: 'ACOPA6092Q',
+  address: 'Sabji Mandi, Jaiganj, Aligarh, Uttar Pradesh - 202001',
+  stateName: 'Uttar Pradesh',
+  stateCode: '09',
+} as const;
+
+const LEGACY_DEMO_GSTINS = new Set(['', '09AABCH2026H1Z5', '08AAOCP0727E1ZF']);
+const LEGACY_DEMO_ADDRESSES = new Set([
+  'railway road, dadri, greater noida, up - 203207',
+  'main market, gt road, dadri, greater noida, up 203207',
+  'dadri, greater noida',
+  'dadri, greater noida, up',
+  'dadri, greater noida, up - 203207',
+]);
+
 export interface DispatchModeMeta {
   value: VendorDispatchMode;
   shortLabel: string;
@@ -102,12 +121,18 @@ export function getPlatformSupportPhone(
 export function getPlatformAddress(
   settings?: Partial<StoreSettings> | null
 ): string {
-  const raw =
-    settings?.platformAddress ||
-    settings?.address ||
-    settings?.location ||
-    'Railway Road, Dadri, Greater Noida, UP - 203207';
-  return raw.trim() || 'Railway Road, Dadri, Greater Noida, UP - 203207';
+  const candidates = [
+    settings?.platformAddress,
+    settings?.address,
+    settings?.location,
+  ];
+  for (const candidate of candidates) {
+    const trimmed = String(candidate || '').trim();
+    if (trimmed && !LEGACY_DEMO_ADDRESSES.has(trimmed.toLowerCase())) {
+      return trimmed;
+    }
+  }
+  return OFFICIAL_COMPANY_GST_DEFAULTS.address;
 }
 
 export function getPlatformBrandName(
@@ -116,7 +141,7 @@ export function getPlatformBrandName(
   return (
     settings?.themeSettings?.brandName ||
     settings?.storeName ||
-    'Hardware House'
+    OFFICIAL_COMPANY_GST_DEFAULTS.brandName
   ).trim();
 }
 
@@ -174,7 +199,38 @@ export function getPlatformLegalName(
   settings?: Partial<StoreSettings> | null
 ): string {
   const raw = (settings?.legalName || '').trim();
-  return raw || getPlatformBrandName(settings);
+  const brand = getPlatformBrandName(settings).toLowerCase();
+  if (!raw || raw.toLowerCase() === brand) {
+    return OFFICIAL_COMPANY_GST_DEFAULTS.tradeName;
+  }
+  return raw;
+}
+
+export function getPlatformGstin(
+  settings?: Partial<StoreSettings> | null,
+  explicitGstin?: string | null
+): string {
+  const candidates = [explicitGstin, settings?.gstSettings?.gstinNumber];
+  for (const candidate of candidates) {
+    const cleaned = String(candidate || '')
+      .trim()
+      .toUpperCase();
+    if (cleaned && !LEGACY_DEMO_GSTINS.has(cleaned)) {
+      return cleaned;
+    }
+  }
+  return OFFICIAL_COMPANY_GST_DEFAULTS.gstin;
+}
+
+export function getPlatformPan(
+  settings?: Partial<StoreSettings> | null,
+  explicitGstin?: string | null
+): string {
+  const gstin = getPlatformGstin(settings, explicitGstin);
+  if (/^\d{2}[A-Z]{5}\d{4}[A-Z][0-9A-Z]Z[0-9A-Z]$/.test(gstin)) {
+    return gstin.slice(2, 12);
+  }
+  return OFFICIAL_COMPANY_GST_DEFAULTS.pan;
 }
 
 export function getPlatformCin(
@@ -201,14 +257,15 @@ export function getPlatformStateInfo(
   }
 
   const detected = detectIndianStateCode({
-    gstin: settings?.gstSettings?.gstinNumber,
+    gstin: getPlatformGstin(settings),
     stateName: explicitName,
     address: getPlatformAddress(settings),
   });
 
   return {
-    stateCode: detected?.code || '09',
-    stateName: explicitName || detected?.name || 'Uttar Pradesh',
+    stateCode: detected?.code || OFFICIAL_COMPANY_GST_DEFAULTS.stateCode,
+    stateName:
+      explicitName || detected?.name || OFFICIAL_COMPANY_GST_DEFAULTS.stateName,
   };
 }
 
