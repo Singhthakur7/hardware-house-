@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   Minus,
   Plus,
   ShoppingBag,
@@ -112,16 +113,25 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
     [b2bEval.groups]
   );
 
-  const minCartOrderAmount =
+  const minHubOrderAmount =
     settings.minVendorOrderAmount ||
     settings.logisticsSettings?.minVendorOrderAmount ||
     B2B_VENDOR_MIN_ORDER;
-  const combinedCartSubtotal = b2bEval.itemsSubtotal;
-  const meetsCombinedMinimum =
-    totalLineItems > 0 && combinedCartSubtotal >= minCartOrderAmount;
-  const combinedShortfall = meetsCombinedMinimum
-    ? 0
-    : Math.max(0, minCartOrderAmount - combinedCartSubtotal);
+  const shortfallHubs = useMemo(
+    () =>
+      b2bEval.groups
+        .map((g, idx) => ({
+          hubLabel: `HUB-${idx + 1}`,
+          subtotal: g.subtotal,
+          shortfall: Math.max(0, minHubOrderAmount - g.subtotal),
+        }))
+        .filter((h) => h.shortfall > 0),
+    [b2bEval.groups, minHubOrderAmount]
+  );
+  const allHubsMeetMinimum =
+    totalLineItems > 0 &&
+    b2bEval.groups.length > 0 &&
+    b2bEval.groups.every((hub) => hub.subtotal >= minHubOrderAmount);
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px] animate-fade-in">
@@ -172,7 +182,7 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                   Your B2B cart is empty
                 </h3>
                 <p className="mt-1 text-xs text-neutral-500">
-                  Select hardware products &amp; variants (₹{minCartOrderAmount.toLocaleString('en-IN')} minimum B2B order).
+                  Select hardware products &amp; variants (₹{minHubOrderAmount.toLocaleString('en-IN')} minimum per Hub).
                 </p>
                 <button
                   type="button"
@@ -185,17 +195,31 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
             ) : (
           <>
             <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 bg-[#FAFAFB]">
-              {/* Grouped Shipment Cards (Multi-Vendor Split Preserved Internally) */}
-              {b2bEval.groups.map((group, groupIdx) => (
+              {/* Grouped Shipment Cards (Per-Hub ₹1,500 Minimum Enforced Independently) */}
+              {b2bEval.groups.map((group, groupIdx) => {
+                const hubMeetsMin = group.subtotal >= minHubOrderAmount;
+                const hubShortfall = Math.max(
+                  0,
+                  minHubOrderAmount - group.subtotal
+                );
+                return (
                 <div
                   key={group.vendorId}
-                  className="rounded-2xl border border-neutral-200/90 overflow-hidden bg-white shadow-2xs"
+                  className={`rounded-2xl border overflow-hidden bg-white shadow-2xs ${
+                    hubMeetsMin ? 'border-neutral-200/90' : 'border-amber-300'
+                  }`}
                 >
                   {/* Fulfillment Hub Header */}
-                  <div className="px-3 py-2 flex items-center justify-between text-xs border-b bg-neutral-50/90 border-neutral-100">
+                  <div
+                    className={`px-3 py-2 flex items-center justify-between gap-2 text-xs border-b ${
+                      hubMeetsMin
+                        ? 'bg-neutral-50/90 border-neutral-100'
+                        : 'bg-amber-50/60 border-amber-200/80'
+                    }`}
+                  >
                     <div className="flex items-center gap-1.5 min-w-0">
                       <Store className="w-3.5 h-3.5 text-[#E85D1A] shrink-0" />
-                      <span className="font-mono font-black text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-white">
+                      <span className="font-mono font-black text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-white shrink-0">
                         HUB-{groupIdx + 1}
                       </span>
                       <span className="font-extrabold text-neutral-900 truncate">
@@ -204,12 +228,38 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                           : 'Hardware House Fulfillment Hub'}
                       </span>
                     </div>
-                    <div className="text-right shrink-0 tabular-nums">
-                      <span className="font-extrabold text-neutral-900">
-                        {formatRupees(group.subtotal)}
-                      </span>
+                    <div className="text-right shrink-0 tabular-nums flex items-center gap-1.5">
+                      {hubMeetsMin ? (
+                        <>
+                          <span className="font-extrabold text-neutral-900">
+                            {formatRupees(group.subtotal)}
+                          </span>
+                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 text-[9.5px] font-extrabold whitespace-nowrap">
+                            <CheckCircle2 className="w-2.5 h-2.5" />
+                            ₹{minHubOrderAmount.toLocaleString('en-IN')} Min Met
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-[11px] font-extrabold text-amber-800 whitespace-nowrap">
+                          ₹{group.subtotal.toLocaleString('en-IN')} / ₹
+                          {minHubOrderAmount.toLocaleString('en-IN')}
+                        </span>
+                      )}
                     </div>
                   </div>
+
+                  {/* Per-Hub Minimum Shortfall Notice */}
+                  {!hubMeetsMin && (
+                    <div className="px-3 py-1.5 bg-amber-50 border-b border-amber-200/80 text-amber-950 text-[11px] font-bold flex items-start gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        Add ₹{hubShortfall.toLocaleString('en-IN')} more to this
+                        Hub to meet the ₹
+                        {minHubOrderAmount.toLocaleString('en-IN')} minimum B2B
+                        order
+                      </span>
+                    </div>
+                  )}
 
                   {/* Hub Shipment Delivery Info */}
                   <div className="px-3 py-1.5 bg-neutral-50/50 text-neutral-600 text-[10.5px] font-semibold flex items-center justify-between border-b border-neutral-100">
@@ -315,7 +365,8 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                     })}
                   </div>
                 </div>
-              ))}
+                );
+              })}
 
               {/* Optional GST / Tax Toggle (OFF by default unless toggled) */}
               <div className="bg-white rounded-2xl border border-neutral-100 p-3.5 flex items-center justify-between gap-3">
@@ -347,13 +398,17 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
 
             {/* Drawer Footer Totals + Checkout Button */}
             <div className="p-4 bg-white border-t border-neutral-100 space-y-2.5 shrink-0 safe-bottom">
-              {!meetsCombinedMinimum && (
+              {!allHubsMeetMinimum && shortfallHubs.length > 0 && (
                 <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-[11.5px] font-bold flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                   <span>
-                    Add ₹{combinedShortfall.toLocaleString('en-IN')} more to
-                    reach the ₹{minCartOrderAmount.toLocaleString('en-IN')}{' '}
-                    minimum B2B order.
+                    {shortfallHubs
+                      .map(
+                        (h) =>
+                          `${h.hubLabel}: Add ₹${h.shortfall.toLocaleString('en-IN')} more`
+                      )
+                      .join(' · ')}{' '}
+                    (₹{minHubOrderAmount.toLocaleString('en-IN')} min / hub)
                   </span>
                 </div>
               )}
@@ -399,7 +454,7 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                   <span>{formatRupees(b2bEval.grandTotal)}</span>
                 </div>
                 <div className="flex justify-between text-[11.5px] font-bold text-emerald-700">
-                  <span>Mandatory Advance Payable Now (2× Delivery)</span>
+                  <span>Advance Payable Now</span>
                   <span>{formatRupees(b2bEval.advancePayableNow)}</span>
                 </div>
                 <div className="flex justify-between text-[12px] font-extrabold text-[#E85D1A]">
@@ -410,8 +465,9 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
 
               <button
                 type="button"
-                disabled={!meetsCombinedMinimum}
+                disabled={!allHubsMeetMinimum}
                 onClick={() => {
+                  if (!allHubsMeetMinimum) return;
                   if (!isLoggedIn && onRequireLogin) {
                     onRequireLogin();
                     return;
@@ -423,7 +479,7 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                   }
                 }}
                 className={`w-full h-[46px] rounded-xl font-bold text-sm flex items-center justify-between px-4 transition ${
-                  meetsCombinedMinimum
+                  allHubsMeetMinimum
                     ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-md shadow-orange-500/20 active:scale-[0.985] cursor-pointer'
                     : 'bg-neutral-300 text-neutral-500 shadow-none cursor-not-allowed'
                 }`}
@@ -432,9 +488,9 @@ export const CartDrawerModal: React.FC<CartDrawerModalProps> = ({
                   Advance: {formatRupees(b2bEval.advancePayableNow)}
                 </span>
                 <span>
-                  {meetsCombinedMinimum
+                  {allHubsMeetMinimum
                     ? 'Proceed to Checkout →'
-                    : `Meet ₹${minCartOrderAmount.toLocaleString('en-IN')} Min Order`}
+                    : `₹${minHubOrderAmount.toLocaleString('en-IN')} Min / Hub Required`}
                 </span>
               </button>
             </div>
