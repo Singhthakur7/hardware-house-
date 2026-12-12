@@ -24,6 +24,7 @@ import {
   UserProfile,
 } from '../types/store';
 import {
+  B2B_VENDOR_MIN_ORDER,
   B2BCartEvaluation,
   buildTelUrl,
   buildWhatsAppUrl,
@@ -436,17 +437,27 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
   const cleanBuyerGstin = showGstBox ? normalizeIndianGstin(buyerGstin) : '';
   const isGstinValidOrEmpty =
     !cleanBuyerGstin || isValidIndianGstin(cleanBuyerGstin);
+  const minCartOrderAmount =
+    settings.minVendorOrderAmount ||
+    settings.logisticsSettings?.minVendorOrderAmount ||
+    B2B_VENDOR_MIN_ORDER;
+  const combinedCartSubtotal = b2bEval.itemsSubtotal;
+  const meetsCombinedMinimum =
+    b2bEval.groups.length > 0 && combinedCartSubtotal >= minCartOrderAmount;
+  const combinedShortfall = meetsCombinedMinimum
+    ? 0
+    : Math.max(0, minCartOrderAmount - combinedCartSubtotal);
+
   const isOrderButtonEnabled =
-    b2bEval.allVendorsMeetMin &&
+    meetsCombinedMinimum &&
     hasValidDeliveryAddress &&
     isGstinValidOrEmpty &&
     !isSubmitting;
 
   const validateDeliveryDetails = (): boolean => {
-    if (!b2bEval.allVendorsMeetMin && b2bEval.firstShortfallGroup) {
-      const g = b2bEval.firstShortfallGroup;
+    if (!meetsCombinedMinimum) {
       onShowToast(
-        `Add ₹${g.shortfallAmount.toLocaleString('en-IN')} more to your shipment group to meet the ₹1,500 minimum B2B order.`,
+        `Add ₹${combinedShortfall.toLocaleString('en-IN')} more to reach the ₹${minCartOrderAmount.toLocaleString('en-IN')} minimum B2B order.`,
         'error'
       );
       return false;
@@ -693,16 +704,13 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
 
       {/* Scrollable Checkout Cards */}
       <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-3.5 pb-4 space-y-3.5">
-        {/* Minimum Vendor Shortfall Guard (shown only if triggered) */}
-        {!b2bEval.allVendorsMeetMin && b2bEval.firstShortfallGroup && (
+        {/* Combined Cart Minimum Shortfall Guard (shown only if triggered) */}
+        {!meetsCombinedMinimum && (
           <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex items-start gap-2.5 text-xs text-amber-950">
             <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
             <span className="font-semibold leading-snug">
-              Add ₹
-              {b2bEval.firstShortfallGroup.shortfallAmount.toLocaleString(
-                'en-IN'
-              )}{' '}
-              more to your shipment group to meet the ₹1,500 minimum B2B order.
+              Add ₹{combinedShortfall.toLocaleString('en-IN')} more to reach the
+              ₹{minCartOrderAmount.toLocaleString('en-IN')} minimum B2B order.
             </span>
           </div>
         )}
@@ -1101,7 +1109,7 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
 
       {/* Sticky Full-Width Orange CTA Bar (sits cleanly above BottomNav) */}
       <div className="shrink-0 bg-[#F7F8FA] px-4 pt-2 pb-3 space-y-2">
-        {b2bEval.allVendorsMeetMin && !hasValidDeliveryAddress && (
+        {meetsCombinedMinimum && !hasValidDeliveryAddress && (
           <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11.5px] text-rose-700">
             <span className="font-semibold">
               Add a delivery address with 6-digit Pincode to enable checkout.
@@ -1118,7 +1126,7 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
             </button>
           </div>
         )}
-        {b2bEval.allVendorsMeetMin &&
+        {meetsCombinedMinimum &&
           hasValidDeliveryAddress &&
           !isGstinValidOrEmpty && (
             <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11.5px] font-semibold text-rose-700">

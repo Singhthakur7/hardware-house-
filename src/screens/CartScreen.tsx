@@ -1,11 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
-  CheckCircle2,
   Coins,
   Minus,
   Plus,
-  ShieldCheck,
   ShoppingBag,
   Store,
   Trash2,
@@ -123,13 +121,21 @@ export const CartScreen: React.FC<CartScreenProps> = ({
     [b2bEval.groups]
   );
 
+  const minCartOrderAmount =
+    settings.minVendorOrderAmount ||
+    settings.logisticsSettings?.minVendorOrderAmount ||
+    B2B_VENDOR_MIN_ORDER;
+  const combinedCartSubtotal = b2bEval.itemsSubtotal;
+  const meetsCombinedMinimum =
+    totalLineItems > 0 && combinedCartSubtotal >= minCartOrderAmount;
+  const combinedShortfall = meetsCombinedMinimum
+    ? 0
+    : Math.max(0, minCartOrderAmount - combinedCartSubtotal);
+
   const handleOpenCheckoutSheet = () => {
-    if (!b2bEval.allVendorsMeetMin && b2bEval.firstShortfallGroup) {
-      const g = b2bEval.firstShortfallGroup;
-      const groupNumber =
-        b2bEval.groups.findIndex((grp) => grp.vendorId === g.vendorId) + 1;
+    if (!meetsCombinedMinimum) {
       onShowToast(
-        `Add ₹${g.shortfallAmount.toLocaleString('en-IN')} more to Shipment #${Math.max(1, groupNumber)} to meet the ₹1,500 minimum B2B order.`,
+        `Add ₹${combinedShortfall.toLocaleString('en-IN')} more to reach the ₹${minCartOrderAmount.toLocaleString('en-IN')} minimum B2B order.`,
         'error'
       );
       return;
@@ -203,7 +209,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({
             Your cart is empty
           </h2>
           <p className="mt-1.5 text-[13.5px] text-neutral-500">
-            Add hardware items to build a B2B order (₹1,500 min per shipment)
+            Add hardware items to build a B2B order (₹{minCartOrderAmount.toLocaleString('en-IN')} minimum order)
           </p>
           <button
             type="button"
@@ -216,34 +222,14 @@ export const CartScreen: React.FC<CartScreenProps> = ({
       ) : (
         <>
           <div className="flex-1 overflow-y-auto no-scrollbar px-4 pt-3 pb-6 space-y-3 bg-[#FAFAFB]">
-            {/* B2B Partial COD & Minimum Order Policy Banner */}
-            <div className="bg-slate-900 text-white rounded-2xl p-3 text-xs flex items-start gap-2.5">
-              <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-              <div>
-                <p className="font-extrabold">
-                  B2B Wholesale Rules: ₹1,500 Min / Shipment · Partial COD Only
-                </p>
-              </div>
-            </div>
-
-            {/* Grouped Shipment Cards (Per-Vendor ₹1,500 Minimum Preserved Internally) */}
+            {/* Grouped Shipment Cards (Multi-Vendor Split Preserved Internally) */}
             {b2bEval.groups.map((group, groupIdx) => (
               <div
                 key={group.vendorId}
-                className={`bg-white rounded-2xl border overflow-hidden shadow-2xs ${
-                  group.meetsMinimum
-                    ? 'border-emerald-200'
-                    : 'border-amber-300'
-                }`}
+                className="bg-white rounded-2xl border border-neutral-200/90 overflow-hidden shadow-2xs"
               >
                 {/* Fulfillment Hub Header */}
-                <div
-                  className={`px-3.5 py-2.5 flex items-center justify-between border-b ${
-                    group.meetsMinimum
-                      ? 'bg-emerald-50/70 border-emerald-100'
-                      : 'bg-amber-50/90 border-amber-200'
-                  }`}
-                >
+                <div className="px-3.5 py-2.5 flex items-center justify-between border-b bg-neutral-50/90 border-neutral-100">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <Store className="w-4 h-4 text-[#E85D1A] shrink-0" />
                     <span className="text-[10px] font-mono font-black px-1.5 py-0.5 rounded bg-slate-900 text-white">
@@ -259,33 +245,19 @@ export const CartScreen: React.FC<CartScreenProps> = ({
                     <span className="text-xs font-black text-neutral-900">
                       {formatRupees(group.subtotal)}
                     </span>
-                    <span className="text-[10px] text-neutral-500 ml-1">
-                      / ₹{B2B_VENDOR_MIN_ORDER.toLocaleString('en-IN')}
-                    </span>
                   </div>
                 </div>
 
-                {/* Per-Shipment ₹1,500 Rule Prompt */}
-                {!group.meetsMinimum ? (
-                  <div className="px-3.5 py-2 bg-amber-100/90 text-amber-950 text-xs font-bold flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-                    <span>
-                      Add ₹{group.shortfallAmount.toLocaleString('en-IN')} more
-                      to Shipment #{groupIdx + 1} to meet the ₹1,500 minimum B2B
-                      order.
-                    </span>
-                  </div>
-                ) : (
-                  <div className="px-3.5 py-1.5 bg-emerald-50/50 text-emerald-800 text-[11px] font-bold flex items-center justify-between">
-                    <span className="flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                      ₹1,500 B2B minimum met
-                    </span>
-                    <span>
-                      Sub-Order Delivery: {formatRupees(group.deliveryCharge)}
-                    </span>
-                  </div>
-                )}
+                {/* Hub Shipment Delivery Info */}
+                <div className="px-3.5 py-1.5 bg-neutral-50/50 text-neutral-600 text-[11px] font-semibold flex items-center justify-between border-b border-neutral-100">
+                  <span>
+                    Shipment #{groupIdx + 1} ({group.items.length}{' '}
+                    {group.items.length === 1 ? 'item' : 'items'})
+                  </span>
+                  <span className="tabular-nums">
+                    Sub-Order Delivery: {formatRupees(group.deliveryCharge)}
+                  </span>
+                </div>
 
                 {/* Vendor Items */}
                 <div className="divide-y divide-neutral-100">
@@ -487,15 +459,12 @@ export const CartScreen: React.FC<CartScreenProps> = ({
 
           {/* Sticky Proceed to Checkout Bar */}
           <div className="shrink-0 bg-white border-t border-neutral-100 px-4 py-3 space-y-2">
-            {!b2bEval.allVendorsMeetMin && b2bEval.firstShortfallGroup && (
+            {!meetsCombinedMinimum && (
               <div className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs font-bold flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
                 <span>
-                  Add ₹
-                  {b2bEval.firstShortfallGroup.shortfallAmount.toLocaleString(
-                    'en-IN'
-                  )}{' '}
-                  more to your shipment group to meet the ₹1,500 minimum B2B
+                  Add ₹{combinedShortfall.toLocaleString('en-IN')} more to reach
+                  the ₹{minCartOrderAmount.toLocaleString('en-IN')} minimum B2B
                   order.
                 </span>
               </div>
@@ -503,17 +472,21 @@ export const CartScreen: React.FC<CartScreenProps> = ({
 
             <button
               type="button"
-              disabled={!b2bEval.allVendorsMeetMin}
+              disabled={!meetsCombinedMinimum}
               onClick={handleOpenCheckoutSheet}
-              className="w-full h-[48px] rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:bg-neutral-300 disabled:text-neutral-500 text-white font-bold text-[14.5px] shadow-md shadow-orange-500/20 flex items-center justify-between px-4 active:scale-[0.985] transition"
+              className={`w-full h-[48px] rounded-xl font-bold text-[14.5px] flex items-center justify-between px-4 transition ${
+                meetsCombinedMinimum
+                  ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-md shadow-orange-500/20 active:scale-[0.985] cursor-pointer'
+                  : 'bg-neutral-300 text-neutral-500 shadow-none cursor-not-allowed'
+              }`}
             >
               <span className="tabular-nums">
                 Advance: {formatRupees(b2bEval.advancePayableNow)}
               </span>
               <span>
-                {b2bEval.allVendorsMeetMin
+                {meetsCombinedMinimum
                   ? 'Proceed to Checkout →'
-                  : '₹1,500 Min Order Required'}
+                  : `₹${minCartOrderAmount.toLocaleString('en-IN')} Min Order Required`}
               </span>
             </button>
           </div>
