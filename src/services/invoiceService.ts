@@ -179,6 +179,14 @@ export function formatRtoDebitNoteNumber(
     : `HH-DN/${compact}/${paddedSeq}`;
 }
 
+export function formatOcnNumber(
+  seqNumber: number,
+  dateInput?: Date | string
+): string {
+  const { compact } = getIndianFinancialYear(dateInput);
+  return `OCN/${compact}/${String(Math.max(1, seqNumber)).padStart(5, '0')}`;
+}
+
 export function getNextVendorInvoiceSequenceStart(existingOrders: Order[]): number {
   let maxSeq = 0;
 
@@ -3867,3 +3875,438 @@ export async function generateRtoDebitNotePDF(params: {
     : `RTO-Debit-Note-${debitNoteNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
   savePdfDocSafe(doc, safeName);
 }
+
+// =========================================================================
+// DOCUMENT F: ORDER CANCELLATION NOTE (OCN) PDF — Super Admin & Customer App ONLY
+// Generated ONLY for pre-invoice cancellations (ZERO GST Invoice issued).
+// Privacy Guarantee: STRICTLY ZERO vendor name or vendor code anywhere on PDF.
+// =========================================================================
+export async function generateOcnPDF(params: {
+  subOrder: VendorSubOrder;
+  masterOrder?: Order | null;
+  settings: StoreSettings;
+}): Promise<void> {
+  const { subOrder, masterOrder, settings } = params;
+  const ocnNo = (subOrder.ocnNumber || '').trim();
+  if (!ocnNo) {
+    throw new Error('Order Cancellation Note (OCN) has not been generated for this shipment.');
+  }
+
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageW = 210;
+  const margin = 14;
+  const contentW = pageW - margin * 2;
+  let y = 12;
+
+  const brandName = getPlatformBrandName(settings) || 'Hardware House';
+  const legalName = getPlatformLegalName(settings) || 'M/S AGRAWAL INDUSTRIES';
+  const platformAddress =
+    getPlatformAddress(settings) ||
+    'Sabji Mandi, Jaiganj, Aligarh, Uttar Pradesh - 202001';
+  const platformEmail = getPlatformEmail(settings) || 'support@hardwarehouse.in';
+  const platformGstin = getPlatformGstin(settings) || '09ACOPA6092Q1ZU';
+  const platformPan = getPlatformPan(settings, platformGstin) || 'ACOPA6092Q';
+
+  const ocnDateStr = formatInvoiceDateTime(
+    subOrder.ocnDate || new Date().toISOString()
+  );
+  const orderPlacedStr = formatInvoiceDateTime(
+    masterOrder?.createdAt || subOrder.createdAt || new Date().toISOString()
+  );
+
+  const cancelledByRaw = String(subOrder.cancelledBy || '').toLowerCase();
+  const reasonLower = String(subOrder.cancellationReason || '').toLowerCase();
+  const cancelledByLabel =
+    cancelledByRaw === 'buyer' || reasonLower.includes('by buyer')
+      ? 'Buyer'
+      : cancelledByRaw === 'vendor' ||
+        reasonLower.includes('out of stock') ||
+        reasonLower.includes('by seller') ||
+        reasonLower.includes('by vendor')
+      ? 'Seller / Vendor'
+      : 'Seller / Vendor';
+
+  const cancellationReasonText = (
+    subOrder.cancellationReason ||
+    subOrder.rtoReason ||
+    'Order cancelled prior to invoicing'
+  ).trim();
+
+  // ================= 1. HEADER + OFFICIAL ORANGE LOGO =================
+  drawOfficialHardwareHouseLogo({
+    doc,
+    x: pageW - margin - 24,
+    y: y - 1.5,
+    maxW: 24,
+    maxH: 15,
+    align: 'right',
+  });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(15);
+  doc.setTextColor(15, 23, 42);
+  doc.text('ORDER CANCELLATION NOTE (OCN)', pageW / 2, y + 6.5, {
+    align: 'center',
+  });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    'Pre-Invoice Cancellation Acknowledgement — Not a GST Tax Invoice',
+    pageW / 2,
+    y + 11.5,
+    { align: 'center' }
+  );
+
+  y += 15.5;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.5);
+  doc.line(margin, y, pageW - margin, y);
+  y += 5.5;
+
+  // ================= 2. METADATA 2-COLUMN BLOCK =================
+  const midX = margin + contentW * 0.52;
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('OCN No:', margin, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(ocnNo, margin + 27, y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('OCN Date & Time:', midX, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(ocnDateStr, midX + 29, y);
+
+  y += 4.8;
+  doc.setFont('helvetica', 'bold');
+  doc.text('Master Order ID:', margin, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(
+    String(masterOrder?.id || subOrder.masterOrderId || 'N/A'),
+    margin + 27,
+    y
+  );
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Order Placed Date:', midX, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(orderPlacedStr, midX + 29, y);
+
+  y += 4.8;
+  doc.setFont('helvetica', 'bold');
+  doc.text('Sub-Order ID:', margin, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(String(subOrder.subOrderId || 'N/A'), margin + 27, y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Cancelled By:', midX, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(cancelledByLabel, midX + 29, y);
+
+  y += 4.8;
+  doc.setFont('helvetica', 'bold');
+  doc.text('Cancellation Reason:', margin, y);
+  doc.setFont('helvetica', 'normal');
+  const reasonLines = doc.splitTextToSize(
+    cancellationReasonText,
+    contentW - 34
+  );
+  doc.text(reasonLines, margin + 33, y);
+  y += Math.max(5.5, reasonLines.length * 4 + 2);
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.line(margin, y, pageW - margin, y);
+  y += 5;
+
+  // ================= 3. SELLER (ALWAYS COMPANY) & BUYER BLOCKS =================
+  const colW = contentW * 0.48;
+  const rightColX = margin + contentW * 0.52;
+  const startPartyY = y;
+
+  // Left: SELLER (ALWAYS M/S AGRAWAL INDUSTRIES — ZERO vendor info)
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text('SELLER:', margin, y);
+  y += 4.3;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.6);
+  doc.text(`${legalName} (${brandName})`, margin, y);
+  y += 4.2;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  const sellerAddrLines = doc.splitTextToSize(platformAddress, colW);
+  doc.text(sellerAddrLines, margin, y);
+  y += sellerAddrLines.length * 3.8 + 0.8;
+
+  doc.text(`GSTIN: ${platformGstin}`, margin, y);
+  y += 3.8;
+  doc.text(`PAN: ${platformPan}`, margin, y);
+  y += 3.8;
+  doc.text(`E-Mail: ${platformEmail}`, margin, y);
+  y += 4.5;
+  const leftEndY = y;
+
+  // Right: BUYER DETAILS
+  let ry = startPartyY;
+  const buyerName = (
+    masterOrder?.customerShopName ||
+    masterOrder?.customerName ||
+    subOrder.invoiceSnapshot?.customerDetails?.shopName ||
+    subOrder.invoiceSnapshot?.customerDetails?.name ||
+    'Valued Buyer'
+  ).trim();
+  const buyerContactName = (
+    masterOrder?.customerName ||
+    subOrder.invoiceSnapshot?.customerDetails?.name ||
+    ''
+  ).trim();
+  const buyerPhone = (
+    masterOrder?.customerPhone ||
+    masterOrder?.phone ||
+    masterOrder?.mobile ||
+    subOrder.invoiceSnapshot?.customerDetails?.phone ||
+    ''
+  ).trim();
+  const buyerGstin = (
+    masterOrder?.buyerGstin ||
+    subOrder.invoiceSnapshot?.customerDetails?.gstin ||
+    ''
+  )
+    .trim()
+    .toUpperCase();
+  const buyerAddressRaw = (
+    masterOrder?.customerAddress ||
+    masterOrder?.address ||
+    subOrder.invoiceSnapshot?.customerDetails?.address ||
+    'Registered Shipping Address'
+  ).trim();
+  const buyerPin = (masterOrder?.customerPincode || '').trim();
+  const buyerFullAddress =
+    buyerPin && !buyerAddressRaw.includes(buyerPin)
+      ? `${buyerAddressRaw}, PIN: ${buyerPin}`
+      : buyerAddressRaw;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.2);
+  doc.setTextColor(15, 23, 42);
+  doc.text('BUYER:', rightColX, ry);
+  ry += 4.3;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.6);
+  const buyerTitleLines = doc.splitTextToSize(buyerName, colW);
+  doc.text(buyerTitleLines, rightColX, ry);
+  ry += buyerTitleLines.length * 4 + 0.4;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  if (
+    buyerContactName &&
+    buyerContactName.toLowerCase() !== buyerName.toLowerCase()
+  ) {
+    doc.text(`Attn: ${buyerContactName}`, rightColX, ry);
+    ry += 3.8;
+  }
+  if (buyerPhone) {
+    doc.text(`Phone: ${buyerPhone}`, rightColX, ry);
+    ry += 3.8;
+  }
+  if (buyerGstin) {
+    doc.text(`GSTIN: ${buyerGstin}`, rightColX, ry);
+    ry += 3.8;
+  }
+  const buyerAddrLines = doc.splitTextToSize(buyerFullAddress, colW);
+  doc.text(buyerAddrLines, rightColX, ry);
+  ry += buyerAddrLines.length * 3.8 + 1.5;
+
+  y = Math.max(leftEndY, ry) + 2;
+
+  // ================= 4. CANCELLED ITEMS TABLE =================
+  // Columns: S.No. | SKU | Product | HSN | Qty | Rate | Amount
+  const colSno = margin;
+  const colSku = margin + 10;
+  const colProd = margin + 40;
+  const colHsn = margin + 108;
+  const colQty = margin + 128;
+  const colRate = margin + 151;
+  const colAmt = pageW - margin;
+
+  doc.setFillColor(248, 250, 252);
+  doc.rect(margin, y - 3.5, contentW, 7, 'F');
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.35);
+  doc.line(margin, y - 3.5, pageW - margin, y - 3.5);
+  doc.line(margin, y + 3.5, pageW - margin, y + 3.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.6);
+  doc.setTextColor(15, 23, 42);
+  doc.text('S.No.', colSno + 0.5, y + 0.8);
+  doc.text('SKU', colSku, y + 0.8);
+  doc.text('Product', colProd, y + 0.8);
+  doc.text('HSN', colHsn, y + 0.8);
+  doc.text('Qty', colQty, y + 0.8, { align: 'right' });
+  doc.text('Rate', colRate, y + 0.8, { align: 'right' });
+  doc.text('Amount', colAmt, y + 0.8, { align: 'right' });
+  y += 7.5;
+
+  const rawItems = Array.isArray(subOrder.items) ? subOrder.items : [];
+  let computedItemsTotal = 0;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(30, 41, 59);
+
+  rawItems.forEach((item, idx) => {
+    const qty = Math.max(1, Number(item.qty ?? item.quantity ?? 1));
+    const rate = Number(item.unitPrice ?? item.price ?? 0);
+    const amount = round2(rate * qty);
+    computedItemsTotal = round2(computedItemsTotal + amount);
+
+    const skuText = String(item.sku || item.productId || '—').trim();
+    const productName = [item.name || 'Hardware Item', item.variantLabel]
+      .filter(Boolean)
+      .join(' — ');
+    const hsnText = String(item.hsnCode || '8302').trim();
+
+    const skuLines = doc.splitTextToSize(skuText, 28);
+    const prodLines = doc.splitTextToSize(productName, 65);
+    const rowLines = Math.max(skuLines.length, prodLines.length, 1);
+    const rowHeight = rowLines * 3.8 + 2.2;
+
+    if (y + rowHeight > 245) {
+      doc.addPage();
+      y = 18;
+    }
+
+    doc.text(String(idx + 1), colSno + 1, y);
+    doc.text(skuLines, colSku, y);
+    doc.text(prodLines, colProd, y);
+    doc.text(hsnText, colHsn, y);
+    doc.text(String(qty), colQty, y, { align: 'right' });
+    doc.text(fmtRs(rate), colRate, y, { align: 'right' });
+    doc.text(fmtRs(amount), colAmt, y, { align: 'right' });
+
+    y += rowHeight;
+    doc.setDrawColor(226, 232, 240);
+    doc.setLineWidth(0.2);
+    doc.line(margin, y - 1.5, pageW - margin, y - 1.5);
+  });
+
+  if (rawItems.length === 0) {
+    doc.text('No line items recorded.', colProd, y);
+    y += 6;
+  }
+
+  // ================= 5. TOTALS & REFUNDABLE ADVANCE SUMMARY =================
+  const deliveryFee = Math.max(0, Number(subOrder.deliveryCharge || 0));
+  const cancelledOrderValue =
+    Number(subOrder.grandTotal || 0) > 0
+      ? Number(subOrder.grandTotal)
+      : round2(computedItemsTotal + deliveryFee);
+
+  let refundableAdvance = Math.max(0, Number(subOrder.advanceAllocated || 0));
+  if (refundableAdvance === 0 && masterOrder) {
+    const masterAdv = Math.max(0, Number(masterOrder.advancePayableNow || 0));
+    const totalSubs = Math.max(1, (masterOrder.subOrders || []).length);
+    if (masterAdv > 0 && totalSubs === 1) {
+      refundableAdvance = masterAdv;
+    }
+  }
+
+  y += 3;
+  const sumLabelX = margin + contentW * 0.48;
+  const sumValX = pageW - margin;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(51, 65, 85);
+  doc.text('Cancelled Items Subtotal:', sumLabelX, y);
+  doc.text(fmtRs(computedItemsTotal), sumValX, y, { align: 'right' });
+  y += 4.6;
+
+  if (deliveryFee > 0) {
+    doc.text('Delivery Charge (Cancelled):', sumLabelX, y);
+    doc.text(fmtRs(deliveryFee), sumValX, y, { align: 'right' });
+    y += 4.6;
+  }
+
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.35);
+  doc.line(sumLabelX, y - 1.2, sumValX, y - 1.2);
+  y += 3.2;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.6);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Total Cancelled Order Value:', sumLabelX, y);
+  doc.text(fmtRs(cancelledOrderValue), sumValX, y, { align: 'right' });
+  y += 5.4;
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(180, 83, 9);
+  doc.text('Advance Paid Online (Refundable):', sumLabelX, y);
+  doc.text(fmtRs(refundableAdvance), sumValX, y, { align: 'right' });
+  y += 8;
+
+  // ================= 6. CLEAR PRE-INVOICE CANCELLATION NOTICE =================
+  doc.setFillColor(255, 247, 237);
+  doc.setDrawColor(251, 146, 60);
+  doc.setLineWidth(0.35);
+  doc.roundedRect(margin, y, contentW, 14, 1.5, 1.5, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(154, 52, 18);
+  doc.text('Note:', margin + 3, y + 5.2);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(124, 45, 18);
+  const noticeLines = doc.splitTextToSize(
+    'Order cancelled prior to invoicing. No GST Tax Invoice was issued. Advance paid online (if any) is eligible for refund.',
+    contentW - 14
+  );
+  doc.text(noticeLines, margin + 12, y + 5.2);
+
+  // ================= 7. FOOTER =================
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    '• This is a computer-generated Order Cancellation Note (OCN).',
+    margin,
+    274
+  );
+
+  doc.setDrawColor(203, 213, 225);
+  doc.setLineWidth(0.3);
+  doc.line(margin, 280, pageW - margin, 280);
+  doc.setFontSize(7.6);
+  doc.setTextColor(100, 116, 139);
+  doc.text(
+    `For ${legalName} (${brandName})  |  ${platformEmail}`,
+    pageW - margin,
+    285,
+    { align: 'right' }
+  );
+
+  const safeName = `OCN-${ocnNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
+  savePdfDocSafe(doc, safeName);
+}
+

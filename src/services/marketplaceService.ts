@@ -42,6 +42,7 @@ import {
   buildSubOrderInvoiceSnapshot,
   ensureSubOrderInvoiceSnapshot,
   formatBuyerInvoiceNumber,
+  formatOcnNumber,
   formatPoRefNumber,
   formatRtoDebitNoteNumber,
   formatVendorInvoiceNumber,
@@ -176,6 +177,9 @@ interface LocalSubOrderOverride {
   rtoReason?: string;
   debitNoteNumber?: string;
   debitNoteDate?: string;
+  ocnNumber?: string;
+  ocnDate?: string;
+  cancelledBy?: 'buyer' | 'vendor' | 'admin';
   isRestocked?: boolean;
   invoiceNumber?: string;
   buyerInvoiceNo?: string;
@@ -1901,6 +1905,26 @@ function mapSubOrderRowToVendorSubOrder(
         ? rawSnapObj.debitNoteDate
         : undefined) ||
       undefined,
+    ocnNumber:
+      String(
+        row.ocn_number ||
+          (typeof rawSnapObj?.ocnNumber === 'string'
+            ? rawSnapObj.ocnNumber
+            : '') ||
+          ''
+      ).trim() || undefined,
+    ocnDate:
+      (row.ocn_date as string) ||
+      (typeof rawSnapObj?.ocnDate === 'string'
+        ? rawSnapObj.ocnDate
+        : undefined) ||
+      undefined,
+    cancelledBy:
+      rawSnapObj?.cancelledBy === 'buyer' ||
+      rawSnapObj?.cancelledBy === 'vendor' ||
+      rawSnapObj?.cancelledBy === 'admin'
+        ? (rawSnapObj.cancelledBy as 'buyer' | 'vendor' | 'admin')
+        : undefined,
     cancellationReason:
       (row.cancellation_reason as string) ||
       (typeof rawSnapObj?.cancellationReason === 'string'
@@ -2135,6 +2159,59 @@ function mapMasterAndSubOrdersToOrder(
     },
     settings
   );
+}
+
+/**
+ * Queries live Supabase sub_orders + local overrides to compute the current MAX sequential
+ * OCN number for the active Indian financial year (format: OCN/2627/00001).
+ * Gracefully falls back to invoice_snapshot if ocn_number column does not exist yet.
+ */
+async function getMaxOcnSequence(nowIso: string): Promise<number> {
+  const { compact: fyCompact } = getIndianFinancialYear(nowIso);
+  const ocnFyRegex = new RegExp(`^OCN/${fyCompact}/0*(\\d+)$`, 'i');
+  let maxOcnSeq = 0;
+
+  const inspectValue = (val: unknown) => {
+    const str = String(val || '').trim();
+    if (!str) return;
+    const m = str.match(ocnFyRegex);
+    if (m) {
+      const num = parseInt(m[1], 10);
+      if (Number.isFinite(num) && num > maxOcnSeq) maxOcnSeq = num;
+    }
+  };
+
+  let { data: ocnRows, error: ocnFetchErr } = await supabase
+    .from('sub_orders')
+    .select('ocn_number, invoice_snapshot')
+    .limit(2000);
+
+  if (ocnFetchErr && isMissingColumnOrSchemaError(ocnFetchErr)) {
+    const retry = await supabase
+      .from('sub_orders')
+      .select('invoice_snapshot')
+      .limit(2000);
+    ocnRows = retry.data as typeof ocnRows;
+    ocnFetchErr = retry.error;
+  }
+
+  if (!ocnFetchErr && Array.isArray(ocnRows)) {
+    ocnRows.forEach((rec) => {
+      const recObj = rec as Record<string, unknown>;
+      const snapRec =
+        recObj.invoice_snapshot && typeof recObj.invoice_snapshot === 'object'
+          ? (recObj.invoice_snapshot as Record<string, unknown>)
+          : null;
+      inspectValue(recObj.ocn_number);
+      inspectValue(snapRec?.ocnNumber);
+    });
+  }
+
+  Object.values(readLocalSubOrderOverrides()).forEach((ov) => {
+    inspectValue(ov?.ocnNumber);
+  });
+
+  return maxOcnSeq;
 }
 
 function deriveMasterOrderStatusFromSubOrders(
@@ -4002,6 +4079,10 @@ export const marketplaceService = {
           });
         }
       } else {
+        const nowIso = new Date().toISOString();
+        let maxOcnSeq =
+          status === 'Cancelled' ? await getMaxOcnSequence(nowIso) : 0;
+
         for (const child of children) {
           const cid = String(child.sub_order_id || '').trim();
           if (!cid) continue;
@@ -4009,6 +4090,7 @@ export const marketplaceService = {
             child.invoice_snapshot && typeof child.invoice_snapshot === 'object'
               ? (child.invoice_snapshot as Record<string, unknown>)
               : null;
+          const localChildOv = readLocalSubOrderOverrides()[cid];
           const childHasInvoice = Boolean(
             String(
               child.buyer_invoice_no ||
@@ -4017,26 +4099,101 @@ export const marketplaceService = {
                 snap?.buyerInvoiceNo ||
                 snap?.vendorInvoiceNo ||
                 snap?.invoiceNumber ||
+                localChildOv?.buyerInvoiceNo ||
+                localChildOv?.vendorInvoiceNo ||
+                localChildOv?.invoiceNumber ||
                 ''
             ).trim()
           );
+
+          let assignedOcnNo: string | undefined;
+          let assignedOcnDate: string | undefined;
+          if (status === 'Cancelled' && !childHasInvoice) {
+            const existingOcn = String(
+              (child as Record<string, unknown>).ocn_number ||
+                (typeof snap?.ocnNumber === 'string' ? snap.ocnNumber : '') ||
+                localChildOv?.ocnNumber ||
+                ''
+            ).trim();
+            if (existingOcn) {
+              assignedOcnNo = existingOcn;
+              assignedOcnDate =
+                String(
+                  (child as Record<string, unknown>).ocn_date ||
+                    (typeof snap?.ocnDate === 'string' ? snap.ocnDate : '') ||
+                    localChildOv?.ocnDate ||
+                    nowIso
+                ) || nowIso;
+            } else {
+              assignedOcnNo = formatOcnNumber(++maxOcnSeq, nowIso);
+              assignedOcnDate = nowIso;
+            }
+          }
+
+          const updatedChildSnap: Record<string, unknown> | undefined =
+            assignedOcnNo
+              ? {
+                  ...(snap || {}),
+                  invoiceNumber: '',
+                  ocnNumber: assignedOcnNo,
+                  ocnDate: assignedOcnDate,
+                  cancelledBy: 'admin',
+                  cancellationReason:
+                    rtoReason?.trim() || 'Cancelled before invoicing',
+                }
+              : undefined;
+
           const subPatch: Record<string, unknown> = {
             status: status as SubOrderStatus,
             admin_commission_amount: 0,
             ...(childHasInvoice ? {} : { vendor_net_payout: 0 }),
+            ...(assignedOcnNo
+              ? {
+                  ocn_number: assignedOcnNo,
+                  ocn_date: assignedOcnDate,
+                  invoice_snapshot: updatedChildSnap,
+                }
+              : {}),
           };
           if (rtoReason !== undefined) {
             subPatch.rto_reason = rtoReason.trim();
+            if (status === 'Cancelled') {
+              subPatch.cancellation_reason = rtoReason.trim();
+            }
           }
-          const { error: subErr } = await supabase
+          let { error: subErr } = await supabase
             .from('sub_orders')
             .update(subPatch)
             .eq('sub_order_id', cid);
           if (subErr && isMissingColumnOrSchemaError(subErr)) {
-            await supabase
+            const fallbackPatch: Record<string, unknown> = {
+              status: status as SubOrderStatus,
+              ...(updatedChildSnap ? { invoice_snapshot: updatedChildSnap } : {}),
+            };
+            const retry1 = await supabase
               .from('sub_orders')
-              .update({ status: status as SubOrderStatus })
+              .update(fallbackPatch)
               .eq('sub_order_id', cid);
+            subErr = retry1.error;
+            if (subErr && isMissingColumnOrSchemaError(subErr)) {
+              await supabase
+                .from('sub_orders')
+                .update({ status: status as SubOrderStatus })
+                .eq('sub_order_id', cid);
+            }
+          }
+
+          if (assignedOcnNo) {
+            writeLocalSubOrderOverride(cid, {
+              status: status as SubOrderStatus,
+              adminCommissionAmount: 0,
+              vendorNetPayout: 0,
+              ocnNumber: assignedOcnNo,
+              ocnDate: assignedOcnDate,
+              cancelledBy: 'admin',
+              cancellationReason:
+                rtoReason?.trim() || 'Cancelled before invoicing',
+            });
           }
         }
       }
@@ -4250,10 +4407,12 @@ export const marketplaceService = {
         : 'New Order';
     let cancellationReason = '';
     let shippingLabelUnlocked = Boolean(existingAwb && existingBuyerInvoiceNo);
+    let assignedOcnNo: string | undefined;
+    let assignedOcnDate: string | undefined;
 
     if (allUnavailable) {
       nextStatus = 'Cancelled';
-      cancellationReason = 'Cancelled (Out of Stock)';
+      cancellationReason = 'Cancelled by Seller (Out of Stock)';
       shippingLabelUnlocked = false;
       newSubtotal = 0;
       newVendorSubtotal = 0;
@@ -4264,6 +4423,39 @@ export const marketplaceService = {
       newCodBalance = 0;
       newAdminCommission = 0;
       newVendorNetPayout = 0;
+
+      // Pre-invoice Seller cancellation -> auto-generate live MAX + 1 OCN (OCN/2627/00001...)
+      if (!existingBuyerInvoiceNo && !existingVendorInvoiceNo) {
+        const rawSubSnap =
+          subRow.invoice_snapshot && typeof subRow.invoice_snapshot === 'object'
+            ? (subRow.invoice_snapshot as Record<string, unknown>)
+            : null;
+        const localOv = readLocalSubOrderOverrides()[subOrderId];
+        const existingOcn = String(
+          subRow.ocn_number ||
+            (typeof rawSubSnap?.ocnNumber === 'string'
+              ? rawSubSnap.ocnNumber
+              : '') ||
+            localOv?.ocnNumber ||
+            ''
+        ).trim();
+        if (existingOcn) {
+          assignedOcnNo = existingOcn;
+          assignedOcnDate =
+            String(
+              subRow.ocn_date ||
+                (typeof rawSubSnap?.ocnDate === 'string'
+                  ? rawSubSnap.ocnDate
+                  : '') ||
+                localOv?.ocnDate ||
+                nowIso
+            ) || nowIso;
+        } else {
+          const maxOcnSeq = await getMaxOcnSequence(nowIso);
+          assignedOcnNo = formatOcnNumber(maxOcnSeq + 1, nowIso);
+          assignedOcnDate = nowIso;
+        }
+      }
     } else {
       newDeliveryCharge = existingDelivery;
       const buyerBilling = calculateGstBilling({
@@ -4401,6 +4593,14 @@ export const marketplaceService = {
             poRefNo: existingPoRefNo || undefined,
             stockConfirmed: !allUnavailable,
             stockConfirmedAt: nowIso,
+            ...(assignedOcnNo
+              ? {
+                  ocnNumber: assignedOcnNo,
+                  ocnDate: assignedOcnDate,
+                  cancelledBy: 'vendor',
+                  cancellationReason,
+                }
+              : {}),
           };
 
     const targetSubOrderId = String(subRow.sub_order_id || subOrderId);
@@ -4455,6 +4655,12 @@ export const marketplaceService = {
       stock_confirmed: !allUnavailable,
       stock_confirmed_at: nowIso,
       cancellation_reason: cancellationReason,
+      ...(assignedOcnNo
+        ? {
+            ocn_number: assignedOcnNo,
+            ocn_date: assignedOcnDate,
+          }
+        : {}),
     };
 
     let subUpdateErr: { code?: string; message?: string } | null = null;
@@ -4538,6 +4744,13 @@ export const marketplaceService = {
       stockConfirmed: !allUnavailable,
       stockConfirmedAt: nowIso,
       cancellationReason: cancellationReason || undefined,
+      ...(assignedOcnNo
+        ? {
+            ocnNumber: assignedOcnNo,
+            ocnDate: assignedOcnDate,
+            cancelledBy: 'vendor' as const,
+          }
+        : {}),
     });
 
     // Recalculate parent master_orders totals across all sibling sub-orders
@@ -5310,7 +5523,8 @@ export const marketplaceService = {
     masterOrderId: string,
     subOrderId: string,
     nextStatus: SubOrderStatus,
-    rtoReason?: string
+    rtoReason?: string,
+    cancelledBy?: 'vendor' | 'admin' | 'buyer'
   ): Promise<void> {
     const nowIso = new Date().toISOString();
     const patch: Record<string, unknown> = {
@@ -5321,21 +5535,40 @@ export const marketplaceService = {
     }
     if (rtoReason !== undefined) {
       patch.rto_reason = rtoReason.trim();
+      if (nextStatus === 'Cancelled') {
+        patch.cancellation_reason = rtoReason.trim();
+      }
     }
 
     // Auto-generate sequential GST RTO Debit Note (HH-DN/{VENDOR_CODE}/2627/xxxxx) ONLY when status becomes RTO Delivered.
-    // Idempotent guard: NEVER regenerate or overwrite an existing debit_note_number.
+    // Auto-generate sequential OCN (OCN/2627/xxxxx) ONLY when status becomes Cancelled BEFORE any GST Tax Invoice exists.
+    // Idempotent guard: NEVER regenerate or overwrite an existing debit_note_number or ocn_number.
     let assignedDebitNoteNo: string | undefined;
     let assignedDebitNoteDate: string | undefined;
+    let assignedOcnNo: string | undefined;
+    let assignedOcnDate: string | undefined;
+    let updatedSnapForOcn: Record<string, unknown> | undefined;
     let subHasIssuedInvoice = false;
 
-    const { data: currentSubRow, error: currentSubErr } = await supabase
+    let { data: currentSubRow, error: currentSubErr } = await supabase
       .from('sub_orders')
       .select(
-        'debit_note_number, debit_note_date, vendor_code, buyer_invoice_no, vendor_invoice_no, invoice_number, invoice_snapshot'
+        'debit_note_number, debit_note_date, ocn_number, ocn_date, vendor_code, buyer_invoice_no, vendor_invoice_no, invoice_number, invoice_snapshot'
       )
       .eq('sub_order_id', subOrderId)
       .maybeSingle();
+
+    if (currentSubErr && isMissingColumnOrSchemaError(currentSubErr)) {
+      const retryFetch = await supabase
+        .from('sub_orders')
+        .select(
+          'debit_note_number, debit_note_date, vendor_code, buyer_invoice_no, vendor_invoice_no, invoice_number, invoice_snapshot'
+        )
+        .eq('sub_order_id', subOrderId)
+        .maybeSingle();
+      currentSubRow = retryFetch.data as typeof currentSubRow;
+      currentSubErr = retryFetch.error;
+    }
 
     const currentObj =
       !currentSubErr && currentSubRow
@@ -5460,6 +5693,57 @@ export const marketplaceService = {
       patch.debit_note_date = assignedDebitNoteDate;
     }
 
+    // Pre-Invoice Cancellation -> Auto-generate sequential OCN (OCN/2627/00001)
+    // Strictly ONLY when ZERO GST Tax Invoice / Debit Note exists on this sub-order.
+    const resolvedCancelledBy: 'vendor' | 'admin' | 'buyer' =
+      cancelledBy || 'vendor';
+    if (nextStatus === 'Cancelled' && !subHasIssuedInvoice && !assignedDebitNoteNo) {
+      const existingOcn = String(
+        currentObj?.ocn_number ||
+          (typeof currentSnap?.ocnNumber === 'string'
+            ? currentSnap.ocnNumber
+            : '') ||
+          localOv?.ocnNumber ||
+          ''
+      ).trim();
+
+      if (existingOcn) {
+        assignedOcnNo = existingOcn;
+        assignedOcnDate =
+          String(
+            currentObj?.ocn_date ||
+              (typeof currentSnap?.ocnDate === 'string'
+                ? currentSnap.ocnDate
+                : '') ||
+              localOv?.ocnDate ||
+              nowIso
+          ) || nowIso;
+      } else {
+        const maxOcnSeq = await getMaxOcnSequence(nowIso);
+        assignedOcnNo = formatOcnNumber(maxOcnSeq + 1, nowIso);
+        assignedOcnDate = nowIso;
+      }
+
+      const resolvedReason =
+        rtoReason?.trim() ||
+        (resolvedCancelledBy === 'vendor'
+          ? 'Cancelled by Seller (Before Invoicing)'
+          : 'Cancelled before invoicing');
+
+      updatedSnapForOcn = {
+        ...(currentSnap || {}),
+        invoiceNumber: '',
+        ocnNumber: assignedOcnNo,
+        ocnDate: assignedOcnDate,
+        cancelledBy: resolvedCancelledBy,
+        cancellationReason: resolvedReason,
+      };
+      patch.ocn_number = assignedOcnNo;
+      patch.ocn_date = assignedOcnDate;
+      patch.cancellation_reason = resolvedReason;
+      patch.invoice_snapshot = updatedSnapForOcn;
+    }
+
     if (isZeroCommissionStatus(nextStatus)) {
       patch.admin_commission_amount = 0;
       // Double-Entry Accounting: NEVER zero out vendor_net_payout on invoiced sub-orders (adjusted separately via Debit Note)
@@ -5511,6 +5795,9 @@ export const marketplaceService = {
       if (nextStatus === 'Delivered') {
         minimalPatch.delivered_at = nowIso;
       }
+      if (updatedSnapForOcn) {
+        minimalPatch.invoice_snapshot = updatedSnapForOcn;
+      }
       const retry = await supabase
         .from('sub_orders')
         .update(minimalPatch)
@@ -5528,11 +5815,30 @@ export const marketplaceService = {
     writeLocalSubOrderOverride(subOrderId, {
       status: nextStatus,
       ...(nextStatus === 'Delivered' ? { deliveredAt: nowIso } : {}),
-      ...(rtoReason !== undefined ? { rtoReason: rtoReason.trim() } : {}),
+      ...(rtoReason !== undefined
+        ? {
+            rtoReason: rtoReason.trim(),
+            ...(nextStatus === 'Cancelled'
+              ? { cancellationReason: rtoReason.trim() }
+              : {}),
+          }
+        : {}),
       ...(assignedDebitNoteNo
         ? {
             debitNoteNumber: assignedDebitNoteNo,
             debitNoteDate: assignedDebitNoteDate,
+          }
+        : {}),
+      ...(assignedOcnNo
+        ? {
+            ocnNumber: assignedOcnNo,
+            ocnDate: assignedOcnDate,
+            cancelledBy: resolvedCancelledBy,
+            cancellationReason:
+              rtoReason?.trim() ||
+              (resolvedCancelledBy === 'vendor'
+                ? 'Cancelled by Seller (Before Invoicing)'
+                : 'Cancelled before invoicing'),
           }
         : {}),
       ...(isZeroCommissionStatus(nextStatus)
@@ -5569,6 +5875,8 @@ export const marketplaceService = {
     hadIssuedInvoice: boolean;
     debitNoteNumber?: string;
     debitNoteDate?: string;
+    ocnNumber?: string;
+    ocnDate?: string;
   }> {
     const { masterOrderId, subOrderId, reason } = params;
     const nowIso = new Date().toISOString();
@@ -5628,6 +5936,8 @@ export const marketplaceService = {
 
     let assignedDebitNoteNo: string | undefined;
     let assignedDebitNoteDate: string | undefined;
+    let assignedOcnNo: string | undefined;
+    let assignedOcnDate: string | undefined;
 
     if (hadIssuedInvoice) {
       const existingDn = String(
@@ -5720,6 +6030,29 @@ export const marketplaceService = {
         );
         assignedDebitNoteDate = nowIso;
       }
+    } else {
+      // Case A: Cancelled BEFORE any GST Tax Invoice / AWB -> Generate OCN (OCN/2627/00001...)
+      const existingOcn = String(
+        rowObj.ocn_number ||
+          (typeof rawSnap?.ocnNumber === 'string' ? rawSnap.ocnNumber : '') ||
+          localOv?.ocnNumber ||
+          ''
+      ).trim();
+
+      if (existingOcn) {
+        assignedOcnNo = existingOcn;
+        assignedOcnDate =
+          String(
+            rowObj.ocn_date ||
+              (typeof rawSnap?.ocnDate === 'string' ? rawSnap.ocnDate : '') ||
+              localOv?.ocnDate ||
+              nowIso
+          ) || nowIso;
+      } else {
+        const maxOcnSeq = await getMaxOcnSequence(nowIso);
+        assignedOcnNo = formatOcnNumber(maxOcnSeq + 1, nowIso);
+        assignedOcnDate = nowIso;
+      }
     }
 
     const updatedSnapObj: Record<string, unknown> = hadIssuedInvoice
@@ -5741,6 +6074,12 @@ export const marketplaceService = {
           cancellationReason,
           cancelledBy: 'buyer',
           cancelledAt: nowIso,
+          ...(assignedOcnNo
+            ? {
+                ocnNumber: assignedOcnNo,
+                ocnDate: assignedOcnDate,
+              }
+            : {}),
         };
 
     // Double-Entry Accounting: keep original vendor_net_payout intact on invoiced orders (adjusted separately via Debit Note)
@@ -5754,6 +6093,10 @@ export const marketplaceService = {
     if (assignedDebitNoteNo) {
       fullPatch.debit_note_number = assignedDebitNoteNo;
       fullPatch.debit_note_date = assignedDebitNoteDate;
+    }
+    if (assignedOcnNo) {
+      fullPatch.ocn_number = assignedOcnNo;
+      fullPatch.ocn_date = assignedOcnDate;
     }
 
     let { error: updateErr } = await supabase
@@ -5788,12 +6131,19 @@ export const marketplaceService = {
     writeLocalSubOrderOverride(subOrderId, {
       status: 'Cancelled',
       cancellationReason,
+      cancelledBy: 'buyer',
       adminCommissionAmount: 0,
       ...(hadIssuedInvoice ? {} : { vendorNetPayout: 0 }),
       ...(assignedDebitNoteNo
         ? {
             debitNoteNumber: assignedDebitNoteNo,
             debitNoteDate: assignedDebitNoteDate,
+          }
+        : {}),
+      ...(assignedOcnNo
+        ? {
+            ocnNumber: assignedOcnNo,
+            ocnDate: assignedOcnDate,
           }
         : {}),
     });
@@ -5807,6 +6157,8 @@ export const marketplaceService = {
       hadIssuedInvoice,
       debitNoteNumber: assignedDebitNoteNo,
       debitNoteDate: assignedDebitNoteDate,
+      ocnNumber: assignedOcnNo,
+      ocnDate: assignedOcnDate,
     };
   },
 

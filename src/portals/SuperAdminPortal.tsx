@@ -130,6 +130,7 @@ import {
   generateBulkBuyerInvoicesPDF,
   generateInvoicePDF,
   generateInvoiceToVendorPDF,
+  generateOcnPDF,
   generatePickupChallanPDF,
   generateRtoDebitNotePDF,
 } from '../services/invoiceService';
@@ -147,6 +148,7 @@ import { QuickStockManagementTab } from '../components/QuickStockManagementTab';
 import { ProductAnalyticsTab } from '../components/ProductAnalyticsTab';
 import { PendingProductApprovalsTab } from '../components/PendingProductApprovalsTab';
 import { BillsInvoicesTab } from '../components/BillsInvoicesTab';
+import { BuyersLedgerTab } from '../components/BuyersLedgerTab';
 import { IntegrationsTab } from '../components/IntegrationsTab';
 import { WalletRequestsTab } from '../components/WalletRequestsTab';
 import { walletService } from '../services/walletService';
@@ -165,6 +167,7 @@ type SuperTab =
   | 'video-queue'
   | 'orders'
   | 'bills'
+  | 'buyers'
   | 'commissions'
   | 'wallet-requests'
   | 'vendors'
@@ -785,7 +788,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     if (
       activeTab === 'orders' ||
       activeTab === 'dashboard' ||
-      activeTab === 'bills'
+      activeTab === 'bills' ||
+      activeTab === 'buyers'
     ) {
       void marketplaceService.refreshLiveData();
     }
@@ -1680,12 +1684,24 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         if (!matchesVendor) return false;
       }
       if (!q) return true;
+      const qDigits = q.replace(/\D/g, '');
+      const orderPhones = `${o.customerPhone || ''} ${o.phone || ''} ${o.mobile || ''}`;
       return (
         (o.orderId || '').toLowerCase().includes(q) ||
+        (o.id || '').toLowerCase().includes(q) ||
         (o.customerName || '').toLowerCase().includes(q) ||
-        (o.phone || '').includes(q) ||
-        (o.subOrders || []).some((s) =>
-          (s.subOrderId || '').toLowerCase().includes(q)
+        (o.customerShopName || '').toLowerCase().includes(q) ||
+        (o.buyerGstin || '').toLowerCase().includes(q) ||
+        (o.buyerInvoiceNo || o.invoiceNumber || '').toLowerCase().includes(q) ||
+        orderPhones.toLowerCase().includes(q) ||
+        (qDigits.length >= 3 && orderPhones.replace(/\D/g, '').includes(qDigits)) ||
+        (o.subOrders || []).some(
+          (s) =>
+            (s.subOrderId || '').toLowerCase().includes(q) ||
+            (s.buyerInvoiceNo || s.invoiceNumber || '').toLowerCase().includes(q) ||
+            (s.vendorInvoiceNo || '').toLowerCase().includes(q) ||
+            (s.ocnNumber || '').toLowerCase().includes(q) ||
+            (s.debitNoteNumber || '').toLowerCase().includes(q)
         )
       );
     });
@@ -2648,6 +2664,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   Icon: FileText,
                 },
                 {
+                  id: 'buyers' as SuperTab,
+                  label: 'Buyers & Ledger',
+                  Icon: Users,
+                },
+                {
                   id: 'commissions' as SuperTab,
                   label: 'Payouts & Settlements',
                   Icon: BadgeIndianRupee,
@@ -3051,6 +3072,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                             DN: {sub.debitNoteNumber}
                                           </span>
                                         )}
+                                      {sub.status === 'Cancelled' &&
+                                        sub.ocnNumber && (
+                                          <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700/70 text-amber-200">
+                                            OCN: {sub.ocnNumber}
+                                          </span>
+                                        )}
                                       {sub.holdVideoForClaim && (
                                         <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800">
                                           Claim Hold Active
@@ -3165,6 +3192,34 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         >
                                           <Download className="w-3 h-3" />
                                           <span>Download Debit Note (PDF)</span>
+                                        </button>
+                                      )}
+                                    {sub.status === 'Cancelled' &&
+                                      sub.ocnNumber && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            try {
+                                              await generateOcnPDF({
+                                                subOrder: sub,
+                                                masterOrder: order,
+                                                settings,
+                                              });
+                                              onShowToast(
+                                                `Downloaded OCN PDF (${sub.ocnNumber})!`,
+                                                'success'
+                                              );
+                                            } catch {
+                                              onShowToast(
+                                                'Could not generate OCN PDF.',
+                                                'error'
+                                              );
+                                            }
+                                          }}
+                                          className="h-7 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Download className="w-3 h-3" />
+                                          <span>Download OCN (PDF)</span>
                                         </button>
                                       )}
                                     {enablePackagingVideo && sub.packingVideoUrl && (
@@ -3594,172 +3649,6 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         {/* ==================== TAB 3: ALL MASTER ORDERS, SUB-ORDERS & RTO ==================== */}
         {activeTab === 'orders' && (
           <div className="space-y-4">
-            {/* Monthly / Date-Range Bulk Buyer Tax Invoices Export & Print Bar */}
-            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
-              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-                <div className="flex items-start gap-2.5">
-                  <div className="w-9 h-9 rounded-xl bg-neutral-800 border border-neutral-700 flex items-center justify-center shrink-0">
-                    <Receipt className="w-4 h-4 text-[#E85D1A]" />
-                  </div>
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-extrabold text-white">
-                        Monthly Buyer Bills Export / Print
-                      </h3>
-                      <span
-                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
-                          monthlyConfirmedBuyerBills.length > 0
-                            ? 'bg-emerald-950/70 border-emerald-800/60 text-emerald-300'
-                            : 'bg-amber-950/80 border-amber-700/60 text-amber-300'
-                        }`}
-                      >
-                        {monthlyConfirmedBuyerBills.length} Confirmed Buyer{' '}
-                        {monthlyConfirmedBuyerBills.length === 1
-                          ? 'Invoice'
-                          : 'Invoices'}
-                        {monthlyConfirmedBuyerBills.length > 0
-                          ? ` · Total: ${formatRupees(monthlyConfirmedBillsTotal)}`
-                          : ''}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-neutral-400 mt-0.5">
-                      Bulk-export or print all confirmed GST Buyer Tax Invoices (
-                      <span className="font-mono text-neutral-300">
-                        HH/2627/...
-                      </span>
-                      ) for{' '}
-                      <strong className="text-neutral-200">
-                        {bulkBillsPeriodLabel}
-                      </strong>{' '}
-                      (1 bill per A4 page, sequential GST order).
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={
-                      bulkBillsBusy !== null ||
-                      monthlyConfirmedBuyerBills.length === 0
-                    }
-                    onClick={() => void handleBulkBuyerBillsAction('download')}
-                    className="h-9 px-3.5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer"
-                  >
-                    {bulkBillsBusy === 'download' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Download className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {bulkBillsBusy === 'download'
-                        ? 'Generating Combined PDF...'
-                        : 'Download All Month Bills (Combined PDF)'}
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={
-                      bulkBillsBusy !== null ||
-                      monthlyConfirmedBuyerBills.length === 0
-                    }
-                    onClick={() => void handleBulkBuyerBillsAction('print')}
-                    className="h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-neutral-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
-                  >
-                    {bulkBillsBusy === 'print' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Printer className="w-3.5 h-3.5 text-[#E85D1A]" />
-                    )}
-                    <span>
-                      {bulkBillsBusy === 'print'
-                        ? 'Preparing Print...'
-                        : 'Print Month Bills'}
-                    </span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-end gap-2.5 pt-2 border-t border-neutral-800/80">
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="admin-bulk-bills-month"
-                    className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-400 inline-flex items-center gap-1"
-                  >
-                    <Calendar className="w-3 h-3 text-[#E85D1A]" />
-                    <span>Select Month</span>
-                  </label>
-                  <input
-                    id="admin-bulk-bills-month"
-                    type="month"
-                    value={bulkBillsMonth}
-                    onChange={(e) => {
-                      setBulkBillsMonth(e.target.value);
-                      if (bulkBillsFromDate || bulkBillsToDate) {
-                        setBulkBillsFromDate('');
-                        setBulkBillsToDate('');
-                      }
-                    }}
-                    className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white focus:outline-none focus:border-[#E85D1A]"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="admin-bulk-bills-from"
-                    className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-400"
-                  >
-                    From Date (Optional)
-                  </label>
-                  <input
-                    id="admin-bulk-bills-from"
-                    type="date"
-                    value={bulkBillsFromDate}
-                    onChange={(e) => setBulkBillsFromDate(e.target.value)}
-                    className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white focus:outline-none focus:border-[#E85D1A]"
-                  />
-                </div>
-
-                <div className="flex flex-col gap-1">
-                  <label
-                    htmlFor="admin-bulk-bills-to"
-                    className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-400"
-                  >
-                    To Date (Optional)
-                  </label>
-                  <input
-                    id="admin-bulk-bills-to"
-                    type="date"
-                    value={bulkBillsToDate}
-                    onChange={(e) => setBulkBillsToDate(e.target.value)}
-                    className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white focus:outline-none focus:border-[#E85D1A]"
-                  />
-                </div>
-
-                {(bulkBillsFromDate || bulkBillsToDate) && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBulkBillsFromDate('');
-                      setBulkBillsToDate('');
-                    }}
-                    className="h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-bold text-neutral-200 transition cursor-pointer"
-                  >
-                    Reset to Month
-                  </button>
-                )}
-
-                {monthlyConfirmedBuyerBills.length === 0 && (
-                  <p className="text-[11px] font-semibold text-amber-300 bg-amber-950/80 border border-amber-700/60 px-3 py-1.5 rounded-xl ml-auto">
-                    No confirmed Buyer Tax Invoices found for{' '}
-                    {bulkBillsPeriodLabel} (unconfirmed &amp; cancelled orders
-                    are excluded).
-                  </p>
-                )}
-              </div>
-            </div>
-
             {/* Quick Status Filter Pills (Default: All Orders, Newest First) */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
@@ -4256,6 +4145,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase">
                                           {sub.cancellationReason || 'Cancelled'}
                                         </span>
+                                        {sub.ocnNumber && (
+                                          <span className="ml-2 px-2 py-0.5 rounded bg-amber-950 border border-amber-700/70 text-amber-200 text-[10px] font-mono font-bold">
+                                            OCN: {sub.ocnNumber}
+                                          </span>
+                                        )}
                                         {Number(
                                           sub.advanceAllocated ??
                                             sub.advancePaid ??
@@ -4617,6 +4511,34 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         >
                                           <Download className="w-3 h-3" />
                                           <span>Download Debit Note (PDF)</span>
+                                        </button>
+                                      )}
+                                    {sub.status === 'Cancelled' &&
+                                      sub.ocnNumber && (
+                                        <button
+                                          type="button"
+                                          onClick={async () => {
+                                            try {
+                                              await generateOcnPDF({
+                                                subOrder: sub,
+                                                masterOrder: order,
+                                                settings,
+                                              });
+                                              onShowToast(
+                                                `Downloaded OCN PDF (${sub.ocnNumber})!`,
+                                                'success'
+                                              );
+                                            } catch {
+                                              onShowToast(
+                                                'Could not generate OCN PDF.',
+                                                'error'
+                                              );
+                                            }
+                                          }}
+                                          className="h-7 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Download className="w-3 h-3" />
+                                          <span>Download OCN (PDF)</span>
                                         </button>
                                       )}
                                     <button
@@ -5044,13 +4966,194 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           </div>
         )}
 
-        {/* ==================== TAB 3A: DATE-WISE BILLS & TAX INVOICES ==================== */}
+        {/* ==================== TAB 3A: DATE-WISE BILLS & TAX INVOICES + MONTHLY BULK BUYER BILLS ==================== */}
         {activeTab === 'bills' && (
-          <BillsInvoicesTab
-            mode="admin"
+          <div className="space-y-4">
+            {/* Monthly / Date-Range Bulk Buyer Tax Invoices Export & Print Bar (Moved here from Orders tab) */}
+            <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-neutral-800 border border-neutral-700 flex items-center justify-center shrink-0">
+                    <Receipt className="w-4 h-4 text-[#E85D1A]" />
+                  </div>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-sm font-extrabold text-white">
+                        Monthly Buyer Bills Export / Print
+                      </h3>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${
+                          monthlyConfirmedBuyerBills.length > 0
+                            ? 'bg-emerald-950/70 border-emerald-800/60 text-emerald-300'
+                            : 'bg-amber-950/80 border-amber-700/60 text-amber-300'
+                        }`}
+                      >
+                        {monthlyConfirmedBuyerBills.length} Confirmed Buyer{' '}
+                        {monthlyConfirmedBuyerBills.length === 1
+                          ? 'Invoice'
+                          : 'Invoices'}
+                        {monthlyConfirmedBuyerBills.length > 0
+                          ? ` · Total: ${formatRupees(monthlyConfirmedBillsTotal)}`
+                          : ''}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-400 mt-0.5">
+                      Bulk-export or print all confirmed GST Buyer Tax Invoices (
+                      <span className="font-mono text-neutral-300">
+                        HH/2627/...
+                      </span>
+                      ) for{' '}
+                      <strong className="text-neutral-200">
+                        {bulkBillsPeriodLabel}
+                      </strong>{' '}
+                      (1 bill per A4 page, sequential GST order).
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={
+                      bulkBillsBusy !== null ||
+                      monthlyConfirmedBuyerBills.length === 0
+                    }
+                    onClick={() => void handleBulkBuyerBillsAction('download')}
+                    className="h-9 px-3.5 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm transition cursor-pointer"
+                  >
+                    {bulkBillsBusy === 'download' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {bulkBillsBusy === 'download'
+                        ? 'Generating Combined PDF...'
+                        : 'Download All Month Bills (Combined PDF)'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={
+                      bulkBillsBusy !== null ||
+                      monthlyConfirmedBuyerBills.length === 0
+                    }
+                    onClick={() => void handleBulkBuyerBillsAction('print')}
+                    className="h-9 px-3.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-neutral-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-extrabold inline-flex items-center gap-1.5 transition cursor-pointer"
+                  >
+                    {bulkBillsBusy === 'print' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Printer className="w-3.5 h-3.5 text-[#E85D1A]" />
+                    )}
+                    <span>
+                      {bulkBillsBusy === 'print'
+                        ? 'Preparing Print...'
+                        : 'Print Month Bills'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-end gap-2.5 pt-2 border-t border-neutral-800/80">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="admin-bulk-bills-month"
+                    className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-400 inline-flex items-center gap-1"
+                  >
+                    <Calendar className="w-3 h-3 text-[#E85D1A]" />
+                    <span>Select Month</span>
+                  </label>
+                  <input
+                    id="admin-bulk-bills-month"
+                    type="month"
+                    value={bulkBillsMonth}
+                    onChange={(e) => {
+                      setBulkBillsMonth(e.target.value);
+                      if (bulkBillsFromDate || bulkBillsToDate) {
+                        setBulkBillsFromDate('');
+                        setBulkBillsToDate('');
+                      }
+                    }}
+                    className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="admin-bulk-bills-from"
+                    className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-400"
+                  >
+                    From Date (Optional)
+                  </label>
+                  <input
+                    id="admin-bulk-bills-from"
+                    type="date"
+                    value={bulkBillsFromDate}
+                    onChange={(e) => setBulkBillsFromDate(e.target.value)}
+                    className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
+
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="admin-bulk-bills-to"
+                    className="text-[10.5px] font-bold uppercase tracking-wide text-neutral-400"
+                  >
+                    To Date (Optional)
+                  </label>
+                  <input
+                    id="admin-bulk-bills-to"
+                    type="date"
+                    value={bulkBillsToDate}
+                    onChange={(e) => setBulkBillsToDate(e.target.value)}
+                    className="h-9 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs font-semibold text-white focus:outline-none focus:border-[#E85D1A]"
+                  />
+                </div>
+
+                {(bulkBillsFromDate || bulkBillsToDate) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBulkBillsFromDate('');
+                      setBulkBillsToDate('');
+                    }}
+                    className="h-9 px-3 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-xs font-bold text-neutral-200 transition cursor-pointer"
+                  >
+                    Reset to Month
+                  </button>
+                )}
+
+                {monthlyConfirmedBuyerBills.length === 0 && (
+                  <p className="text-[11px] font-semibold text-amber-300 bg-amber-950/80 border border-amber-700/60 px-3 py-1.5 rounded-xl ml-auto">
+                    No confirmed Buyer Tax Invoices found for{' '}
+                    {bulkBillsPeriodLabel} (unconfirmed &amp; cancelled orders
+                    are excluded).
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <BillsInvoicesTab
+              mode="admin"
+              orders={orders}
+              vendors={vendors}
+              products={products}
+              settings={settings}
+              onViewOrder={(subOrderId, masterOrderId) => {
+                setOrderSearch(subOrderId || masterOrderId);
+                setActiveTab('orders');
+              }}
+              onShowToast={onShowToast}
+            />
+          </div>
+        )}
+
+        {/* ==================== TAB 3A-2: BUYERS DIRECTORY, INSTANT LOOKUP & TALLY LEDGER ==================== */}
+        {activeTab === 'buyers' && (
+          <BuyersLedgerTab
             orders={orders}
-            vendors={vendors}
-            products={products}
             settings={settings}
             onViewOrder={(subOrderId, masterOrderId) => {
               setOrderSearch(subOrderId || masterOrderId);
@@ -8297,6 +8400,11 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     id: 'bills' as SuperTab,
                     label: 'Bills & Invoices',
                     Icon: FileText,
+                  },
+                  {
+                    id: 'buyers' as SuperTab,
+                    label: 'Buyers & Ledger',
+                    Icon: Users,
                   },
                   {
                     id: 'commissions' as SuperTab,

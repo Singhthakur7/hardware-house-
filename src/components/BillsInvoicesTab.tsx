@@ -26,6 +26,7 @@ import {
   formatVendorSelfBillingInvoiceNo,
   generateInvoicePDF,
   generateInvoiceToVendorPDF,
+  generateOcnPDF,
   generateRtoDebitNotePDF,
 } from '../services/invoiceService';
 import { formatRupees } from '../services/storeService';
@@ -70,6 +71,9 @@ interface InvoiceRowEntry {
   isVoided: boolean;
   debitNoteNumber?: string;
   debitNoteAmount: number;
+  ocnNumber?: string;
+  ocnCancelledValue?: number;
+  isOcnOnly?: boolean;
   masterOrder: Order;
   subOrder: VendorSubOrder;
   splitIdx: number;
@@ -100,6 +104,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [vendorFilter, setVendorFilter] = useState('all');
   const [debitNotesOnly, setDebitNotesOnly] = useState(false);
+  const [ocnOnly, setOcnOnly] = useState(false);
 
   const productGstMap = useMemo(() => buildProductGstMap(products), [products]);
 
@@ -135,7 +140,71 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
         const realVendorInvNo = String(
           sub.vendorInvoiceNo || sub.invoiceSnapshot?.vendorInvoiceNo || ''
         ).trim();
-        if (isPendingUnconfirmed || (!realBuyerInvNo && !realVendorInvNo)) {
+        const realOcnNo = String(
+          sub.ocnNumber ||
+            (sub.invoiceSnapshot as { ocnNumber?: string } | undefined)
+              ?.ocnNumber ||
+            ''
+        ).trim();
+
+        // Admin-only: include Pre-Invoice Cancelled OCN entries (STRICTLY hidden from Vendor Portal)
+        if (!realBuyerInvNo && !realVendorInvNo) {
+          if (isAdmin && sub.status === 'Cancelled' && realOcnNo) {
+            const rawOcnDate = new Date(
+              sub.ocnDate || sub.createdAt || masterOrder.createdAt
+            );
+            const safeOcnDate = Number.isNaN(rawOcnDate.getTime())
+              ? new Date()
+              : rawOcnDate;
+            const vCode = (sub.vendorCode || 'V001').toUpperCase();
+            const itemsVal = (sub.items || []).reduce(
+              (s, it) =>
+                s +
+                Number(it.unitPrice ?? it.price ?? 0) *
+                  Math.max(1, Number(it.qty ?? it.quantity ?? 1)),
+              0
+            );
+            const cancelledVal =
+              Number(sub.grandTotal || 0) > 0
+                ? Number(sub.grandTotal)
+                : roundCurrency(itemsVal + Number(sub.deliveryCharge || 0));
+
+            list.push({
+              key: `${masterOrder.id}-${sub.subOrderId}-ocn-${idx}`,
+              dateKey: toIsoDate(safeOcnDate),
+              dateLabel: safeOcnDate.toLocaleDateString('en-IN', {
+                day: '2-digit',
+                month: 'short',
+                year: 'numeric',
+              }),
+              createdAtMs: safeOcnDate.getTime(),
+              vendorInvoiceNo: '',
+              buyerInvoiceNo: '',
+              subOrderId: sub.subOrderId,
+              poRefNo: sub.poRefNo || '—',
+              vendorId: sub.vendorId,
+              vendorCode: vCode,
+              vendorName: sub.vendorName || 'Vendor',
+              customerName: masterOrder.customerName,
+              status: 'Cancelled (OCN)',
+              taxableValue: 0,
+              gstAmount: 0,
+              netPayableVendorTp: 0,
+              buyerTotalInr: 0,
+              isVoided: true,
+              debitNoteNumber: undefined,
+              debitNoteAmount: 0,
+              ocnNumber: realOcnNo,
+              ocnCancelledValue: cancelledVal,
+              isOcnOnly: true,
+              masterOrder,
+              subOrder: sub,
+              splitIdx: idx + 1,
+            });
+          }
+          return;
+        }
+        if (isPendingUnconfirmed) {
           return;
         }
 
@@ -322,9 +391,10 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
       }
 
       if (debitNotesOnly && !row.debitNoteNumber) return false;
+      if (isAdmin && ocnOnly && !row.ocnNumber) return false;
 
       if (q) {
-        const hay = `${row.vendorInvoiceNo} ${row.buyerInvoiceNo} ${row.subOrderId} ${row.poRefNo} ${row.vendorCode} ${row.vendorName} ${row.debitNoteNumber || ''}`.toLowerCase();
+        const hay = `${row.vendorInvoiceNo} ${row.buyerInvoiceNo} ${row.subOrderId} ${row.poRefNo} ${row.vendorCode} ${row.vendorName} ${row.customerName} ${row.masterOrder.customerShopName || ''} ${row.masterOrder.customerPhone || row.masterOrder.phone || ''} ${row.debitNoteNumber || ''} ${isAdmin ? row.ocnNumber || '' : ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
@@ -335,6 +405,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
     isAdmin,
     vendorFilter,
     debitNotesOnly,
+    ocnOnly,
     preset,
     customFrom,
     customTo,
@@ -344,6 +415,12 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
   const debitNotesCount = useMemo(
     () => allInvoiceRows.filter((r) => Boolean(r.debitNoteNumber)).length,
     [allInvoiceRows]
+  );
+
+  const ocnCount = useMemo(
+    () =>
+      isAdmin ? allInvoiceRows.filter((r) => Boolean(r.ocnNumber)).length : 0,
+    [allInvoiceRows, isAdmin]
   );
 
   // Group filtered rows by Date (descending)
@@ -470,6 +547,108 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
     }
   };
 
+  const handleDownloadOcn = async (row: InvoiceRowEntry) => {
+    if (!isAdmin || !row.ocnNumber) return;
+    try {
+      await generateOcnPDF({
+        subOrder: row.subOrder,
+        masterOrder: row.masterOrder,
+        settings,
+      });
+      onShowToast(`Downloaded OCN PDF (${row.ocnNumber})`, 'success');
+    } catch {
+      onShowToast('Could not generate OCN PDF. Please try again.', 'error');
+    }
+  };
+
+  const handleExportSalesLedgerCsv = () => {
+    if (!isAdmin) return;
+    if (filteredRows.length === 0) {
+      onShowToast('No rows available to export for the selected filter.', 'info');
+      return;
+    }
+    const esc = (v: unknown) => {
+      const s = String(v ?? '').replace(/\r?\n/g, ' ').trim();
+      return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    };
+    const headers = [
+      'Date',
+      'Voucher Type',
+      'Buyer Tax Invoice No',
+      'Vendor Purchase Invoice No',
+      'Debit Note No',
+      'OCN No',
+      'Master Order ID',
+      'Sub-Order ID',
+      'PO Ref',
+      'Buyer Name',
+      'Buyer Shop',
+      'Buyer Phone',
+      'Buyer GSTIN',
+      'Vendor Code',
+      'Vendor Name',
+      'Status',
+      'Taxable Value (Excl GST)',
+      'GST Amount',
+      'Vendor Payable (TP)',
+      'Debit Note Amount',
+      'Buyer Total (INR)',
+      'OCN Cancelled Value',
+    ];
+    const csvLines = [
+      headers.map(esc).join(','),
+      ...filteredRows.map((row) => {
+        const voucherType = row.isOcnOnly
+          ? 'OCN (Pre-Invoice Cancelled)'
+          : row.debitNoteNumber
+          ? 'Tax Invoice + Debit Note'
+          : 'Tax Invoice';
+        return [
+          row.dateKey,
+          voucherType,
+          row.buyerInvoiceNo || '',
+          row.vendorInvoiceNo || '',
+          row.debitNoteNumber || '',
+          row.ocnNumber || '',
+          row.masterOrder.id,
+          row.subOrderId,
+          row.poRefNo || '',
+          row.masterOrder.customerName || '',
+          row.masterOrder.customerShopName || '',
+          row.masterOrder.customerPhone || row.masterOrder.phone || row.masterOrder.mobile || '',
+          row.subOrder.buyerGstin || row.masterOrder.buyerGstin || '',
+          row.vendorCode,
+          row.vendorName,
+          row.status,
+          row.taxableValue.toFixed(2),
+          row.gstAmount.toFixed(2),
+          row.netPayableVendorTp.toFixed(2),
+          row.debitNoteAmount.toFixed(2),
+          row.buyerTotalInr.toFixed(2),
+          Number(row.ocnCancelledValue || 0).toFixed(2),
+        ]
+          .map(esc)
+          .join(',');
+      }),
+    ];
+    const bom = '\uFEFF';
+    const blob = new Blob([bom + csvLines.join('\r\n')], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `HardwareHouse-Sales-Ledger-${toIsoDate(new Date())}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onShowToast(
+      `Exported ${filteredRows.length} ledger row(s) as Tally-ready CSV!`,
+      'success'
+    );
+  };
+
   const cardSurface = isAdmin
     ? 'bg-neutral-900 border border-neutral-800 text-neutral-100'
     : 'bg-white border border-neutral-200 text-neutral-900';
@@ -589,7 +768,10 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           ))}
           <button
             type="button"
-            onClick={() => setDebitNotesOnly((prev) => !prev)}
+            onClick={() => {
+              setDebitNotesOnly((prev) => !prev);
+              setOcnOnly(false);
+            }}
             className={`h-8 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
               debitNotesOnly
                 ? 'bg-rose-600 text-white shadow-xs'
@@ -600,6 +782,32 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           >
             Debit Notes ({debitNotesCount})
           </button>
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => {
+                setOcnOnly((prev) => !prev);
+                setDebitNotesOnly(false);
+              }}
+              className={`h-8 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+                ocnOnly
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'bg-amber-950/70 border border-amber-700/80 text-amber-200 hover:bg-amber-900/70'
+              }`}
+            >
+              OCNs ({ocnCount})
+            </button>
+          )}
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={handleExportSalesLedgerCsv}
+              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold inline-flex items-center gap-1.5 ml-auto cursor-pointer shadow-xs"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Sales / Order Ledger (CSV)</span>
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -736,20 +944,31 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         {isAdmin ? (
-                          <div className="space-y-0.5">
-                            <p className="font-mono font-extrabold text-[#E85D1A] break-all">
-                              <span className="font-sans text-[10px] font-bold uppercase text-neutral-400 mr-1">
-                                Vendor:
+                          row.isOcnOnly && row.ocnNumber ? (
+                            <div className="space-y-0.5">
+                              <span className="inline-block px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/40 text-amber-300 font-mono text-[11px] font-extrabold">
+                                OCN: {row.ocnNumber}
                               </span>
-                              {row.vendorInvoiceNo}
-                            </p>
-                            <p className="font-mono text-[11px] font-bold text-sky-400 break-all">
-                              <span className="font-sans text-[10px] font-bold uppercase text-neutral-400 mr-1">
-                                Buyer:
-                              </span>
-                              {row.buyerInvoiceNo}
-                            </p>
-                          </div>
+                              <p className="text-[10px] text-neutral-400">
+                                Cancelled before invoicing (₹0 GST Invoice)
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="space-y-0.5">
+                              <p className="font-mono font-extrabold text-[#E85D1A] break-all">
+                                <span className="font-sans text-[10px] font-bold uppercase text-neutral-400 mr-1">
+                                  Vendor:
+                                </span>
+                                {row.vendorInvoiceNo}
+                              </p>
+                              <p className="font-mono text-[11px] font-bold text-sky-400 break-all">
+                                <span className="font-sans text-[10px] font-bold uppercase text-neutral-400 mr-1">
+                                  Buyer:
+                                </span>
+                                {row.buyerInvoiceNo}
+                              </p>
+                            </div>
+                          )
                         ) : (
                           <p className="font-mono font-extrabold text-[#E85D1A] break-all">
                             {row.vendorInvoiceNo}
@@ -852,33 +1071,46 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                     )}
 
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadVendorInvoice(row)}
-                        className="flex-1 h-9 px-3 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>
-                          {isAdmin ? 'Vendor PDF' : 'Vendor Bill PDF'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDownloadBuyerInvoice(row)}
-                        className="flex-1 h-9 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        <span>Buyer Tax Invoice</span>
-                      </button>
-                      {row.debitNoteNumber && (
+                      {isAdmin && row.isOcnOnly && row.ocnNumber ? (
                         <button
                           type="button"
-                          onClick={() => handleDownloadDebitNote(row)}
-                          className="flex-1 h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          onClick={() => handleDownloadOcn(row)}
+                          className="flex-1 h-9 px-3 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Download className="w-3.5 h-3.5" />
-                          <span>Debit Note PDF</span>
+                          <span>Download OCN (PDF)</span>
                         </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadVendorInvoice(row)}
+                            className="flex-1 h-9 px-3 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>
+                              {isAdmin ? 'Vendor PDF' : 'Vendor Bill PDF'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadBuyerInvoice(row)}
+                            className="flex-1 h-9 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>Buyer Tax Invoice</span>
+                          </button>
+                          {row.debitNoteNumber && (
+                            <button
+                              type="button"
+                              onClick={() => handleDownloadDebitNote(row)}
+                              className="flex-1 h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <Download className="w-3.5 h-3.5" />
+                              <span>Debit Note PDF</span>
+                            </button>
+                          )}
+                        </>
                       )}
                       {isAdmin && onViewOrder && (
                         <button
@@ -956,24 +1188,35 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                         </td>
                         <td className="px-3 py-3 font-mono whitespace-nowrap">
                           {isAdmin ? (
-                            <div className="space-y-0.5">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-sans text-[10px] font-bold uppercase text-neutral-500">
-                                  Vendor:
+                            row.isOcnOnly && row.ocnNumber ? (
+                              <div className="space-y-0.5">
+                                <span className="inline-block px-2 py-0.5 rounded bg-amber-600/20 border border-amber-500/40 text-amber-300 font-extrabold text-[11px]">
+                                  OCN: {row.ocnNumber}
                                 </span>
-                                <span className="font-extrabold text-[#E85D1A]">
-                                  {row.vendorInvoiceNo}
-                                </span>
+                                <div className="font-sans text-[10px] text-neutral-400">
+                                  Pre-Invoice Cancelled (₹0 Bill)
+                                </div>
                               </div>
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-sans text-[10px] font-bold uppercase text-neutral-500">
-                                  Buyer:
-                                </span>
-                                <span className="text-[11px] font-bold text-sky-400">
-                                  {row.buyerInvoiceNo}
-                                </span>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-sans text-[10px] font-bold uppercase text-neutral-500">
+                                    Vendor:
+                                  </span>
+                                  <span className="font-extrabold text-[#E85D1A]">
+                                    {row.vendorInvoiceNo}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-sans text-[10px] font-bold uppercase text-neutral-500">
+                                    Buyer:
+                                  </span>
+                                  <span className="text-[11px] font-bold text-sky-400">
+                                    {row.buyerInvoiceNo}
+                                  </span>
+                                </div>
                               </div>
-                            </div>
+                            )
                           ) : (
                             <span className="font-extrabold text-[#E85D1A]">
                               {row.vendorInvoiceNo}
@@ -1038,31 +1281,44 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                         )}
                         <td className="px-4 py-3 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadVendorInvoice(row)}
-                              className="h-8 px-2.5 rounded-lg bg-[#E85D1A] hover:bg-[#D45012] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>{isAdmin ? 'Vendor PDF' : 'Vendor Bill'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleDownloadBuyerInvoice(row)}
-                              className="h-8 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>Buyer Tax Invoice</span>
-                            </button>
-                            {row.debitNoteNumber && (
+                            {isAdmin && row.isOcnOnly && row.ocnNumber ? (
                               <button
                                 type="button"
-                                onClick={() => handleDownloadDebitNote(row)}
-                                className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                onClick={() => handleDownloadOcn(row)}
+                                className="h-8 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
                               >
                                 <Download className="w-3 h-3" />
-                                <span>Debit Note PDF</span>
+                                <span>Download OCN (PDF)</span>
                               </button>
+                            ) : (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadVendorInvoice(row)}
+                                  className="h-8 px-2.5 rounded-lg bg-[#E85D1A] hover:bg-[#D45012] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>{isAdmin ? 'Vendor PDF' : 'Vendor Bill'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadBuyerInvoice(row)}
+                                  className="h-8 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Download className="w-3 h-3" />
+                                  <span>Buyer Tax Invoice</span>
+                                </button>
+                                {row.debitNoteNumber && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadDebitNote(row)}
+                                    className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <Download className="w-3 h-3" />
+                                    <span>Debit Note PDF</span>
+                                  </button>
+                                )}
+                              </>
                             )}
                             {isAdmin && onViewOrder && (
                               <button

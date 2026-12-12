@@ -437,8 +437,11 @@ export interface VendorSubOrder {
   adminCommissionAmount?: number;
   vendorNetPayout?: number;
   rtoReason?: string;
-  debitNoteNumber?: string; // e.g. "HH-DN/2627/00001" (generated ONLY on RTO Delivered)
+  debitNoteNumber?: string; // e.g. "HH-DN/V001/2627/00001" (generated ONLY on RTO Delivered or Pre-Dispatch Cancel after Invoice)
   debitNoteDate?: string;
+  ocnNumber?: string; // e.g. "OCN/2627/00001" (generated ONLY on Pre-Invoice Cancellation; hidden from Vendor Portal)
+  ocnDate?: string;
+  cancelledBy?: 'buyer' | 'vendor' | 'admin';
   cancellationReason?: string;
   stockConfirmed?: boolean;
   stockConfirmedAt?: string;

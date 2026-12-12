@@ -276,6 +276,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   );
   const [rtoCustomReason, setRtoCustomReason] = useState('');
   const [restockingSubId, setRestockingSubId] = useState<string | null>(null);
+  const [vendorCancelTarget, setVendorCancelTarget] = useState<{
+    masterOrderId: string;
+    subOrderId: string;
+  } | null>(null);
+  const [vendorCancelReason, setVendorCancelReason] = useState('Out of Stock');
+  const [vendorCancelSubmitting, setVendorCancelSubmitting] = useState(false);
 
   // Video upload progress by subOrderId
   const [videoUploadingMap, setVideoUploadingMap] = useState<
@@ -2519,20 +2525,41 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               Calculated on Your Base Price
                             </p>
                           </div>
-                          {!isStockConfirmed && !isDispatchedOrDone && onConfirmSubOrderStock && (
-                            <button
-                              type="button"
-                              disabled={isConfirmingStock}
-                              onClick={handleConfirmStockClick}
-                              className="h-9 px-4 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
-                            >
-                              <Package className="w-3.5 h-3.5" />
-                              <span>
-                                {isConfirmingStock
-                                  ? 'Confirming Stock...'
-                                  : 'Confirm Stock / Accept Order'}
-                              </span>
-                            </button>
+                          {!isStockConfirmed && !isSubCancelled && !isDispatchedOrDone && (
+                            <div className="flex flex-wrap items-center justify-end gap-2">
+                              {onConfirmSubOrderStock && (
+                                <button
+                                  type="button"
+                                  disabled={isConfirmingStock}
+                                  onClick={handleConfirmStockClick}
+                                  className="h-9 px-4 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-60 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-sm cursor-pointer whitespace-nowrap"
+                                >
+                                  <Package className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isConfirmingStock
+                                      ? 'Confirming Stock...'
+                                      : 'Confirm Stock / Accept Order'}
+                                  </span>
+                                </button>
+                              )}
+                              {onUpdateSubOrderStatus && (
+                                <button
+                                  type="button"
+                                  disabled={isConfirmingStock}
+                                  onClick={() => {
+                                    setVendorCancelReason('Out of Stock');
+                                    setVendorCancelTarget({
+                                      masterOrderId: masterOrder.id,
+                                      subOrderId: subOrder.subOrderId,
+                                    });
+                                  }}
+                                  className="h-9 px-3.5 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 disabled:opacity-60 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                  <span>Cancel / Reject Order</span>
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
                       </div>
@@ -4816,6 +4843,133 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
               >
                 Got it
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Pre-Invoice Vendor Cancel / Reject Order Modal (Zero GST Invoice / Zero Payout) */}
+      {vendorCancelTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-3.5 bg-rose-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span className="text-sm font-extrabold">
+                  Cancel / Reject Un-Invoiced Order
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={vendorCancelSubmitting}
+                onClick={() => setVendorCancelTarget(null)}
+                className="w-7 h-7 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-left">
+              <div className="rounded-xl bg-slate-50 border border-slate-200 px-3.5 py-2.5 text-xs">
+                <p className="font-mono font-bold text-slate-900">
+                  Sub-Order: {vendorCancelTarget.subOrderId}
+                </p>
+                <p className="text-[11px] text-slate-600 mt-1">
+                  This order has not been invoiced yet. Cancelling marks it as{' '}
+                  <strong>Cancelled</strong> with ₹0 invoice and ₹0 payout.
+                </p>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-xs font-bold text-slate-700 block">
+                  Cancellation Reason
+                </label>
+                <div className="flex flex-wrap gap-1.5">
+                  {[
+                    'Out of Stock',
+                    'Damaged / Defective Stock',
+                    'Unable to Dispatch',
+                    'Pricing / Packaging Issue',
+                  ].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      disabled={vendorCancelSubmitting}
+                      onClick={() => setVendorCancelReason(preset)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                        vendorCancelReason === preset
+                          ? 'bg-rose-600 text-white border-rose-600'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                      }`}
+                    >
+                      {preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  value={vendorCancelReason}
+                  disabled={vendorCancelSubmitting}
+                  onChange={(e) => setVendorCancelReason(e.target.value)}
+                  placeholder="Enter reason (e.g. Out of Stock)..."
+                  maxLength={140}
+                  className="w-full h-9 px-3 rounded-xl border border-slate-200 bg-slate-50 text-xs text-slate-900 focus:outline-none focus:border-rose-500"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 pt-1">
+                <button
+                  type="button"
+                  disabled={vendorCancelSubmitting}
+                  onClick={() => setVendorCancelTarget(null)}
+                  className="h-10 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                >
+                  Keep Order
+                </button>
+                <button
+                  type="button"
+                  disabled={vendorCancelSubmitting || !onUpdateSubOrderStatus}
+                  onClick={async () => {
+                    if (!vendorCancelTarget || !onUpdateSubOrderStatus) return;
+                    setVendorCancelSubmitting(true);
+                    try {
+                      const cleanReason =
+                        vendorCancelReason.trim() || 'Cancelled by Seller (Out of Stock)';
+                      await onUpdateSubOrderStatus(
+                        vendorCancelTarget.masterOrderId,
+                        vendorCancelTarget.subOrderId,
+                        'Cancelled',
+                        cleanReason
+                      );
+                      setLocalConfirmedSubOrders((prev) => ({
+                        ...prev,
+                        [vendorCancelTarget.subOrderId]: {
+                          status: 'Cancelled',
+                          cancellationReason: cleanReason,
+                          vendorNetPayout: 0,
+                        },
+                      }));
+                      onShowToast(
+                        `Order ${vendorCancelTarget.subOrderId} marked Cancelled (₹0 invoice / ₹0 payout).`,
+                        'info'
+                      );
+                      setVendorCancelTarget(null);
+                    } catch (err) {
+                      onShowToast(
+                        err instanceof Error
+                          ? err.message
+                          : 'Could not cancel this order. Please try again.',
+                        'error'
+                      );
+                    } finally {
+                      setVendorCancelSubmitting(false);
+                    }
+                  }}
+                  className="h-10 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  {vendorCancelSubmitting ? 'Cancelling...' : 'Confirm Cancel'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

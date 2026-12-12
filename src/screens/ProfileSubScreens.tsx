@@ -40,6 +40,7 @@ import {
 import {
   ensureSubOrderInvoiceSnapshot,
   generateInvoicePDF,
+  generateOcnPDF,
 } from '../services/invoiceService';
 import {
   isOrderItemAvailable,
@@ -78,6 +79,8 @@ interface ProfileSubScreensProps {
     hadIssuedInvoice: boolean;
     debitNoteNumber?: string;
     debitNoteDate?: string;
+    ocnNumber?: string;
+    ocnDate?: string;
   }>;
   onShowToast: (text: string, type?: 'success' | 'info' | 'error') => void;
 }
@@ -161,13 +164,15 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
           : cancelCustomReason.trim()
           ? `${cancelReasonPreset} — ${cancelCustomReason.trim()}`
           : cancelReasonPreset;
-      await onCancelSubOrder({
+      const res = await onCancelSubOrder({
         masterOrderId: cancelTarget.masterOrderId,
         subOrderId: cancelTarget.subOrderId,
         reason: chosenReason,
       });
       onShowToast(
-        cancelTarget.hasAdvancePaid
+        res?.ocnNumber
+          ? `Shipment ${cancelTarget.subOrderId} cancelled · OCN ${res.ocnNumber} generated.`
+          : cancelTarget.hasAdvancePaid
           ? `Shipment ${cancelTarget.subOrderId} cancelled. Advance refund marked pending.`
           : `Shipment ${cancelTarget.subOrderId} cancelled successfully.`,
         'info'
@@ -381,7 +386,12 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                                       </span>
                                       {isSubCancelled && (
                                         <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 text-[10px] font-extrabold">
-                                          {sub.cancellationReason || 'Cancelled by Buyer'}
+                                          Order Cancelled
+                                        </span>
+                                      )}
+                                      {isSubCancelled && sub.ocnNumber && (
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-100 border border-amber-300 text-amber-900 font-mono text-[10px] font-extrabold">
+                                          OCN: {sub.ocnNumber}
                                         </span>
                                       )}
                                       {isSubCancelled && subAdvancePaid > 0 && (
@@ -391,23 +401,64 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                                       )}
                                     </div>
                                     <span className="block text-[10.5px] font-mono text-slate-600">
-                                      Invoice:{' '}
                                       {isSubCancelled ? (
-                                        <span className="font-bold text-rose-700">
-                                          Cancelled
-                                        </span>
-                                      ) : assignedSubInv ? (
-                                        assignedSubInv
+                                        <>
+                                          {sub.ocnNumber ? (
+                                            <span className="font-bold text-amber-800">
+                                              OCN: {sub.ocnNumber}
+                                            </span>
+                                          ) : (
+                                            <span className="font-bold text-rose-700">
+                                              Cancelled
+                                            </span>
+                                          )}
+                                          {sub.cancellationReason
+                                            ? ` · ${sub.cancellationReason}`
+                                            : ''}
+                                        </>
                                       ) : (
-                                        <span className="font-bold text-amber-700">
-                                          Invoice Pending
-                                        </span>
+                                        <>
+                                          Invoice:{' '}
+                                          {assignedSubInv ? (
+                                            assignedSubInv
+                                          ) : (
+                                            <span className="font-bold text-amber-700">
+                                              Invoice Pending
+                                            </span>
+                                          )}
+                                        </>
                                       )}{' '}
                                       · Shipment #{sIdx + 1} · Fulfilled by{' '}
                                       {settings.storeName || 'Hardware House'}
                                     </span>
                                   </div>
-                                  {!isSubCancelled && (
+                                  {isSubCancelled && sub.ocnNumber ? (
+                                    <button
+                                      type="button"
+                                      onClick={async () => {
+                                        try {
+                                          await generateOcnPDF({
+                                            subOrder: sub,
+                                            masterOrder: order,
+                                            settings,
+                                          });
+                                          onShowToast(
+                                            `Downloaded OCN PDF (${sub.ocnNumber})!`,
+                                            'success'
+                                          );
+                                        } catch {
+                                          onShowToast(
+                                            'Could not download OCN PDF. Please try again.',
+                                            'error'
+                                          );
+                                        }
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 active:scale-95 transition cursor-pointer"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>Download OCN (PDF)</span>
+                                    </button>
+                                  ) : !isSubCancelled ? (
                                     <button
                                       type="button"
                                       disabled={!subSnap}
@@ -433,7 +484,7 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                                           : 'Invoice Pending'}
                                       </span>
                                     </button>
-                                  )}
+                                  ) : null}
                                 </div>
                                 <OrderTrackingTimeline
                                   status={sub.status}
