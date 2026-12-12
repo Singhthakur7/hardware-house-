@@ -34,7 +34,6 @@ import {
   openExternalSafe,
 } from '../services/storeService';
 import {
-  buildMasterOrderCombinedSnapshot,
   ensureSubOrderInvoiceSnapshot,
   generateInvoicePDF,
 } from '../services/invoiceService';
@@ -457,39 +456,52 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                               : 'Invoice Pending'}
                           </span>
                         </button>
-                        <button
-                          type="button"
-                          disabled={!orderHasConfirmedInvoice}
-                          title={
-                            orderHasConfirmedInvoice
-                              ? 'Download Tax Invoice PDF'
-                              : 'Tax Invoice will be available once stock is confirmed'
-                          }
-                          onClick={() => {
-                            if (!orderHasConfirmedInvoice) return;
-                            const snap =
-                              subOrders.length === 1
-                                ? ensureSubOrderInvoiceSnapshot(
-                                    subOrders[0],
-                                    order,
-                                    settings,
-                                    1
+                        {orderHasConfirmedInvoice ? (
+                          <button
+                            type="button"
+                            title="Download GST Tax Invoice PDF"
+                            onClick={() => {
+                              const confirmedSubs = subOrders.filter((s) => {
+                                const isPending =
+                                  !s.stockConfirmed &&
+                                  (s.status === 'New Order' || !s.status);
+                                return (
+                                  !isPending &&
+                                  Boolean(
+                                    String(
+                                      s.buyerInvoiceNo || s.invoiceNumber || ''
+                                    ).trim()
                                   )
-                                : buildMasterOrderCombinedSnapshot(
-                                    order,
-                                    settings
-                                  );
-                            generateInvoicePDF(snap);
-                            onShowToast(
-                              `Downloaded ${snap.invoiceNumber} PDF!`,
-                              'success'
-                            );
-                          }}
-                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E85D1A] disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold active:scale-95 transition"
-                        >
-                          <Download className="w-3.5 h-3.5" />
-                          <span>PDF</span>
-                        </button>
+                                );
+                              });
+                              if (confirmedSubs.length === 0) return;
+                              confirmedSubs.forEach((s, idx) => {
+                                const snap = ensureSubOrderInvoiceSnapshot(
+                                  s,
+                                  order,
+                                  settings,
+                                  idx + 1
+                                );
+                                if ((snap.invoiceNumber || '').trim()) {
+                                  generateInvoicePDF(snap);
+                                }
+                              });
+                              onShowToast(
+                                confirmedSubs.length === 1
+                                  ? `Downloaded ${
+                                      confirmedSubs[0].buyerInvoiceNo ||
+                                      confirmedSubs[0].invoiceNumber
+                                    } PDF!`
+                                  : `Downloaded ${confirmedSubs.length} GST Tax Invoice PDF(s)!`,
+                                'success'
+                              );
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-[#E85D1A] text-white text-xs font-bold active:scale-95 transition"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>PDF</span>
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           onClick={() =>

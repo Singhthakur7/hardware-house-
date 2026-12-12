@@ -144,6 +144,7 @@ interface VendorAdminPortalProps {
     masterOrderId: string;
     subOrderId: string;
     itemAvailabilities: Record<number, 'available' | 'not_available'>;
+    numBoxes?: number;
   }) => Promise<{
     allUnavailable: boolean;
     availableCount: number;
@@ -155,6 +156,8 @@ interface VendorAdminPortalProps {
     awbNumber?: string;
     buyerInvoiceNo?: string;
     vendorInvoiceNo?: string;
+    stockConfirmedAt?: string;
+    numBoxes?: number;
     updatedItems?: OrderItem[];
   }>;
   onUpdateVendorOrderStatus: (
@@ -1944,17 +1947,6 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       subOrder.shippingLabelUnlocked ||
                       subOrder.status !== 'New Order'
                   );
-                  const isStep2Unlocked = isStockConfirmed && !isSubCancelled;
-                  const isStep3Unlocked = isStep2Unlocked;
-                  const hasPackingVideo = Boolean(subOrder.packingVideoUrl);
-                  const isStep4Unlocked = enablePackagingVideo
-                    ? isStep2Unlocked &&
-                      (hasPackingVideo ||
-                        subOrder.status === 'Ready for Dispatch' ||
-                        subOrder.status === 'In Transit' ||
-                        subOrder.status === 'Delivered')
-                    : isStep2Unlocked;
-
                   const assignedBuyerInv =
                     isStockConfirmed && !isSubCancelled
                       ? String(
@@ -1967,6 +1959,45 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                     isStockConfirmed && !isSubCancelled
                       ? String(subOrder.vendorInvoiceNo || '').trim()
                       : '';
+                  const assignedAwb =
+                    isStockConfirmed && !isSubCancelled
+                      ? String(
+                          subOrder.awbNumber || subOrder.awbCode || ''
+                        ).trim()
+                      : '';
+                  const isStep2Unlocked =
+                    isStockConfirmed &&
+                    !isSubCancelled &&
+                    Boolean(assignedBuyerInv) &&
+                    Boolean(assignedAwb);
+                  const isStep3Unlocked = isStep2Unlocked;
+                  const isPickupChallanUnlocked =
+                    isStep2Unlocked &&
+                    (String(subOrder.status) === 'Ready for Pickup' ||
+                      subOrder.status === 'Ready for Dispatch' ||
+                      subOrder.status === 'In Transit' ||
+                      subOrder.status === 'Delivered' ||
+                      subIsRto);
+                  const hasPackingVideo = Boolean(subOrder.packingVideoUrl);
+                  const isStep4Unlocked = enablePackagingVideo
+                    ? isStep2Unlocked &&
+                      (hasPackingVideo ||
+                        String(subOrder.status) === 'Ready for Pickup' ||
+                        subOrder.status === 'Ready for Dispatch' ||
+                        subOrder.status === 'In Transit' ||
+                        subOrder.status === 'Delivered')
+                    : isStep2Unlocked;
+                  const currentBoxesForSub = Math.max(
+                    1,
+                    Math.min(
+                      999,
+                      Number(
+                        boxCountDrafts[subOrder.subOrderId] ??
+                          subOrder.numBoxes ??
+                          1
+                      ) || 1
+                    )
+                  );
                   const uploadProgress = videoUploadingMap[subOrder.subOrderId];
                   const isConfirmingStock = Boolean(
                     confirmingStockMap[subOrder.subOrderId]
@@ -2046,6 +2077,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         masterOrderId: masterOrder.id,
                         subOrderId: subOrder.subOrderId,
                         itemAvailabilities: payloadMap,
+                        numBoxes: currentBoxesForSub,
                       });
                       const confirmedStatus: SubOrderStatus =
                         res.nextStatus ||
@@ -2054,13 +2086,15 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         ...prev,
                         [subOrder.subOrderId]: {
                           stockConfirmed: true,
-                          stockConfirmedAt: new Date().toISOString(),
+                          stockConfirmedAt:
+                            res.stockConfirmedAt || new Date().toISOString(),
                           shippingLabelUnlocked: !res.allUnavailable,
                           status: confirmedStatus,
                           vendorSubtotal: res.recalculatedVendorSubtotal,
                           grandTotal: res.recalculatedGrandTotal,
                           codBalanceToCollect: res.recalculatedCodBalance,
                           awbNumber: res.awbNumber ?? subOrder.awbNumber,
+                          numBoxes: res.numBoxes ?? currentBoxesForSub,
                           invoiceNumber:
                             res.buyerInvoiceNo ?? subOrder.invoiceNumber,
                           buyerInvoiceNo:
@@ -2564,31 +2598,59 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           </p>
 
                           {!isDispatchedOrDone && onConfirmSubOrderStock && (
-                            <button
-                              type="button"
-                              disabled={isConfirmingStock}
-                              onClick={handleConfirmStockClick}
-                              className={`h-9 px-4 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                                draftAvailableCount === 0 && itemStates.length > 0
-                                  ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                                  : !isStockConfirmed || hasDraftChanges
-                                  ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-xs'
-                                  : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                              } disabled:opacity-60`}
-                            >
-                              {isConfirmingStock
-                                ? 'Confirming...'
-                                : draftAvailableCount === 0 && itemStates.length > 0
-                                ? 'Cancel Order (Out of Stock)'
-                                : isStockConfirmed && !hasDraftChanges
-                                ? 'Stock Confirmed ✓'
-                                : 'Confirm Stock & Proceed'}
-                            </button>
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {!(draftAvailableCount === 0 && itemStates.length > 0) && (
+                                <label className="inline-flex items-center gap-1.5 bg-white border border-amber-200 rounded-lg px-2.5 h-9 text-[11px] font-bold text-slate-700">
+                                  <Boxes className="w-3.5 h-3.5 text-[#E85D1A]" />
+                                  <span>Boxes:</span>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={999}
+                                    value={currentBoxesForSub}
+                                    onChange={(e) => {
+                                      const parsed = Math.max(
+                                        1,
+                                        Math.min(
+                                          999,
+                                          parseInt(e.target.value || '1', 10) || 1
+                                        )
+                                      );
+                                      setBoxCountDrafts((prev) => ({
+                                        ...prev,
+                                        [subOrder.subOrderId]: parsed,
+                                      }));
+                                    }}
+                                    className="w-12 text-center font-mono font-bold text-slate-900 focus:outline-none"
+                                  />
+                                </label>
+                              )}
+                              <button
+                                type="button"
+                                disabled={isConfirmingStock}
+                                onClick={handleConfirmStockClick}
+                                className={`h-9 px-4 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                                  draftAvailableCount === 0 && itemStates.length > 0
+                                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                                    : !isStockConfirmed || hasDraftChanges
+                                    ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-xs'
+                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                } disabled:opacity-60`}
+                              >
+                                {isConfirmingStock
+                                  ? 'Generating AWB & Invoices...'
+                                  : draftAvailableCount === 0 && itemStates.length > 0
+                                  ? 'Cancel Order (Out of Stock)'
+                                  : isStockConfirmed && !hasDraftChanges
+                                  ? 'Stock Confirmed & AWB Generated ✓'
+                                  : 'Confirm Stock & Generate AWB'}
+                              </button>
+                            </div>
                           )}
                         </div>
                       </div>
 
-                      {/* ==================== STEP 2: GENERATE & DOWNLOAD SHIPPING LABEL (AWB), PICKUP CHALLAN & INVOICES ==================== */}
+                      {/* ==================== STEP 2: DOWNLOAD AWB SHIPPING LABEL & GST INVOICES ==================== */}
                       <div
                         className={`rounded-xl border p-3.5 space-y-3 ${
                           isStep2Unlocked
@@ -2609,20 +2671,19 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                             </span>
                             <div>
                               <h4 className="text-xs font-extrabold text-slate-900">
-                                Step 2: Generate &amp; Download Shipping Label (AWB),
-                                Pickup Challan &amp; Invoices
+                                Step 2: Print AWB Shipping Label &amp; GST Invoices
                               </h4>
                               <p className="text-[11px] text-slate-500">
                                 {enablePackagingVideo
-                                  ? 'Print and paste the shipping label on your box BEFORE recording the packing video in Step 3.'
-                                  : 'Download and print the shipping label, Pickup Challan, and invoices for dispatch.'}
+                                  ? 'Paste the AWB label on the box, put Buyer Tax Invoice inside, and record the packing video before marking Ready for Pickup.'
+                                  : 'Paste the AWB Shipping Label on the box & pack Buyer Tax Invoice inside, then mark Ready for Pickup in Step 3 to unlock Pickup Challan.'}
                               </p>
                             </div>
                           </div>
                           {!isStep2Unlocked && (
                             <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg inline-flex items-center gap-1">
                               <Lock className="w-3 h-3" />
-                              Complete Step 1 First
+                              Confirm Stock &amp; Generate AWB First
                             </span>
                           )}
                         </div>
@@ -2755,38 +2816,6 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 >
                                   <Printer className="w-3.5 h-3.5" />
                                   <span>Preview Label</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={async () => {
-                                    try {
-                                      await persistBoxesIfChanged();
-                                      await generatePickupChallanPDF({
-                                        subOrder: effectiveSubOrder,
-                                        masterOrder,
-                                        settings,
-                                        courierPartners: settings.courierPartners,
-                                        mode: activeDispatchMode,
-                                        numBoxes: currentBoxes,
-                                        priceMode: 'selling',
-                                        hideBuyerPhone: true,
-                                      });
-                                      onShowToast(
-                                        `Downloaded Pickup Challan PDF (${currentBoxes} box${currentBoxes > 1 ? 'es' : ''})!`,
-                                        'success'
-                                      );
-                                    } catch {
-                                      onShowToast(
-                                        'Could not generate Pickup Challan PDF. Please try again.',
-                                        'error'
-                                      );
-                                    }
-                                  }}
-                                  className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                                >
-                                  <Download className="w-3.5 h-3.5 text-amber-400" />
-                                  <span>Pickup Challan (PDF)</span>
                                 </button>
 
                                 <button
@@ -3069,14 +3098,13 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       </div>
                       )}
 
-                      {/* ==================== FINAL STEP: MARK READY FOR DISPATCH / DISPATCHED (+ RTO & RESTOCK) ==================== */}
+                      {/* ==================== FINAL STEP: READY FOR PICKUP / GENERATE PICKUP CHALLAN & HANDOVER ==================== */}
                       {onUpdateSubOrderStatus && (
                         <div className="bg-white border border-slate-200 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                           <div className="flex items-center gap-2">
                             <span
                               className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 ${
-                                subOrder.status === 'In Transit' ||
-                                subOrder.status === 'Delivered'
+                                isPickupChallanUnlocked
                                   ? 'bg-emerald-600 text-white'
                                   : isStep4Unlocked
                                   ? 'bg-[#E85D1A] text-white'
@@ -3087,17 +3115,19 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                             </span>
                             <div>
                               <h4 className="text-xs font-extrabold text-slate-900">
-                                Step {enablePackagingVideo ? 4 : 3}: Mark Ready
-                                for Dispatch / Dispatched
+                                Step {enablePackagingVideo ? 4 : 3}: Ready for
+                                Pickup &amp; Pickup Challan
                               </h4>
                               <p className="text-[11px] text-slate-500">
                                 {isSubCancelled
-                                  ? 'Order cancelled — dispatch actions disabled.'
+                                  ? 'Order cancelled — pickup actions disabled.'
+                                  : isPickupChallanUnlocked
+                                  ? 'Pickup Challan is unlocked! Hand over parcel to courier executive and get it signed.'
                                   : isStep4Unlocked
-                                  ? 'Update handover & transit status as courier picks up the parcel.'
+                                  ? 'Click "Ready for Pickup / Generate Pickup Challan" once packed to unlock the Pickup Challan PDF.'
                                   : enablePackagingVideo
-                                  ? 'Upload the packing video in Step 3 to unlock dispatch handover.'
-                                  : 'Confirm item stock availability in Step 1 to unlock dispatch handover.'}
+                                  ? 'Upload the packing video in Step 3 to unlock Pickup Challan.'
+                                  : 'Confirm stock & generate AWB in Step 1 to unlock Pickup Challan.'}
                               </p>
                             </div>
                           </div>
@@ -3115,7 +3145,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                         'Ready for Dispatch'
                                       );
                                       onShowToast(
-                                        `Sub-Order ${subOrder.subOrderId} marked Ready for Dispatch!`,
+                                        `Sub-Order ${subOrder.subOrderId} marked Ready for Pickup — Pickup Challan unlocked!`,
                                         'success'
                                       );
                                     } catch {
@@ -3126,14 +3156,77 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                     }
                                   }}
                                   className={`h-9 px-3 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer ${
-                                    subOrder.status === 'Ready for Dispatch'
+                                    subOrder.status === 'Ready for Dispatch' ||
+                                    String(subOrder.status) === 'Ready for Pickup'
                                       ? 'bg-amber-600 text-white'
-                                      : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                      : 'bg-amber-50 text-amber-800 hover:bg-amber-100 border border-amber-200'
                                   }`}
                                 >
                                   <Package className="w-3.5 h-3.5" />
-                                  <span>Ready for Dispatch</span>
+                                  <span>
+                                    {isPickupChallanUnlocked
+                                      ? 'Ready for Pickup ✓'
+                                      : 'Ready for Pickup / Generate Pickup Challan'}
+                                  </span>
                                 </button>
+
+                                {isPickupChallanUnlocked ? (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        if (
+                                          onUpdateSubOrderBoxes &&
+                                          currentBoxesForSub !==
+                                            (subOrder.numBoxes || 1)
+                                        ) {
+                                          try {
+                                            await onUpdateSubOrderBoxes({
+                                              masterOrderId: masterOrder.id,
+                                              subOrderId: subOrder.subOrderId,
+                                              numBoxes: currentBoxesForSub,
+                                            });
+                                          } catch {
+                                            // Non-fatal
+                                          }
+                                        }
+                                        await generatePickupChallanPDF({
+                                          subOrder: {
+                                            ...subOrder,
+                                            numBoxes: currentBoxesForSub,
+                                          },
+                                          masterOrder,
+                                          settings,
+                                          courierPartners:
+                                            settings.courierPartners,
+                                          mode: activeDispatchMode,
+                                          numBoxes: currentBoxesForSub,
+                                          priceMode: 'selling',
+                                          hideBuyerPhone: true,
+                                        });
+                                        onShowToast(
+                                          `Downloaded Pickup Challan PDF (${currentBoxesForSub} box${currentBoxesForSub > 1 ? 'es' : ''})!`,
+                                          'success'
+                                        );
+                                      } catch {
+                                        onShowToast(
+                                          'Could not generate Pickup Challan PDF. Please try again.',
+                                          'error'
+                                        );
+                                      }
+                                    }}
+                                    className="h-9 px-3.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <Download className="w-3.5 h-3.5 text-amber-400" />
+                                    <span>Pickup Challan (PDF)</span>
+                                  </button>
+                                ) : (
+                                  <span className="h-9 px-3 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 text-[11px] font-bold inline-flex items-center gap-1.5">
+                                    <Lock className="w-3.5 h-3.5 text-amber-600" />
+                                    <span>Pickup Challan Locked</span>
+                                  </span>
+                                )}
+
                                 <button
                                   type="button"
                                   onClick={async () => {

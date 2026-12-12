@@ -118,7 +118,26 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           if (!matchesVendor) return;
         }
 
-        const rawDate = new Date(sub.createdAt || masterOrder.createdAt);
+        // Strict Step-2 Gating: NEVER list or fabricate invoice numbers for unconfirmed New Orders
+        const isPendingUnconfirmed =
+          !sub.stockConfirmed && (sub.status === 'New Order' || !sub.status);
+        const realBuyerInvNo = String(
+          sub.buyerInvoiceNo ||
+            sub.invoiceNumber ||
+            sub.invoiceSnapshot?.buyerInvoiceNo ||
+            sub.invoiceSnapshot?.invoiceNumber ||
+            ''
+        ).trim();
+        const realVendorInvNo = String(
+          sub.vendorInvoiceNo || sub.invoiceSnapshot?.vendorInvoiceNo || ''
+        ).trim();
+        if (isPendingUnconfirmed || (!realBuyerInvNo && !realVendorInvNo)) {
+          return;
+        }
+
+        const rawDate = new Date(
+          sub.stockConfirmedAt || sub.createdAt || masterOrder.createdAt
+        );
         const safeDate = Number.isNaN(rawDate.getTime()) ? new Date() : rawDate;
         const dateKey = toIsoDate(safeDate);
         const dateLabel = safeDate.toLocaleDateString('en-IN', {
@@ -216,15 +235,10 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
         ).toUpperCase();
         const fallbackSeq = sub.hhSeq || idx + 1;
         const vendorInvoiceNo =
-          sub.vendorInvoiceNo ||
-          sub.invoiceSnapshot?.vendorInvoiceNo ||
+          realVendorInvNo ||
           formatVendorSelfBillingInvoiceNo(vCode, fallbackSeq, safeDate);
         const buyerInvoiceNo =
-          sub.buyerInvoiceNo ||
-          sub.invoiceNumber ||
-          sub.invoiceSnapshot?.buyerInvoiceNo ||
-          sub.invoiceSnapshot?.invoiceNumber ||
-          formatBuyerInvoiceNumber(fallbackSeq, safeDate);
+          realBuyerInvNo || formatBuyerInvoiceNumber(fallbackSeq, safeDate);
         const poRefNo =
           sub.poRefNo ||
           sub.invoiceSnapshot?.poRefNo ||

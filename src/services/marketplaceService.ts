@@ -3969,6 +3969,7 @@ export const marketplaceService = {
     masterOrderId: string;
     subOrderId: string;
     itemAvailabilities: Record<number, 'available' | 'not_available'>;
+    numBoxes?: number;
   }): Promise<{
     allUnavailable: boolean;
     availableCount: number;
@@ -3980,9 +3981,15 @@ export const marketplaceService = {
     awbNumber: string;
     buyerInvoiceNo: string;
     vendorInvoiceNo: string;
+    stockConfirmedAt: string;
+    numBoxes: number;
     updatedItems: OrderItem[];
   }> {
     const { masterOrderId, subOrderId, itemAvailabilities } = params;
+    const requestedBoxes =
+      params.numBoxes !== undefined
+        ? Math.max(1, Math.min(999, Math.round(Number(params.numBoxes) || 1)))
+        : undefined;
     const nowIso = new Date().toISOString();
 
     const [{ data: rawSubRow }, { data: masterRow }, { data: allSubRows }, { data: settingsRow }] =
@@ -4288,12 +4295,21 @@ export const marketplaceService = {
       }
     }
 
+    const resolvedNumBoxes = Math.max(
+      1,
+      Math.min(
+        999,
+        Math.round(requestedBoxes ?? Number(subRow.num_boxes || 1))
+      )
+    );
+
     const updatedSnapshot = {
       ...buildSubOrderInvoiceSnapshot({
         invoiceNumber: allUnavailable ? existingBuyerInvoiceNo : assignedBuyerInvoiceNo,
         masterOrderId,
         subOrderId,
         createdAt: String(subRow.created_at || nowIso),
+        invoiceDate: nowIso,
         vendorId: String(subRow.vendor_id || ''),
         vendorCode: cleanVendorCode,
         vendorName: String(subRow.vendor_name || IN_HOUSE_VENDOR_NAME),
@@ -4417,6 +4433,7 @@ export const marketplaceService = {
       shipping_label_unlocked: shippingLabelUnlocked,
       tracking_number: allUnavailable ? '' : awb,
       awb_number: allUnavailable ? '' : awb,
+      num_boxes: resolvedNumBoxes,
       invoice_snapshot: updatedSnapshot,
       stock_confirmed: true,
       stock_confirmed_at: nowIso,
@@ -4515,6 +4532,7 @@ export const marketplaceService = {
       status: nextStatus,
       shippingLabelUnlocked: shippingLabelUnlocked,
       awbNumber: allUnavailable ? '' : awb,
+      numBoxes: resolvedNumBoxes,
       invoiceNumber: allUnavailable ? existingBuyerInvoiceNo : assignedBuyerInvoiceNo,
       buyerInvoiceNo:
         (allUnavailable ? existingBuyerInvoiceNo : assignedBuyerInvoiceNo) ||
@@ -4658,6 +4676,8 @@ export const marketplaceService = {
       awbNumber: allUnavailable ? '' : awb,
       buyerInvoiceNo: allUnavailable ? existingBuyerInvoiceNo : assignedBuyerInvoiceNo,
       vendorInvoiceNo: allUnavailable ? existingVendorInvoiceNo : assignedVendorInvoiceNo,
+      stockConfirmedAt: nowIso,
+      numBoxes: resolvedNumBoxes,
       updatedItems,
     };
   },

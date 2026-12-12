@@ -227,19 +227,13 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
   const handleDownloadAllVendorPdfs = () => {
     if (confirmedTabs.length === 0) return;
     try {
-      if (allSubOrdersConfirmed && confirmedTabs.length > 1) {
-        generateInvoicePDF(
-          combinedMasterSnapshot,
-          `${order.id}-Combined-Master-Summary.pdf`
-        );
-      }
       confirmedTabs.forEach((tab) => {
-        if (tab.snapshot) {
+        if (tab.snapshot && (tab.snapshot.invoiceNumber || '').trim()) {
           generateInvoicePDF(tab.snapshot);
         }
       });
       onShowToast?.(
-        `Downloaded ${confirmedTabs.length} Invoice PDF(s)!`,
+        `Downloaded ${confirmedTabs.length} GST Tax Invoice PDF(s)!`,
         'success'
       );
     } catch {
@@ -452,8 +446,8 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
                 {/* Pending Tax Invoice Notice */}
                 <div className="rounded-xl bg-amber-50 border border-amber-200/90 px-3 py-2.5 text-[11.5px] text-amber-950 font-medium leading-relaxed">
                   <span className="font-extrabold">Tax Invoice Pending</span> —
-                  Your GST Tax Invoice will be generated automatically once
-                  stock is confirmed.
+                  GST Tax Invoice will be generated once stock is confirmed &amp;
+                  shipment is booked.
                 </div>
               </div>
 

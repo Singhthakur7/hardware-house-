@@ -134,7 +134,7 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
           masterOrder,
           settings,
           courierPartners: settings.courierPartners,
-          hideBuyerPhone: !isSuperAdmin,
+          hideBuyerPhone: true,
         });
       }
     } catch (err) {
@@ -319,11 +319,9 @@ export const ShippingLabelModal: React.FC<ShippingLabelModalProps> = ({
                       ? `${masterOrder.customerShopName} (${masterOrder.customerName})`
                       : masterOrder.customerName}
                   </p>
-                  {isSuperAdmin && (masterOrder.customerPhone || masterOrder.phone) && (
-                    <p className="text-[11px] font-mono font-bold text-slate-800">
-                      Phone: {masterOrder.customerPhone || masterOrder.phone}
-                    </p>
-                  )}
+                  <p className="text-[11px] font-medium text-slate-700">
+                    Phone:
+                  </p>
                   <p className="text-[11.5px] text-slate-800 leading-snug">
                     {buyerAddress}
                   </p>

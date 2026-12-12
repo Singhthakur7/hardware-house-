@@ -592,6 +592,23 @@ function savePdfDocSafe(doc: jsPDF, fileName: string): void {
   }
 }
 
+/**
+ * Masks buyer mobile numbers for Vendor-facing documents (Pickup Challan &
+ * Vendor copy of Buyer Tax Invoice) matching e.g. "70xxxxxx73".
+ */
+export function maskBuyerPhoneForDocs(phone?: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  const ten = digits.length > 10 ? digits.slice(-10) : digits;
+  if (ten.length >= 6) {
+    return `${ten.slice(0, 2)}${'x'.repeat(Math.max(4, ten.length - 4))}${ten.slice(-2)}`;
+  }
+  if (ten.length >= 3) {
+    return `${ten[0]}${'x'.repeat(ten.length - 2)}${ten[ten.length - 1]}`;
+  }
+  return 'xxxxxx';
+}
+
 function buildLineItemSnapshots(
   items: OrderItemSnapshot[],
   gstEnabled: boolean,
@@ -650,6 +667,7 @@ export function buildSubOrderInvoiceSnapshot(params: {
   masterOrderId: string;
   subOrderId: string;
   createdAt: string;
+  invoiceDate?: string;
   vendorId: string;
   vendorCode: string;
   vendorName: string;
@@ -675,7 +693,10 @@ export function buildSubOrderInvoiceSnapshot(params: {
   gstinNumber?: string;
   settings: StoreSettings;
 }): InvoiceSnapshot {
-  const formattedDate = formatInvoiceDateTime(params.createdAt);
+  const formattedOrderDate = formatInvoiceDateTime(params.createdAt);
+  const formattedInvoiceDate = formatInvoiceDateTime(
+    params.invoiceDate || params.createdAt
+  );
   const platformAddress = getPlatformAddress(params.settings);
   const platformGstin = getPlatformGstin(params.settings, params.gstinNumber);
   const effectiveGstPct = Number(
@@ -727,8 +748,8 @@ export function buildSubOrderInvoiceSnapshot(params: {
     invoiceType: 'TAX INVOICE',
     masterOrderId: params.masterOrderId,
     subOrderId: params.subOrderId,
-    orderDate: formattedDate,
-    invoiceDate: formattedDate,
+    orderDate: formattedOrderDate,
+    invoiceDate: formattedInvoiceDate,
     paymentMethodLabel: resolvedPaymentLabel,
     platformName: getPlatformBrandName(params.settings),
     platformLegalName: getPlatformLegalName(params.settings),
@@ -828,11 +849,16 @@ export function ensureSubOrderInvoiceSnapshot(
   const resolvedSubInvNo = isPendingUnconfirmed
     ? ''
     : String(subOrder.buyerInvoiceNo || subOrder.invoiceNumber || '').trim();
+  const resolvedInvoiceDateStr = subOrder.stockConfirmedAt
+    ? formatInvoiceDateTime(subOrder.stockConfirmedAt)
+    : subOrder.invoiceSnapshot?.invoiceDate || '';
   if (
     !isPendingUnconfirmed &&
     subOrder.invoiceSnapshot &&
     subOrder.invoiceSnapshot.invoiceNumber &&
     subOrder.invoiceSnapshot.invoiceNumber.trim() === resolvedSubInvNo &&
+    (!subOrder.stockConfirmedAt ||
+      subOrder.invoiceSnapshot.invoiceDate === resolvedInvoiceDateStr) &&
     Math.round(subOrder.invoiceSnapshot.totals?.grandTotal ?? -1) ===
       Math.round(subOrder.grandTotal ?? -2) &&
     (subOrder.invoiceSnapshot.items?.length ?? -1) === availableCount &&
@@ -865,6 +891,10 @@ export function ensureSubOrderInvoiceSnapshot(
     subOrderId: subOrder.subOrderId,
     createdAt:
       subOrder.createdAt || masterOrder.createdAt || new Date().toISOString(),
+    invoiceDate:
+      subOrder.stockConfirmedAt ||
+      subOrder.invoiceSnapshot?.invoiceDate ||
+      undefined,
     vendorId: subOrder.vendorId,
     vendorCode: subOrder.vendorCode || 'V001',
     vendorName: subOrder.vendorName || 'Hardware House Supplier',
@@ -1234,16 +1264,17 @@ function renderBuyerInvoicePageOnDoc(
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.1);
   doc.setTextColor(30, 41, 59);
-  if (!hideBuyerPhone && snapshot.customerDetails.phone) {
-    doc.text(
-      `Ph: ${snapshot.customerDetails.phone}`,
-      midX,
-      rightY
-    );
-    rightY += 3.9;
+  if (snapshot.customerDetails.phone) {
+    const displayedBuyerPhone = hideBuyerPhone
+      ? maskBuyerPhoneForDocs(snapshot.customerDetails.phone)
+      : snapshot.customerDetails.phone;
+    if (displayedBuyerPhone) {
+      doc.text(`Ph: ${displayedBuyerPhone}`, midX, rightY);
+      rightY += 3.9;
+    }
   }
   doc.text(
-    `GSTIN: ${snapshot.customerDetails.gstin?.trim() || '-'}`,
+    `GSTIN: ${snapshot.customerDetails.gstin?.trim() || '—'}`,
     midX,
     rightY
   );
@@ -1258,15 +1289,15 @@ function renderBuyerInvoicePageOnDoc(
 
   y = Math.max(leftY, rightY) + 6;
 
-  // ================= 4. ITEMS TABLE (Matches reference columns cleanly) =================
+  // ================= 4. ITEMS TABLE (Non-overlapping crisp column geometry) =================
   const colSku = margin;
-  const colProd = margin + 27;
-  const colHsn = margin + 84;
-  const colQty = margin + 104;
-  const colRateIncl = margin + 129;
-  const colGst = margin + 141;
-  const colRateEx = margin + 161;
-  const colAmtEx = pageW - margin;
+  const colProd = margin + 25;
+  const colHsn = margin + 74;
+  const colQty = margin + 99;
+  const colRateIncl = margin + 122;
+  const colGst = margin + 134;
+  const colRateEx = margin + 157;
+  const colAmtEx = pageW - margin; // margin + 182
 
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.55);
@@ -1274,7 +1305,7 @@ function renderBuyerInvoicePageOnDoc(
   y += 4.8;
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.6);
+  doc.setFontSize(7.1);
   doc.setTextColor(15, 23, 42);
   doc.text('SKU', colSku, y);
   doc.text('Product', colProd, y);
@@ -1336,11 +1367,11 @@ function renderBuyerInvoicePageOnDoc(
   const isInterstate = billing.supplyType === 'interstate';
 
   billing.lines.forEach((line) => {
-    const skuLines = doc.splitTextToSize(line.sku || '-', 25);
+    const skuLines = doc.splitTextToSize(line.sku || '-', 23);
     const prodLabel = `${line.name}${
       line.variantLabel ? ` (${line.variantLabel})` : ''
     }`;
-    const prodLines = doc.splitTextToSize(prodLabel, 54);
+    const prodLines = doc.splitTextToSize(prodLabel, 47);
     const rowLines = Math.max(skuLines.length, prodLines.length, 1);
 
     if (y + rowLines * 3.8 > 248) {
@@ -1349,7 +1380,7 @@ function renderBuyerInvoicePageOnDoc(
     }
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.4);
+    doc.setFontSize(7.3);
     doc.setTextColor(15, 23, 42);
     doc.text(skuLines.slice(0, 2), colSku, y);
     doc.text(prodLines.slice(0, 2), colProd, y);
@@ -1456,7 +1487,7 @@ function renderBuyerInvoicePageOnDoc(
   doc.setFontSize(7.6);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    `Advance Paid: ${fmtRs(advPaid)}   |   COD Balance Due: ${fmtRs(codDue)}`,
+    `Less: Advance Paid Online: ${fmtRs(advPaid)}   |   COD Balance Due: ${fmtRs(codDue)}`,
     pageW - margin,
     y,
     { align: 'right' }
@@ -1616,6 +1647,12 @@ export async function generateInvoicePDF(
   fileNameOverride?: string,
   options?: { hideBuyerPhone?: boolean }
 ): Promise<void> {
+  const cleanInvoiceNo = String(snapshot?.invoiceNumber || '').trim();
+  if (!cleanInvoiceNo) {
+    throw new Error(
+      'Tax Invoice is pending — GST Tax Invoice will be generated once stock is confirmed & AWB is booked.'
+    );
+  }
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -1626,7 +1663,7 @@ export async function generateInvoicePDF(
 
   const safeFileName =
     fileNameOverride ||
-    `${snapshot.invoiceNumber.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
+    `${cleanInvoiceNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
   savePdfDocSafe(doc, safeFileName);
 }
 
@@ -1743,13 +1780,22 @@ export async function generateAwbShippingLabelPDF(params: {
   courierPartners?: CourierPartner[];
   hideBuyerPhone?: boolean;
 }): Promise<void> {
-  const {
-    subOrder,
-    masterOrder,
-    settings,
-    courierPartners,
-    hideBuyerPhone = true,
-  } = params;
+  const { subOrder, masterOrder, settings, courierPartners } = params;
+  const isUnconfirmed =
+    !subOrder.stockConfirmed &&
+    (subOrder.status === 'New Order' || !subOrder.status);
+  const assignedAwb = (
+    subOrder.awbNumber ||
+    subOrder.awbCode ||
+    masterOrder?.awbNumber ||
+    ''
+  ).trim();
+  if (isUnconfirmed || !assignedAwb) {
+    throw new Error(
+      'AWB Shipping Label is locked until stock is confirmed & AWB is generated.'
+    );
+  }
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -1766,17 +1812,7 @@ export async function generateAwbShippingLabelPDF(params: {
   const courierCode = courierBrand.courierCode.toUpperCase();
   const courierLogoUrl = courierBrand.courierLogoUrl;
 
-  const awbNumber =
-    (
-      subOrder.awbNumber ||
-      subOrder.awbCode ||
-      masterOrder?.awbNumber ||
-      ''
-    ).trim() ||
-    `AWB-HH-${subOrder.subOrderId
-      .replace(/[^A-Z0-9]/gi, '')
-      .slice(-8)
-      .toUpperCase()}`;
+  const awbNumber = assignedAwb;
 
   const buyerShop = (
     masterOrder?.customerShopName ||
@@ -1943,14 +1979,12 @@ export async function generateAwbShippingLabelPDF(params: {
   doc.text(nameClip.slice(0, 2), boxX + 3, y + 9.6);
 
   const phoneLineY = y + (nameClip.length > 1 ? 16.5 : 13.8);
-  let addrStartY = phoneLineY;
-  if (!hideBuyerPhone && buyerPhoneRaw) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.8);
-    doc.setTextColor(51, 65, 85);
-    doc.text(`Phone: ${buyerPhoneRaw}`, boxX + 3, phoneLineY);
-    addrStartY = phoneLineY + 4.2;
-  }
+  // Strict AWB Privacy: ALWAYS print "Phone:" label left BLANK — NEVER print buyer phone number
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  doc.text('Phone:', boxX + 3, phoneLineY);
+  const addrStartY = phoneLineY + 4.1;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.8);
@@ -2379,8 +2413,22 @@ export async function generatePickupChallanPDF(params: {
     numBoxes,
     priceMode = 'selling',
     courierPartners,
-    hideBuyerPhone = false,
   } = params;
+  const isUnconfirmed =
+    !subOrder.stockConfirmed &&
+    (subOrder.status === 'New Order' || !subOrder.status);
+  const assignedAwb = (
+    subOrder.awbNumber ||
+    subOrder.awbCode ||
+    masterOrder?.awbNumber ||
+    ''
+  ).trim();
+  if (isUnconfirmed || !assignedAwb) {
+    throw new Error(
+      'Pickup Challan is locked until stock is confirmed, AWB is generated, and shipment is marked Ready for Pickup.'
+    );
+  }
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -2400,19 +2448,12 @@ export async function generatePickupChallanPDF(params: {
   const courierName = courierBrand.courierName;
   const courierCode = courierBrand.courierCode.toUpperCase();
   const courierLogoUrl = courierBrand.courierLogoUrl;
-  const awbNumber =
-    (
-      subOrder.awbNumber ||
-      subOrder.awbCode ||
-      masterOrder?.awbNumber ||
-      ''
-    ).trim() ||
-    `AWB-HH-${subOrder.subOrderId
-      .replace(/[^A-Z0-9]/gi, '')
-      .slice(-8)
-      .toUpperCase()}`;
+  const awbNumber = assignedAwb;
   const orderDateOnly = formatInvoiceDateOnly(
-    subOrder.createdAt || masterOrder?.createdAt
+    subOrder.dispatchedAt ||
+      subOrder.stockConfirmedAt ||
+      subOrder.createdAt ||
+      masterOrder?.createdAt
   );
   const resolvedBoxes = Math.max(
     1,
@@ -2578,8 +2619,9 @@ export async function generatePickupChallanPDF(params: {
     doc.text(`Attn: ${buyerPerson}`, midX, rightY);
     rightY += 3.9;
   }
-  if (!hideBuyerPhone && buyerPhoneRaw) {
-    doc.text(`Ph: ${buyerPhoneRaw}`, midX, rightY);
+  const maskedChallanPhone = maskBuyerPhoneForDocs(buyerPhoneRaw);
+  if (maskedChallanPhone) {
+    doc.text(maskedChallanPhone, midX, rightY);
     rightY += 4;
   }
   if (buyerGstin) {
@@ -2786,6 +2828,21 @@ export async function generateInvoiceToVendorPDF(params: {
   vendorGstin?: string;
 }): Promise<void> {
   const { subOrder, masterOrder, settings, vendorGstin } = params;
+  const isUnconfirmed =
+    !subOrder.stockConfirmed &&
+    (subOrder.status === 'New Order' || !subOrder.status);
+  const confirmedInvRef = (
+    subOrder.vendorInvoiceNo ||
+    subOrder.buyerInvoiceNo ||
+    subOrder.invoiceNumber ||
+    ''
+  ).trim();
+  if (isUnconfirmed || !confirmedInvRef) {
+    throw new Error(
+      'Vendor Self-Billing Invoice is locked until stock is confirmed & AWB is generated.'
+    );
+  }
+
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -2809,8 +2866,14 @@ export async function generateInvoiceToVendorPDF(params: {
   const orderDate = formatInvoiceDateTime(
     subOrder.createdAt || masterOrder?.createdAt
   );
-  const invoiceDate = formatInvoiceDateTime(new Date().toISOString());
-  const fyInfo = getIndianFinancialYear(subOrder.createdAt || masterOrder?.createdAt);
+  const invoiceDate = formatInvoiceDateTime(
+    subOrder.stockConfirmedAt ||
+      subOrder.invoiceSnapshot?.invoiceDate ||
+      new Date().toISOString()
+  );
+  const fyInfo = getIndianFinancialYear(
+    subOrder.stockConfirmedAt || subOrder.createdAt || masterOrder?.createdAt
+  );
   const fallbackSeqNum =
     parseInt(
       (subOrder.buyerInvoiceNo || subOrder.invoiceNumber || '')
@@ -2823,7 +2886,7 @@ export async function generateInvoiceToVendorPDF(params: {
     formatVendorSelfBillingInvoiceNo(
       subOrder.vendorCode || 'V001',
       fallbackSeqNum,
-      subOrder.createdAt || masterOrder?.createdAt
+      subOrder.stockConfirmedAt || subOrder.createdAt || masterOrder?.createdAt
     );
   const poRef =
     (subOrder.poRefNo || '').trim() ||
@@ -2962,14 +3025,14 @@ export async function generateInvoiceToVendorPDF(params: {
 
   y = Math.max(leftY, rightY) + 6;
 
-  // ================= 4. ITEMS TABLE (Strictly vendor_price ONLY — NO SHIPPING CHARGES) =================
+  // ================= 4. ITEMS TABLE (Strictly vendor_price ONLY — NO SHIPPING CHARGES, Zero Overlap) =================
   const colSku = margin;
-  const colProd = margin + 27;
-  const colHsn = margin + 84;
-  const colQty = margin + 104;
-  const colTp = margin + 129;
-  const colGst = margin + 141;
-  const colRateEx = margin + 161;
+  const colProd = margin + 25;
+  const colHsn = margin + 74;
+  const colQty = margin + 99;
+  const colTp = margin + 122;
+  const colGst = margin + 134;
+  const colRateEx = margin + 157;
   const colAmtEx = pageW - margin;
 
   doc.setDrawColor(15, 23, 42);
@@ -2978,7 +3041,7 @@ export async function generateInvoiceToVendorPDF(params: {
   y += 4.8;
 
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.5);
+  doc.setFontSize(7.1);
   doc.setTextColor(15, 23, 42);
   doc.text('SKU', colSku, y);
   doc.text('Product', colProd, y);
@@ -3021,11 +3084,11 @@ export async function generateInvoiceToVendorPDF(params: {
 
   vendorBilling.lines.forEach((line, idx) => {
     const skuText = line.sku || `VND-${String(idx + 1).padStart(3, '0')}`;
-    const skuLines = doc.splitTextToSize(skuText, 25);
+    const skuLines = doc.splitTextToSize(skuText, 23);
     const prodLabel = `${line.name}${
       line.variantLabel ? ` (${line.variantLabel})` : ''
     }`;
-    const prodLines = doc.splitTextToSize(prodLabel, 54);
+    const prodLines = doc.splitTextToSize(prodLabel, 47);
     const rowLines = Math.max(skuLines.length, prodLines.length, 1);
 
     if (y + rowLines * 3.8 > 248) {
@@ -3034,7 +3097,7 @@ export async function generateInvoiceToVendorPDF(params: {
     }
 
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(7.4);
+    doc.setFontSize(7.3);
     doc.setTextColor(15, 23, 42);
     doc.text(skuLines.slice(0, 2), colSku, y);
     doc.text(prodLines.slice(0, 2), colProd, y);
@@ -3239,7 +3302,7 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.setFontSize(7.6);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    `• ${legalName} (${brandName}) is the Buyer - Vendor is the Seller.`,
+    `• ${brandName} (${legalName}) is the Buyer - Vendor is the Seller.`,
     margin,
     y
   );
@@ -3249,7 +3312,7 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.text('• TDS u/s 194-O will be deducted at payout time.', margin, y);
   y += 4;
   doc.text(
-    `• This is a self-billing purchase invoice generated by ${legalName} (${brandName}) on behalf of the vendor.`,
+    `• This is a self-billing purchase invoice generated by ${brandName} (${legalName}) on behalf of the vendor.`,
     margin,
     y
   );

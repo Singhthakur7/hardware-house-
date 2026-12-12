@@ -125,7 +125,6 @@ import {
   resolveVendorDispatchMode,
 } from '../services/dispatchPrivacyService';
 import {
-  buildMasterOrderCombinedSnapshot,
   ensureSubOrderInvoiceSnapshot,
   generateAwbShippingLabelPDF,
   generateBulkBuyerInvoicesPDF,
@@ -2925,28 +2924,40 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                               <Receipt className="w-3.5 h-3.5 text-[#E85D1A]" />
                               <span>View Invoices</span>
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const masterSnap =
-                                  buildMasterOrderCombinedSnapshot(
-                                    order,
-                                    settings
-                                  );
-                                generateInvoicePDF(
-                                  masterSnap,
-                                  `${order.id}-Master-Summary-Receipt.pdf`
-                                );
-                                onShowToast(
-                                  `Downloaded Master Summary Receipt PDF (${order.id})!`,
-                                  'success'
-                                );
-                              }}
-                              className="h-9 px-3 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-xs font-extrabold text-white inline-flex items-center gap-1.5"
-                            >
-                              <Download className="w-3.5 h-3.5" />
-                              <span>Master Summary PDF</span>
-                            </button>
+                            {(() => {
+                              const confirmedSubs = (order.subOrders || []).filter(
+                                (s) => Boolean(getSubOrderAssignedInvoice(s))
+                              );
+                              if (confirmedSubs.length === 0) return null;
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    confirmedSubs.forEach((s, idx) => {
+                                      const snap = ensureSubOrderInvoiceSnapshot(
+                                        s,
+                                        order,
+                                        settings,
+                                        idx + 1
+                                      );
+                                      if ((snap.invoiceNumber || '').trim()) {
+                                        generateInvoicePDF(snap);
+                                      }
+                                    });
+                                    onShowToast(
+                                      `Downloaded ${confirmedSubs.length} confirmed GST Tax Invoice PDF(s) for ${order.id}!`,
+                                      'success'
+                                    );
+                                  }}
+                                  className="h-9 px-3 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-xs font-extrabold text-white inline-flex items-center gap-1.5"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
+                                  <span>
+                                    Confirmed Invoice{confirmedSubs.length > 1 ? 's' : ''} PDF
+                                  </span>
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() => {
@@ -3993,28 +4004,40 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                             <Receipt className="w-3.5 h-3.5 text-[#E85D1A]" />
                             <span>View Invoices</span>
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const masterSnap =
-                                buildMasterOrderCombinedSnapshot(
-                                  order,
-                                  settings
-                                );
-                              generateInvoicePDF(
-                                masterSnap,
-                                `${order.id}-Master-Summary-Receipt.pdf`
-                              );
-                              onShowToast(
-                                `Downloaded Master Summary PDF (${order.id})!`,
-                                'success'
-                              );
-                            }}
-                            className="h-9 px-3 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-xs font-extrabold text-white inline-flex items-center gap-1.5"
-                          >
-                            <Download className="w-3.5 h-3.5" />
-                            <span>Master PDF</span>
-                          </button>
+                          {(() => {
+                            const confirmedSubs = (order.subOrders || []).filter(
+                              (s) => Boolean(getSubOrderAssignedInvoice(s))
+                            );
+                            if (confirmedSubs.length === 0) return null;
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  confirmedSubs.forEach((s, idx) => {
+                                    const snap = ensureSubOrderInvoiceSnapshot(
+                                      s,
+                                      order,
+                                      settings,
+                                      idx + 1
+                                    );
+                                    if ((snap.invoiceNumber || '').trim()) {
+                                      generateInvoicePDF(snap);
+                                    }
+                                  });
+                                  onShowToast(
+                                    `Downloaded ${confirmedSubs.length} confirmed GST Tax Invoice PDF(s) for ${order.id}!`,
+                                    'success'
+                                  );
+                                }}
+                                className="h-9 px-3 rounded-xl bg-[#E85D1A] hover:bg-[#D45012] text-xs font-extrabold text-white inline-flex items-center gap-1.5"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>
+                                  Confirmed PDF{confirmedSubs.length > 1 ? 's' : ''}
+                                </span>
+                              </button>
+                            );
+                          })()}
                           <select
                             value={order.orderStatus}
                             onChange={async (e) => {
@@ -4105,6 +4128,17 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                           {order.subOrders.map((sub, subIdx) => {
                             const assignedBuyerInv =
                               getSubOrderAssignedInvoice(sub);
+                            const assignedAwb = String(
+                              sub.awbNumber || sub.awbCode || ''
+                            ).trim();
+                            const isSubPendingConfirm =
+                              isSubOrderPendingVendorConfirmation(sub);
+                            const isStep2DocsReady = Boolean(
+                              !isSubPendingConfirm &&
+                                sub.status !== 'Cancelled' &&
+                                assignedBuyerInv &&
+                                assignedAwb
+                            );
                             const subSnap = assignedBuyerInv
                               ? ensureSubOrderInvoiceSnapshot(
                                   sub,
@@ -4114,6 +4148,13 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                 )
                               : null;
                             const subIsRto = isRtoStatus(sub.status);
+                            const isStep3PickupReady =
+                              isStep2DocsReady &&
+                              (String(sub.status) === 'Ready for Pickup' ||
+                                sub.status === 'Ready for Dispatch' ||
+                                sub.status === 'In Transit' ||
+                                sub.status === 'Delivered' ||
+                                subIsRto);
                             return (
                               <div
                                 key={sub.subOrderId}
@@ -4303,7 +4344,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                     </button>
                                     <button
                                       type="button"
+                                      disabled={!isStep3PickupReady}
+                                      title={
+                                        isStep3PickupReady
+                                          ? `Download Pickup Challan PDF (${sub.subOrderId})`
+                                          : 'Pickup Challan unlocks in Step 3 once status is Ready for Dispatch / Ready for Pickup'
+                                      }
                                       onClick={() => {
+                                        if (!isStep3PickupReady) return;
                                         generatePickupChallanPDF({
                                           subOrder: sub,
                                           masterOrder: order,
@@ -4324,16 +4372,21 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                             sub.numBoxes ??
                                             1,
                                           priceMode: 'selling',
+                                          hideBuyerPhone: true,
                                         });
                                         onShowToast(
                                           `Downloaded Pickup Challan PDF (${sub.subOrderId})!`,
                                           'success'
                                         );
                                       }}
-                                      className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
+                                      className="h-7 px-2.5 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-45 disabled:cursor-not-allowed text-amber-300 text-[11px] font-bold inline-flex items-center gap-1"
                                     >
                                       <Download className="w-3 h-3" />
-                                      <span>Pickup Challan</span>
+                                      <span>
+                                        {isStep3PickupReady
+                                          ? 'Pickup Challan'
+                                          : 'Challan Locked'}
+                                      </span>
                                     </button>
                                     <button
                                       type="button"
@@ -4406,7 +4459,14 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       )}
                                     <button
                                       type="button"
+                                      disabled={!isStep2DocsReady}
+                                      title={
+                                        isStep2DocsReady
+                                          ? `Download AWB Shipping Label PDF (${assignedAwb})`
+                                          : 'AWB Shipping Label unlocks after vendor confirms stock & generates AWB'
+                                      }
                                       onClick={() => {
+                                        if (!isStep2DocsReady) return;
                                         generateAwbShippingLabelPDF({
                                           subOrder: sub,
                                           masterOrder: order,
@@ -4415,17 +4475,21 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                             courierPartners.length > 0
                                               ? courierPartners
                                               : settings.courierPartners,
-                                          hideBuyerPhone: false,
+                                          hideBuyerPhone: true,
                                         });
                                         onShowToast(
                                           `Downloaded AWB Label PDF (${sub.subOrderId})!`,
                                           'success'
                                         );
                                       }}
-                                      className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                                      className="h-7 px-2.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-45 disabled:cursor-not-allowed text-white text-[11px] font-bold inline-flex items-center gap-1"
                                     >
                                       <Printer className="w-3 h-3" />
-                                      <span>AWB Label PDF</span>
+                                      <span>
+                                        {isStep2DocsReady
+                                          ? 'AWB Label PDF'
+                                          : 'AWB Pending'}
+                                      </span>
                                     </button>
                                     {onToggleSubOrderClaimHold && (
                                       <button
@@ -4468,13 +4532,20 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                     )}
                                     <button
                                       type="button"
-                                      onClick={() =>
+                                      disabled={!isStep2DocsReady}
+                                      title={
+                                        isStep2DocsReady
+                                          ? `Preview AWB Shipping Label (${assignedAwb})`
+                                          : 'AWB preview unlocks after vendor confirms stock & generates AWB'
+                                      }
+                                      onClick={() => {
+                                        if (!isStep2DocsReady) return;
                                         setSelectedShippingLabel({
                                           subOrder: sub,
                                           masterOrder: order,
-                                        })
-                                      }
-                                      className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1"
+                                        });
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-neutral-800 hover:bg-neutral-700 disabled:opacity-45 disabled:cursor-not-allowed text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1"
                                     >
                                       <Eye className="w-3 h-3" />
                                       <span>Preview AWB</span>
