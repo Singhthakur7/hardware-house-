@@ -157,6 +157,19 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
     return activeTab?.snapshot || null;
   }, [isActiveInvoiceConfirmed, selectedTabId, combinedMasterSnapshot, activeTab]);
 
+  const hasStockConfirmedPendingAwb = useMemo(() => {
+    if (isActiveInvoiceConfirmed) return false;
+    if (activeTab) {
+      return Boolean(
+        activeTab.subOrder.stockConfirmed &&
+          activeTab.subOrder.status !== 'Cancelled'
+      );
+    }
+    return subOrders.some(
+      (s) => Boolean(s.stockConfirmed) && s.status !== 'Cancelled'
+    );
+  }, [isActiveInvoiceConfirmed, activeTab, subOrders]);
+
   // Pending-order summary values (exact existing math, zero recalculation)
   const pendingSummary = useMemo(() => {
     if (activeTab) {
@@ -266,7 +279,7 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
               <>
                 <CheckCircle2 className="w-4 h-4 text-[#4ADE80] shrink-0" />
                 <span className="text-[13px] sm:text-[14px] font-bold truncate">
-                  Order Placed · {order.id}
+                  {hasStockConfirmedPendingAwb ? 'Order Confirmed' : 'Order Placed'} · {order.id}
                 </span>
               </>
             )}
@@ -326,11 +339,15 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
               <CheckCircle2 className="w-5 h-5 text-[#16A34A] shrink-0" />
               <div className="min-w-0">
                 <p className="text-[13px] font-extrabold text-emerald-950 leading-snug">
-                  Order Placed Successfully!
+                  {hasStockConfirmedPendingAwb
+                    ? 'Order Confirmed — Preparing Shipment!'
+                    : 'Order Placed Successfully!'}
                 </p>
                 <p className="text-[11px] text-emerald-800 truncate">
                   Master Order {order.id} ·{' '}
-                  {subOrders.length > 1
+                  {hasStockConfirmedPendingAwb
+                    ? 'Stock Confirmed — Tax Invoice Pending until AWB Generation'
+                    : subOrders.length > 1
                     ? `${subOrders.length} Shipments Received`
                     : 'Order Received & Sent for Stock Confirmation'}
                 </p>
@@ -445,9 +462,21 @@ export const InvoiceReceiptModal: React.FC<InvoiceReceiptModalProps> = ({
 
                 {/* Pending Tax Invoice Notice */}
                 <div className="rounded-xl bg-amber-50 border border-amber-200/90 px-3 py-2.5 text-[11.5px] text-amber-950 font-medium leading-relaxed">
-                  <span className="font-extrabold">Tax Invoice Pending</span> —
-                  GST Tax Invoice will be generated once stock is confirmed &amp;
-                  shipment is booked.
+                  {hasStockConfirmedPendingAwb ? (
+                    <>
+                      <span className="font-extrabold">
+                        Order Confirmed — Tax Invoice Pending until AWB Generation
+                      </span>{' '}
+                      — Your stock is confirmed and being packed. Official GST Tax
+                      Invoice will be ready as soon as AWB is generated.
+                    </>
+                  ) : (
+                    <>
+                      <span className="font-extrabold">Tax Invoice Pending</span>{' '}
+                      — GST Tax Invoice will be generated once stock is confirmed
+                      &amp; AWB is generated.
+                    </>
+                  )}
                 </div>
               </div>
 

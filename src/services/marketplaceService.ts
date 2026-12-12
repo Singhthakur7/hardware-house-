@@ -1727,15 +1727,20 @@ function mapSubOrderRowToVendorSubOrder(
     (s, i) => s + Number(i.qty || i.quantity || 1),
     0
   );
+  const rawSnapObj =
+    row.invoice_snapshot && typeof row.invoice_snapshot === 'object'
+      ? (row.invoice_snapshot as Record<string, unknown>)
+      : undefined;
   const snapshot =
-    row.invoice_snapshot &&
-    typeof row.invoice_snapshot === 'object' &&
-    (row.invoice_snapshot as InvoiceSnapshot).invoiceNumber
-      ? (row.invoice_snapshot as InvoiceSnapshot)
+    rawSnapObj &&
+    typeof rawSnapObj.invoiceNumber === 'string' &&
+    rawSnapObj.invoiceNumber.trim()
+      ? (rawSnapObj as unknown as InvoiceSnapshot)
       : undefined;
 
   const stockConfirmed = Boolean(
     row.stock_confirmed ??
+      rawSnapObj?.stockConfirmed ??
       (Boolean(row.shipping_label_unlocked) || subStatus !== 'New Order')
   );
 
@@ -1807,10 +1812,10 @@ function mapSubOrderRowToVendorSubOrder(
     grandTotal,
     advanceAllocated,
     codBalanceToCollect,
-    estimatedWeightKg: Math.max(
-      0.5,
-      Number((Math.max(1, totalQty) * 0.45).toFixed(1))
-    ),
+    estimatedWeightKg:
+      Number(rawSnapObj?.weightKg || 0) > 0
+        ? Number(rawSnapObj?.weightKg)
+        : Math.max(0.5, Number((Math.max(1, totalQty) * 0.45).toFixed(1))),
     status: subStatus,
     packingVideoUrl: (row.packing_video_url as string) || undefined,
     packingVideoPublicId: (row.packing_video_public_id as string) || undefined,
@@ -1870,7 +1875,12 @@ function mapSubOrderRowToVendorSubOrder(
     debitNoteDate: (row.debit_note_date as string) || undefined,
     cancellationReason: (row.cancellation_reason as string) || undefined,
     stockConfirmed,
-    stockConfirmedAt: (row.stock_confirmed_at as string) || undefined,
+    stockConfirmedAt:
+      (row.stock_confirmed_at as string) ||
+      (typeof rawSnapObj?.stockConfirmedAt === 'string'
+        ? rawSnapObj.stockConfirmedAt
+        : undefined) ||
+      undefined,
     isRestocked: Boolean(row.is_restocked ?? false),
     createdAt: (row.created_at as string) || new Date().toISOString(),
   };
@@ -4114,15 +4124,39 @@ export const marketplaceService = {
     let newCodBalance = 0;
     let newAdminCommission = 0;
     let newVendorNetPayout = 0;
-    let nextStatus: SubOrderStatus = 'Packed';
+    const existingBuyerInvoiceNo = String(
+      subRow.buyer_invoice_no ||
+        subRow.invoice_number ||
+        existingSnap?.buyerInvoiceNo ||
+        existingSnap?.invoiceNumber ||
+        ''
+    ).trim();
+    const existingVendorInvoiceNo = String(
+      subRow.vendor_invoice_no || existingSnap?.vendorInvoiceNo || ''
+    ).trim();
+    const existingAwb = String(
+      subRow.awb_number || subRow.tracking_number || ''
+    ).trim();
+    const existingPoRefNo = String(
+      subRow.po_ref_no || existingSnap?.poRefNo || ''
+    ).trim();
+    const cleanVendorCode = String(subRow.vendor_code || 'V001')
+      .trim()
+      .toUpperCase();
+    const currentStatus = (String(subRow.status || 'New Order') ||
+      'New Order') as SubOrderStatus;
+
+    // BUTTON 1 (STAGE 2 — Confirm Stock / Accept Order):
+    // Strictly accepts/recalculates stock WITHOUT generating AWB, WITHOUT generating
+    // Buyer/Vendor GST Invoice numbers, and WITHOUT setting invoice_date.
+    // Keeps DB-safe status 'New Order' (when not already Packed/Ready for Dispatch)
+    // so NO Postgres CHECK constraint error can ever occur, while marking stock_confirmed = true.
+    let nextStatus: SubOrderStatus =
+      currentStatus !== 'New Order' && currentStatus !== 'Cancelled'
+        ? currentStatus
+        : 'New Order';
     let cancellationReason = '';
-    let shippingLabelUnlocked = true;
-    const awb =
-      String(subRow.awb_number || subRow.tracking_number || '').trim() ||
-      `AWB-HH-${subOrderId
-        .replace(/[^A-Z0-9]/gi, '')
-        .slice(-8)
-        .toUpperCase()}`;
+    let shippingLabelUnlocked = Boolean(existingAwb && existingBuyerInvoiceNo);
 
     if (allUnavailable) {
       nextStatus = 'Cancelled';
@@ -4188,113 +4222,6 @@ export const marketplaceService = {
       newVendorNetPayout = vendorBilling.grandTotal;
     }
 
-    // Allocate GST Buyer Tax Invoice (HH/2627/xxxxx) & Vendor Invoice ONLY when stock is confirmed (!allUnavailable).
-    // Idempotent guard: NEVER regenerate or overwrite an invoice number already assigned to this sub-order.
-    const existingBuyerInvoiceNo = String(
-      subRow.buyer_invoice_no ||
-        subRow.invoice_number ||
-        existingSnap?.buyerInvoiceNo ||
-        existingSnap?.invoiceNumber ||
-        ''
-    ).trim();
-    const existingVendorInvoiceNo = String(
-      subRow.vendor_invoice_no || existingSnap?.vendorInvoiceNo || ''
-    ).trim();
-    const existingPoRefNo = String(
-      subRow.po_ref_no || existingSnap?.poRefNo || ''
-    ).trim();
-    const cleanVendorCode = String(subRow.vendor_code || 'V001')
-      .trim()
-      .toUpperCase();
-
-    let assignedBuyerInvoiceNo = existingBuyerInvoiceNo;
-    let assignedVendorInvoiceNo = existingVendorInvoiceNo;
-
-    if (!allUnavailable && (!assignedBuyerInvoiceNo || !assignedVendorInvoiceNo)) {
-      const { compact: fyCompact } = getIndianFinancialYear(nowIso);
-      let invRows: Array<{
-        invoice_number?: string;
-        buyer_invoice_no?: string;
-        vendor_invoice_no?: string;
-        vendor_code?: string;
-      }> = [];
-
-      const invPrimary = await supabase
-        .from('sub_orders')
-        .select('invoice_number, buyer_invoice_no, vendor_invoice_no, vendor_code')
-        .order('created_at', { ascending: false })
-        .limit(2000);
-
-      if (invPrimary.error && isMissingColumnOrSchemaError(invPrimary.error)) {
-        const invFallback = await supabase
-          .from('sub_orders')
-          .select('invoice_number, vendor_code')
-          .order('created_at', { ascending: false })
-          .limit(2000);
-        invRows = Array.isArray(invFallback.data)
-          ? (invFallback.data as Array<{
-              invoice_number?: string;
-              vendor_code?: string;
-            }>)
-          : [];
-      } else if (Array.isArray(invPrimary.data)) {
-        invRows = invPrimary.data as Array<{
-          invoice_number?: string;
-          buyer_invoice_no?: string;
-          vendor_invoice_no?: string;
-          vendor_code?: string;
-        }>;
-      }
-
-      if (!assignedBuyerInvoiceNo) {
-        let maxBuyerInvSeq = 0;
-        const buyerFyRegex = new RegExp(`^HH/${fyCompact}/0*(\\d+)$`, 'i');
-        invRows.forEach((rec) => {
-          [rec.buyer_invoice_no, rec.invoice_number].forEach((rawInv) => {
-            const invStr = String(rawInv || '').trim();
-            const fyMatch = invStr.match(buyerFyRegex);
-            if (fyMatch) {
-              const num = parseInt(fyMatch[1], 10);
-              if (Number.isFinite(num) && num > maxBuyerInvSeq) {
-                maxBuyerInvSeq = num;
-              }
-            }
-          });
-        });
-        assignedBuyerInvoiceNo = formatBuyerInvoiceNumber(
-          maxBuyerInvSeq + 1,
-          nowIso
-        );
-      }
-
-      if (!assignedVendorInvoiceNo) {
-        let maxVendorInvSeq = 0;
-        const escapedVendorCode = cleanVendorCode.replace(
-          /[.*+?^${}()|[\]\\]/g,
-          '\\$&'
-        );
-        const vendorInvFyRegex = new RegExp(
-          `^${escapedVendorCode}/${fyCompact}/0*(\\d+)$`,
-          'i'
-        );
-        invRows.forEach((rec) => {
-          const vInvStr = String(rec.vendor_invoice_no || '').trim();
-          const vMatch = vInvStr.match(vendorInvFyRegex);
-          if (vMatch) {
-            const num = parseInt(vMatch[1], 10);
-            if (Number.isFinite(num) && num > maxVendorInvSeq) {
-              maxVendorInvSeq = num;
-            }
-          }
-        });
-        assignedVendorInvoiceNo = formatVendorSelfBillingInvoiceNo(
-          cleanVendorCode,
-          maxVendorInvSeq + 1,
-          nowIso
-        );
-      }
-    }
-
     const resolvedNumBoxes = Math.max(
       1,
       Math.min(
@@ -4303,77 +4230,85 @@ export const marketplaceService = {
       )
     );
 
-    const updatedSnapshot = {
-      ...buildSubOrderInvoiceSnapshot({
-        invoiceNumber: allUnavailable ? existingBuyerInvoiceNo : assignedBuyerInvoiceNo,
-        masterOrderId,
-        subOrderId,
-        createdAt: String(subRow.created_at || nowIso),
-        invoiceDate: nowIso,
-        vendorId: String(subRow.vendor_id || ''),
-        vendorCode: cleanVendorCode,
-        vendorName: String(subRow.vendor_name || IN_HOUSE_VENDOR_NAME),
-        vendorAddress:
-          existingSnap?.vendorDetails?.address || 'Dadri, Greater Noida, UP',
-        vendorPickupPincode:
-          existingSnap?.vendorDetails?.pickupPincode || '203207',
-        vendorPhone: existingSnap?.vendorDetails?.phone || '917830831124',
-        customerName:
-          String(
-            masterRow?.customer_name ||
-              existingSnap?.customerDetails?.name ||
-              'Hardware Retailer'
-          ),
-        customerShopName:
-          String(
-            subRow.buyer_business_name ||
-              masterRow?.customer_shop_name ||
-              existingSnap?.customerDetails?.shopName ||
-              ''
-          ).trim() || undefined,
-        customerPhone:
-          String(
-            masterRow?.customer_phone ||
-              existingSnap?.customerDetails?.phone ||
-              ''
-          ),
-        customerAddress:
-          String(
-            masterRow?.customer_address ||
-              existingSnap?.customerDetails?.address ||
-              'Dadri, Greater Noida'
-          ),
-        customerGstin:
-          String(
-            subRow.buyer_gstin ||
-              masterRow?.buyer_gstin ||
-              existingSnap?.customerDetails?.gstin ||
-              ''
-          ).trim() || undefined,
-        items: updatedItems,
-        subtotal: newSubtotal,
-        deliveryCharge: newDeliveryCharge,
-        taxAmount: newTaxAmount,
-        grandTotal: newGrandTotal,
-        advancePaidOnline: newAdvanceShare,
-        codBalancePayable: newCodBalance,
-        advanceUpiRef: String(masterRow?.advance_payment_ref || ''),
-        paymentMethodLabel: existingSnap?.paymentMethodLabel,
-        gstEnabled,
-        gstPercent,
-        gstinNumber:
-          mappedSettings.gstSettings?.gstinNumber ||
-          existingSnap?.gstState?.gstinNumber,
-        settings: mappedSettings,
-      }),
-      buyerInvoiceNo:
-        (allUnavailable ? existingBuyerInvoiceNo : assignedBuyerInvoiceNo) ||
-        undefined,
-      vendorInvoiceNo:
-        (allUnavailable ? existingVendorInvoiceNo : assignedVendorInvoiceNo) ||
-        undefined,
-      poRefNo: existingPoRefNo || undefined,
-    };
+    // Preserve confirmed snapshot ONLY if Button 2 (AWB & Tax Invoice) already ran earlier;
+    // otherwise store ONLY a stockConfirmed marker with invoiceNumber: '' (ZERO invoice issued!).
+    const updatedSnapshotPayload: Record<string, unknown> =
+      !allUnavailable && existingBuyerInvoiceNo
+        ? {
+            ...buildSubOrderInvoiceSnapshot({
+              invoiceNumber: existingBuyerInvoiceNo,
+              masterOrderId,
+              subOrderId,
+              createdAt: String(subRow.created_at || nowIso),
+              invoiceDate:
+                existingSnap?.invoiceDate ||
+                String(subRow.stock_confirmed_at || nowIso),
+              vendorId: String(subRow.vendor_id || ''),
+              vendorCode: cleanVendorCode,
+              vendorName: String(subRow.vendor_name || IN_HOUSE_VENDOR_NAME),
+              vendorAddress:
+                existingSnap?.vendorDetails?.address ||
+                'Dadri, Greater Noida, UP',
+              vendorPickupPincode:
+                existingSnap?.vendorDetails?.pickupPincode || '203207',
+              vendorPhone: existingSnap?.vendorDetails?.phone || '917830831124',
+              customerName: String(
+                masterRow?.customer_name ||
+                  existingSnap?.customerDetails?.name ||
+                  'Hardware Retailer'
+              ),
+              customerShopName:
+                String(
+                  subRow.buyer_business_name ||
+                    masterRow?.customer_shop_name ||
+                    existingSnap?.customerDetails?.shopName ||
+                    ''
+                ).trim() || undefined,
+              customerPhone: String(
+                masterRow?.customer_phone ||
+                  existingSnap?.customerDetails?.phone ||
+                  ''
+              ),
+              customerAddress: String(
+                masterRow?.customer_address ||
+                  existingSnap?.customerDetails?.address ||
+                  'Dadri, Greater Noida'
+              ),
+              customerGstin:
+                String(
+                  subRow.buyer_gstin ||
+                    masterRow?.buyer_gstin ||
+                    existingSnap?.customerDetails?.gstin ||
+                    ''
+                ).trim() || undefined,
+              items: updatedItems,
+              subtotal: newSubtotal,
+              deliveryCharge: newDeliveryCharge,
+              taxAmount: newTaxAmount,
+              grandTotal: newGrandTotal,
+              advancePaidOnline: newAdvanceShare,
+              codBalancePayable: newCodBalance,
+              advanceUpiRef: String(masterRow?.advance_payment_ref || ''),
+              paymentMethodLabel: existingSnap?.paymentMethodLabel,
+              gstEnabled,
+              gstPercent,
+              gstinNumber:
+                mappedSettings.gstSettings?.gstinNumber ||
+                existingSnap?.gstState?.gstinNumber,
+              settings: mappedSettings,
+            }),
+            buyerInvoiceNo: existingBuyerInvoiceNo,
+            vendorInvoiceNo: existingVendorInvoiceNo || undefined,
+            poRefNo: existingPoRefNo || undefined,
+            stockConfirmed: true,
+            stockConfirmedAt: String(subRow.stock_confirmed_at || nowIso),
+          }
+        : {
+            invoiceNumber: '',
+            poRefNo: existingPoRefNo || undefined,
+            stockConfirmed: !allUnavailable,
+            stockConfirmedAt: nowIso,
+          };
 
     const targetSubOrderId = String(subRow.sub_order_id || subOrderId);
     const subRowPk =
@@ -4407,16 +4342,7 @@ export const marketplaceService = {
         : query.eq('sub_order_id', targetSubOrderId);
     };
 
-    const invoiceColsPatch: Record<string, unknown> = !allUnavailable
-      ? {
-          invoice_number: assignedBuyerInvoiceNo,
-          buyer_invoice_no: assignedBuyerInvoiceNo,
-          vendor_invoice_no: assignedVendorInvoiceNo,
-        }
-      : {};
-
     const fullSubUpdatePayload: Record<string, unknown> = {
-      ...invoiceColsPatch,
       items: updatedItems,
       subtotal: newSubtotal,
       vendor_subtotal: newVendorSubtotal,
@@ -4431,11 +4357,9 @@ export const marketplaceService = {
       vendor_net_payout: newVendorNetPayout,
       status: nextStatus,
       shipping_label_unlocked: shippingLabelUnlocked,
-      tracking_number: allUnavailable ? '' : awb,
-      awb_number: allUnavailable ? '' : awb,
       num_boxes: resolvedNumBoxes,
-      invoice_snapshot: updatedSnapshot,
-      stock_confirmed: true,
+      invoice_snapshot: updatedSnapshotPayload,
+      stock_confirmed: !allUnavailable,
       stock_confirmed_at: nowIso,
       cancellation_reason: cancellationReason,
     };
@@ -4446,34 +4370,12 @@ export const marketplaceService = {
       const primaryRes = await runSubOrderUpdate(fullSubUpdatePayload);
       subUpdateErr = primaryRes.error;
 
-      // If Postgres CHECK constraint rejects 'Packed', retry gracefully with 'Ready for Dispatch'
-      if (
-        subUpdateErr &&
-        !allUnavailable &&
-        nextStatus === 'Packed' &&
-        (subUpdateErr.code === '23514' ||
-          (subUpdateErr.message || '').toLowerCase().includes('check constraint'))
-      ) {
-        console.warn(
-          '[ConfirmStockAvailability] Status "Packed" rejected by DB constraint, falling back to "Ready for Dispatch":',
-          subUpdateErr
-        );
-        nextStatus = 'Ready for Dispatch';
-        const constraintRetry = await runSubOrderUpdate({
-          ...fullSubUpdatePayload,
-          status: nextStatus,
-        });
-        subUpdateErr = constraintRetry.error;
-      }
-
-      // Schema-safe fallback omitting optional columns if any remain incompatible
       if (subUpdateErr) {
         console.warn(
           '[ConfirmStockAvailability] Primary sub_orders update failed, trying core columns fallback:',
           subUpdateErr
         );
         const coreRetry = await runSubOrderUpdate({
-          ...invoiceColsPatch,
           items: updatedItems,
           subtotal: newSubtotal,
           tax_amount: newTaxAmount,
@@ -4481,27 +4383,25 @@ export const marketplaceService = {
           grand_total: newGrandTotal,
           status: nextStatus,
           shipping_label_unlocked: shippingLabelUnlocked,
-          stock_confirmed: true,
+          stock_confirmed: !allUnavailable,
           stock_confirmed_at: nowIso,
-          tracking_number: allUnavailable ? '' : awb,
+          invoice_snapshot: updatedSnapshotPayload,
         });
         subUpdateErr = coreRetry.error;
       }
 
-      // Final fallback: update items + totals + unlock flags + invoice numbers WITHOUT status
       if (subUpdateErr) {
         console.warn(
           '[ConfirmStockAvailability] Retrying sub_orders update without status column:',
           subUpdateErr
         );
         const noStatusRetry = await runSubOrderUpdate({
-          ...invoiceColsPatch,
           items: updatedItems,
           subtotal: newSubtotal,
           grand_total: newGrandTotal,
-          shipping_label_unlocked: shippingLabelUnlocked,
-          stock_confirmed: true,
+          stock_confirmed: !allUnavailable,
           stock_confirmed_at: nowIso,
+          invoice_snapshot: updatedSnapshotPayload,
         });
         subUpdateErr = noStatusRetry.error;
       }
@@ -4517,7 +4417,7 @@ export const marketplaceService = {
       );
     }
 
-    // Persist local override immediately so UI unlocks Step 2 and reflects assigned invoice numbers & totals right away
+    // Persist local override immediately so UI moves to Stage 2 (Confirmed / To Pack) WITHOUT AWB or Invoices
     writeLocalSubOrderOverride(subOrderId, {
       items: updatedItems,
       subtotal: newSubtotal,
@@ -4530,18 +4430,19 @@ export const marketplaceService = {
       adminCommissionAmount: newAdminCommission,
       vendorNetPayout: newVendorNetPayout,
       status: nextStatus,
-      shippingLabelUnlocked: shippingLabelUnlocked,
-      awbNumber: allUnavailable ? '' : awb,
+      shippingLabelUnlocked,
+      awbNumber: allUnavailable ? '' : existingAwb,
       numBoxes: resolvedNumBoxes,
-      invoiceNumber: allUnavailable ? existingBuyerInvoiceNo : assignedBuyerInvoiceNo,
+      invoiceNumber: allUnavailable ? '' : existingBuyerInvoiceNo,
       buyerInvoiceNo:
-        (allUnavailable ? existingBuyerInvoiceNo : assignedBuyerInvoiceNo) ||
-        undefined,
+        (!allUnavailable && existingBuyerInvoiceNo) || undefined,
       vendorInvoiceNo:
-        (allUnavailable ? existingVendorInvoiceNo : assignedVendorInvoiceNo) ||
-        undefined,
-      invoiceSnapshot: updatedSnapshot,
-      stockConfirmed: true,
+        (!allUnavailable && existingVendorInvoiceNo) || undefined,
+      invoiceSnapshot:
+        !allUnavailable && existingBuyerInvoiceNo
+          ? (updatedSnapshotPayload as unknown as InvoiceSnapshot)
+          : undefined,
+      stockConfirmed: !allUnavailable,
       stockConfirmedAt: nowIso,
       cancellationReason: cancellationReason || undefined,
     });
@@ -4673,12 +4574,487 @@ export const marketplaceService = {
       recalculatedGrandTotal: newGrandTotal,
       recalculatedCodBalance: newCodBalance,
       nextStatus,
-      awbNumber: allUnavailable ? '' : awb,
-      buyerInvoiceNo: allUnavailable ? existingBuyerInvoiceNo : assignedBuyerInvoiceNo,
-      vendorInvoiceNo: allUnavailable ? existingVendorInvoiceNo : assignedVendorInvoiceNo,
+      awbNumber: allUnavailable ? '' : existingAwb,
+      buyerInvoiceNo: allUnavailable ? '' : existingBuyerInvoiceNo,
+      vendorInvoiceNo: allUnavailable ? '' : existingVendorInvoiceNo,
       stockConfirmedAt: nowIso,
       numBoxes: resolvedNumBoxes,
       updatedItems,
+    };
+  },
+
+  /**
+   * BUTTON 2 (STAGE 3 — Dedicated API-Ready AWB & Tax Invoice Generation Trigger):
+   * Runs strictly AFTER Button 1 (Stock Confirmed). At this exact click:
+   *  1. Books/generates sequential AWB Number (ready for future live Delhivery/Shiprocket API hook)
+   *  2. Allocates live Supabase MAX + 1 Buyer Tax Invoice (HH/2627/00001...) & Vendor Invoice (V.../2627/00001...)
+   *  3. Sets invoice_date = current AWB generation timestamp (distinct from Stage 1 Order Placed time)
+   *  4. Moves status to 'Packed' (with DB CHECK fallback to 'Ready for Dispatch') and unlocks AWB + Tax Invoice PDFs.
+   */
+  async generateSubOrderAwbAndInvoices(params: {
+    masterOrderId: string;
+    subOrderId: string;
+    numBoxes?: number;
+    weightKg?: number;
+  }): Promise<{
+    nextStatus: SubOrderStatus;
+    awbNumber: string;
+    buyerInvoiceNo: string;
+    vendorInvoiceNo: string;
+    invoiceDateIso: string;
+    numBoxes: number;
+    weightKg?: number;
+    invoiceSnapshot: InvoiceSnapshot;
+  }> {
+    const { masterOrderId, subOrderId } = params;
+    const nowIso = new Date().toISOString();
+
+    const [{ data: rawSubRow }, { data: masterRow }, { data: allSubRows }, { data: settingsRow }] =
+      await Promise.all([
+        supabase
+          .from('sub_orders')
+          .select('*')
+          .eq('sub_order_id', subOrderId)
+          .maybeSingle(),
+        supabase
+          .from('master_orders')
+          .select('*')
+          .eq('master_order_id', masterOrderId)
+          .maybeSingle(),
+        supabase
+          .from('sub_orders')
+          .select('*')
+          .eq('master_order_id', masterOrderId),
+        supabase.from('app_settings').select('*').eq('id', 1).maybeSingle(),
+      ]);
+
+    const matchedFromAllSubs = (
+      Array.isArray(allSubRows)
+        ? allSubRows.find((r) => {
+            const rec = r as Record<string, unknown>;
+            return (
+              String(rec.sub_order_id || '').toLowerCase() ===
+                subOrderId.toLowerCase() ||
+              String(rec.id || '') === subOrderId
+            );
+          }) || (allSubRows.length === 1 ? allSubRows[0] : null)
+        : null
+    ) as Record<string, unknown> | null;
+
+    const dbSubRow: Record<string, unknown> | null =
+      (rawSubRow as Record<string, unknown> | null) || matchedFromAllSubs;
+
+    if (!dbSubRow) {
+      throw new Error('Sub-order record not found.');
+    }
+
+    const rawSnapObj =
+      dbSubRow.invoice_snapshot && typeof dbSubRow.invoice_snapshot === 'object'
+        ? (dbSubRow.invoice_snapshot as Record<string, unknown>)
+        : undefined;
+    const existingSnap =
+      rawSnapObj &&
+      typeof rawSnapObj.invoiceNumber === 'string' &&
+      rawSnapObj.invoiceNumber.trim()
+        ? (rawSnapObj as unknown as InvoiceSnapshot)
+        : undefined;
+
+    const currentStatus = String(dbSubRow.status || 'New Order') as SubOrderStatus;
+    if (currentStatus === 'Cancelled') {
+      throw new Error('Cannot generate AWB or Tax Invoice for a cancelled sub-order.');
+    }
+
+    const localOvr = readLocalSubOrderOverrides()[subOrderId];
+    const isStockConfirmed = Boolean(
+      dbSubRow.stock_confirmed ??
+        rawSnapObj?.stockConfirmed ??
+        localOvr?.stockConfirmed ??
+        (Boolean(dbSubRow.shipping_label_unlocked) || currentStatus !== 'New Order')
+    );
+    if (!isStockConfirmed) {
+      throw new Error(
+        'Please confirm stock availability (Button 1) before generating AWB & Tax Invoice.'
+      );
+    }
+
+    const currentItems: OrderItem[] = Array.isArray(dbSubRow.items)
+      ? (dbSubRow.items as OrderItem[])
+      : Array.isArray(localOvr?.items)
+      ? localOvr.items
+      : [];
+    const availableItems = currentItems.filter((it) => isOrderItemAvailable(it));
+    if (currentItems.length > 0 && availableItems.length === 0) {
+      throw new Error('Cannot generate AWB & Tax Invoice when all items are out of stock.');
+    }
+
+    const mappedSettings = settingsRow
+      ? mapAppSettingsRowToStoreSettings(settingsRow as Record<string, unknown>)
+          .settings
+      : INITIAL_SETTINGS;
+
+    const cleanVendorCode = String(dbSubRow.vendor_code || 'V001')
+      .trim()
+      .toUpperCase();
+    const resolvedNumBoxes = Math.max(
+      1,
+      Math.min(
+        999,
+        Math.round(
+          params.numBoxes ??
+            Number(dbSubRow.num_boxes || localOvr?.numBoxes || 1)
+        )
+      )
+    );
+    const resolvedWeightKg =
+      params.weightKg !== undefined && Number(params.weightKg) > 0
+        ? Number(Number(params.weightKg).toFixed(2))
+        : Number(rawSnapObj?.weightKg || 0) > 0
+        ? Number(rawSnapObj?.weightKg)
+        : undefined;
+
+    // 1. Allocate AWB (API-ready slot: future live Delhivery/Shiprocket booking plugs in right here)
+    const existingAwb = String(
+      dbSubRow.awb_number ||
+        dbSubRow.tracking_number ||
+        localOvr?.awbNumber ||
+        ''
+    ).trim();
+    const awb =
+      existingAwb ||
+      `AWB-HH-${subOrderId
+        .replace(/[^A-Z0-9]/gi, '')
+        .slice(-8)
+        .toUpperCase()}`;
+
+    // 2. Live Supabase MAX + 1 GST Buyer & Vendor Invoice Allocation (strictly idempotent)
+    const existingBuyerInvoiceNo = String(
+      dbSubRow.buyer_invoice_no ||
+        dbSubRow.invoice_number ||
+        existingSnap?.buyerInvoiceNo ||
+        existingSnap?.invoiceNumber ||
+        localOvr?.buyerInvoiceNo ||
+        ''
+    ).trim();
+    const existingVendorInvoiceNo = String(
+      dbSubRow.vendor_invoice_no ||
+        existingSnap?.vendorInvoiceNo ||
+        localOvr?.vendorInvoiceNo ||
+        ''
+    ).trim();
+    const existingPoRefNo = String(
+      dbSubRow.po_ref_no ||
+        existingSnap?.poRefNo ||
+        (typeof rawSnapObj?.poRefNo === 'string' ? rawSnapObj.poRefNo : '') ||
+        ''
+    ).trim();
+
+    let assignedBuyerInvoiceNo = existingBuyerInvoiceNo;
+    let assignedVendorInvoiceNo = existingVendorInvoiceNo;
+
+    if (!assignedBuyerInvoiceNo || !assignedVendorInvoiceNo) {
+      const { compact: fyCompact } = getIndianFinancialYear(nowIso);
+      let invRows: Array<{
+        invoice_number?: string;
+        buyer_invoice_no?: string;
+        vendor_invoice_no?: string;
+        vendor_code?: string;
+      }> = [];
+
+      const invPrimary = await supabase
+        .from('sub_orders')
+        .select('invoice_number, buyer_invoice_no, vendor_invoice_no, vendor_code')
+        .order('created_at', { ascending: false })
+        .limit(2000);
+
+      if (invPrimary.error && isMissingColumnOrSchemaError(invPrimary.error)) {
+        const invFallback = await supabase
+          .from('sub_orders')
+          .select('invoice_number, vendor_code')
+          .order('created_at', { ascending: false })
+          .limit(2000);
+        invRows = Array.isArray(invFallback.data)
+          ? (invFallback.data as Array<{
+              invoice_number?: string;
+              vendor_code?: string;
+            }>)
+          : [];
+      } else if (Array.isArray(invPrimary.data)) {
+        invRows = invPrimary.data as Array<{
+          invoice_number?: string;
+          buyer_invoice_no?: string;
+          vendor_invoice_no?: string;
+          vendor_code?: string;
+        }>;
+      }
+
+      if (!assignedBuyerInvoiceNo) {
+        let maxBuyerInvSeq = 0;
+        const buyerFyRegex = new RegExp(`^HH/${fyCompact}/0*(\\d+)$`, 'i');
+        invRows.forEach((rec) => {
+          [rec.buyer_invoice_no, rec.invoice_number].forEach((rawInv) => {
+            const invStr = String(rawInv || '').trim();
+            const fyMatch = invStr.match(buyerFyRegex);
+            if (fyMatch) {
+              const num = parseInt(fyMatch[1], 10);
+              if (Number.isFinite(num) && num > maxBuyerInvSeq) {
+                maxBuyerInvSeq = num;
+              }
+            }
+          });
+        });
+        assignedBuyerInvoiceNo = formatBuyerInvoiceNumber(
+          maxBuyerInvSeq + 1,
+          nowIso
+        );
+      }
+
+      if (!assignedVendorInvoiceNo) {
+        let maxVendorInvSeq = 0;
+        const escapedVendorCode = cleanVendorCode.replace(
+          /[.*+?^${}()|[\]\\]/g,
+          '\\$&'
+        );
+        const vendorInvFyRegex = new RegExp(
+          `^${escapedVendorCode}/${fyCompact}/0*(\\d+)$`,
+          'i'
+        );
+        invRows.forEach((rec) => {
+          const vInvStr = String(rec.vendor_invoice_no || '').trim();
+          const vMatch = vInvStr.match(vendorInvFyRegex);
+          if (vMatch) {
+            const num = parseInt(vMatch[1], 10);
+            if (Number.isFinite(num) && num > maxVendorInvSeq) {
+              maxVendorInvSeq = num;
+            }
+          }
+        });
+        assignedVendorInvoiceNo = formatVendorSelfBillingInvoiceNo(
+          cleanVendorCode,
+          maxVendorInvSeq + 1,
+          nowIso
+        );
+      }
+    }
+
+    // 3. Build Invoice Snapshot with invoiceDate = exact AWB Generation timestamp (distinct from Stage 1 created_at)
+    const gstEnabled = Boolean(
+      existingSnap?.gstState?.gstEnabled ??
+        (Number(dbSubRow.tax_amount || 0) > 0 || mappedSettings.gstSettings?.enableGst)
+    );
+    const gstPercent = Number(
+      existingSnap?.gstState?.gstPercent ??
+        mappedSettings.gstSettings?.defaultGstPercent ??
+        18
+    );
+
+    const updatedSnapshot = {
+      ...buildSubOrderInvoiceSnapshot({
+        invoiceNumber: assignedBuyerInvoiceNo,
+        masterOrderId,
+        subOrderId,
+        createdAt: String(dbSubRow.created_at || masterRow?.created_at || nowIso),
+        invoiceDate: nowIso,
+        vendorId: String(dbSubRow.vendor_id || ''),
+        vendorCode: cleanVendorCode,
+        vendorName: String(dbSubRow.vendor_name || IN_HOUSE_VENDOR_NAME),
+        vendorAddress:
+          existingSnap?.vendorDetails?.address || 'Dadri, Greater Noida, UP',
+        vendorPickupPincode:
+          existingSnap?.vendorDetails?.pickupPincode || '203207',
+        vendorPhone: existingSnap?.vendorDetails?.phone || '917830831124',
+        customerName: String(
+          masterRow?.customer_name ||
+            existingSnap?.customerDetails?.name ||
+            'Hardware Retailer'
+        ),
+        customerShopName:
+          String(
+            dbSubRow.buyer_business_name ||
+              masterRow?.customer_shop_name ||
+              existingSnap?.customerDetails?.shopName ||
+              ''
+          ).trim() || undefined,
+        customerPhone: String(
+          masterRow?.customer_phone ||
+            existingSnap?.customerDetails?.phone ||
+            ''
+        ),
+        customerAddress: String(
+          masterRow?.customer_address ||
+            existingSnap?.customerDetails?.address ||
+            'Dadri, Greater Noida'
+        ),
+        customerGstin:
+          String(
+            dbSubRow.buyer_gstin ||
+              masterRow?.buyer_gstin ||
+              existingSnap?.customerDetails?.gstin ||
+              ''
+          ).trim() || undefined,
+        items: currentItems,
+        subtotal: Number(dbSubRow.subtotal || 0),
+        deliveryCharge: Number(dbSubRow.delivery_charge ?? 150),
+        taxAmount: Number(dbSubRow.tax_amount || 0),
+        grandTotal: Number(dbSubRow.grand_total || 0),
+        advancePaidOnline: Number(
+          dbSubRow.advance_share ?? dbSubRow.advance_paid ?? 0
+        ),
+        codBalancePayable: Number(
+          dbSubRow.cod_balance_payable ?? dbSubRow.cod_payable ?? 0
+        ),
+        advanceUpiRef: String(masterRow?.advance_payment_ref || ''),
+        paymentMethodLabel: existingSnap?.paymentMethodLabel,
+        gstEnabled,
+        gstPercent,
+        gstinNumber:
+          mappedSettings.gstSettings?.gstinNumber ||
+          existingSnap?.gstState?.gstinNumber,
+        settings: mappedSettings,
+      }),
+      buyerInvoiceNo: assignedBuyerInvoiceNo,
+      vendorInvoiceNo: assignedVendorInvoiceNo,
+      poRefNo: existingPoRefNo || undefined,
+      stockConfirmed: true,
+      stockConfirmedAt: nowIso,
+      ...(resolvedWeightKg ? { weightKg: resolvedWeightKg } : {}),
+    };
+
+    let nextStatus: SubOrderStatus =
+      currentStatus === 'New Order' ? 'Packed' : currentStatus;
+    const targetSubOrderId = String(dbSubRow.sub_order_id || subOrderId);
+    const subRowPk =
+      dbSubRow.id !== undefined && dbSubRow.id !== null ? dbSubRow.id : null;
+    const existingSubCols = new Set(Object.keys(dbSubRow));
+
+    const filterPayloadToCols = (
+      payload: Record<string, unknown>,
+      allowedCols: Set<string>
+    ): Record<string, unknown> => {
+      const filtered: Record<string, unknown> = {};
+      Object.entries(payload).forEach(([key, val]) => {
+        if (allowedCols.has(key)) {
+          filtered[key] = val;
+        }
+      });
+      return filtered;
+    };
+
+    const runSubOrderUpdate = async (patch: Record<string, unknown>) => {
+      const cleanPatch = filterPayloadToCols(patch, existingSubCols);
+      if (Object.keys(cleanPatch).length === 0) return { error: null };
+      const query = supabase.from('sub_orders').update(cleanPatch);
+      return subRowPk !== null
+        ? query.eq('id', subRowPk)
+        : query.eq('sub_order_id', targetSubOrderId);
+    };
+
+    const fullBillingPayload: Record<string, unknown> = {
+      invoice_number: assignedBuyerInvoiceNo,
+      buyer_invoice_no: assignedBuyerInvoiceNo,
+      vendor_invoice_no: assignedVendorInvoiceNo,
+      status: nextStatus,
+      shipping_label_unlocked: true,
+      tracking_number: awb,
+      awb_number: awb,
+      num_boxes: resolvedNumBoxes,
+      invoice_snapshot: updatedSnapshot,
+      stock_confirmed: true,
+      stock_confirmed_at: nowIso,
+    };
+
+    let subUpdateErr: { code?: string; message?: string } | null = null;
+    const primaryRes = await runSubOrderUpdate(fullBillingPayload);
+    subUpdateErr = primaryRes.error;
+
+    if (
+      subUpdateErr &&
+      nextStatus === 'Packed' &&
+      (subUpdateErr.code === '23514' ||
+        (subUpdateErr.message || '').toLowerCase().includes('check constraint'))
+    ) {
+      nextStatus = 'Ready for Dispatch';
+      const retry = await runSubOrderUpdate({
+        ...fullBillingPayload,
+        status: nextStatus,
+      });
+      subUpdateErr = retry.error;
+    }
+
+    if (subUpdateErr) {
+      const coreRetry = await runSubOrderUpdate({
+        invoice_number: assignedBuyerInvoiceNo,
+        buyer_invoice_no: assignedBuyerInvoiceNo,
+        vendor_invoice_no: assignedVendorInvoiceNo,
+        tracking_number: awb,
+        awb_number: awb,
+        shipping_label_unlocked: true,
+        invoice_snapshot: updatedSnapshot,
+        stock_confirmed: true,
+        stock_confirmed_at: nowIso,
+      });
+      subUpdateErr = coreRetry.error;
+    }
+
+    if (subUpdateErr) {
+      throw new Error(
+        `Could not generate AWB & Tax Invoice (${subUpdateErr.message || subUpdateErr.code || 'Database update rejected'}).`
+      );
+    }
+
+    writeLocalSubOrderOverride(subOrderId, {
+      status: nextStatus,
+      shippingLabelUnlocked: true,
+      awbNumber: awb,
+      numBoxes: resolvedNumBoxes,
+      invoiceNumber: assignedBuyerInvoiceNo,
+      buyerInvoiceNo: assignedBuyerInvoiceNo,
+      vendorInvoiceNo: assignedVendorInvoiceNo,
+      invoiceSnapshot: updatedSnapshot,
+      stockConfirmed: true,
+      stockConfirmedAt: nowIso,
+    });
+
+    if (masterRow) {
+      const siblingRows = (Array.isArray(allSubRows) ? allSubRows : []).map(
+        (r) => {
+          const rec = r as Record<string, unknown>;
+          return String(rec.sub_order_id || '') === targetSubOrderId
+            ? { ...rec, status: nextStatus }
+            : rec;
+        }
+      );
+      const nextMasterStatus = deriveMasterOrderStatusFromSubOrders(
+        siblingRows.map(
+          (r) =>
+            ({
+              status: String(r.status || 'New Order') as SubOrderStatus,
+            }) as VendorSubOrder
+        ),
+        (masterRow.status as OrderStatus) || 'Pending'
+      );
+      const masterPk = (masterRow as Record<string, unknown>).id;
+      const mQuery = supabase
+        .from('master_orders')
+        .update({ status: nextMasterStatus });
+      const { error: mErr } =
+        masterPk !== undefined && masterPk !== null
+          ? await mQuery.eq('id', masterPk)
+          : await mQuery.eq('master_order_id', masterOrderId);
+      if (mErr) {
+        console.warn('[GenerateAwbAndInvoices] Non-fatal master sync:', mErr);
+      }
+    }
+
+    await awaitLiveRefresh();
+    return {
+      nextStatus,
+      awbNumber: awb,
+      buyerInvoiceNo: assignedBuyerInvoiceNo,
+      vendorInvoiceNo: assignedVendorInvoiceNo,
+      invoiceDateIso: nowIso,
+      numBoxes: resolvedNumBoxes,
+      weightKg: resolvedWeightKg,
+      invoiceSnapshot: updatedSnapshot,
     };
   },
 

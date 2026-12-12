@@ -36,6 +36,7 @@ import {
 import {
   ArtworkKey,
   Category,
+  InvoiceSnapshot,
   Order,
   OrderItem,
   Product,
@@ -160,6 +161,21 @@ interface VendorAdminPortalProps {
     numBoxes?: number;
     updatedItems?: OrderItem[];
   }>;
+  onGenerateSubOrderAwb?: (params: {
+    masterOrderId: string;
+    subOrderId: string;
+    numBoxes?: number;
+    weightKg?: number;
+  }) => Promise<{
+    nextStatus: SubOrderStatus;
+    awbNumber: string;
+    buyerInvoiceNo: string;
+    vendorInvoiceNo: string;
+    invoiceDateIso: string;
+    numBoxes: number;
+    weightKg?: number;
+    invoiceSnapshot?: InvoiceSnapshot;
+  }>;
   onUpdateVendorOrderStatus: (
     order: Order,
     vendorId: string,
@@ -223,6 +239,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   onUpdateSubOrderStatus,
   onRestockSubOrder,
   onConfirmSubOrderStock,
+  onGenerateSubOrderAwb,
   onUpdateStockInline,
   onUpdateSubOrderBoxes,
   onShowToast,
@@ -240,6 +257,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   const [orderListFilter, setOrderListFilter] = useState<
     | 'all'
     | 'new'
+    | 'confirmed_to_pack'
     | 'packed'
     | 'in_transit'
     | 'paid'
@@ -271,16 +289,21 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
   const [confirmingStockMap, setConfirmingStockMap] = useState<
     Record<string, boolean>
   >({});
+  const [generatingAwbMap, setGeneratingAwbMap] = useState<
+    Record<string, boolean>
+  >({});
   const [localConfirmedSubOrders, setLocalConfirmedSubOrders] = useState<
     Record<string, Partial<VendorSubOrder>>
   >({});
   const [stockConfirmErrorMap, setStockConfirmErrorMap] = useState<
     Record<string, string>
   >({});
-  // Editable No. of Boxes per sub-order before downloading Pickup Challan / AWB
+  const [awbErrorMap, setAwbErrorMap] = useState<Record<string, string>>({});
+  // Editable No. of Boxes & optional Weight (kg) per sub-order for Step 2 AWB & Pickup Challan
   const [boxCountDrafts, setBoxCountDrafts] = useState<Record<string, number>>(
     {}
   );
+  const [weightDrafts, setWeightDrafts] = useState<Record<string, string>>({});
 
   const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [pushPerm, setPushPerm] = useState<PushPermissionStatus>(() =>
@@ -431,7 +454,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     );
   }, [myProducts, productSearch]);
 
-  // Strictly isolated Vendor Sub-Orders belonging ONLY to this vendor
+  // Strictly isolated Vendor Sub-Orders belonging ONLY to this vendor (merged with local optimistic patches)
   const mySubOrders = useMemo(() => {
     if (!activeVendor) return [];
     const results: Array<{
@@ -441,19 +464,36 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
 
     orders.forEach((order) => {
       const subList = order.subOrders || [];
-      subList.forEach((sub) => {
+      subList.forEach((rawSub) => {
         if (
-          sub.vendorId === activeVendor.id ||
-          sub.vendorId === activeVendor.vendorId ||
-          sub.vendorCode === activeVendor.vendorCode
+          rawSub.vendorId === activeVendor.id ||
+          rawSub.vendorId === activeVendor.vendorId ||
+          rawSub.vendorCode === activeVendor.vendorCode
         ) {
-          results.push({ masterOrder: order, subOrder: sub });
+          const patch = localConfirmedSubOrders[rawSub.subOrderId];
+          const mergedSub: VendorSubOrder = patch
+            ? {
+                ...rawSub,
+                ...patch,
+                status:
+                  rawSub.status !== 'New Order' && rawSub.status !== 'Packed'
+                    ? rawSub.status
+                    : patch.status || rawSub.status,
+                buyerInvoiceNo: rawSub.buyerInvoiceNo || patch.buyerInvoiceNo,
+                vendorInvoiceNo:
+                  rawSub.vendorInvoiceNo || patch.vendorInvoiceNo,
+                awbNumber: rawSub.awbNumber || patch.awbNumber,
+                invoiceSnapshot:
+                  rawSub.invoiceSnapshot || patch.invoiceSnapshot,
+              }
+            : rawSub;
+          results.push({ masterOrder: order, subOrder: mergedSub });
         }
       });
     });
 
     return results;
-  }, [orders, activeVendor]);
+  }, [orders, activeVendor, localConfirmedSubOrders]);
 
   const vendorStats = useMemo(() => {
     const outOfStockCount = myProducts.filter(
@@ -490,20 +530,51 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
       return sum + getSubOrderVendorBaseTotal(entry.subOrder);
     }, 0);
 
-    const newCount = mySubOrders.filter(
-      (e) =>
-        e.masterOrder.orderStatus !== 'Cancelled' &&
+    const isSubConfirmed = (s: VendorSubOrder) =>
+      Boolean(s.stockConfirmed || s.shippingLabelUnlocked || s.status !== 'New Order');
+    const hasSubAwbAndInv = (s: VendorSubOrder) =>
+      Boolean(String(s.buyerInvoiceNo || s.invoiceNumber || '').trim()) &&
+      Boolean(String(s.awbNumber || s.awbCode || '').trim());
+
+    const newCount = mySubOrders.filter((e) => {
+      const isCancelled =
+        e.masterOrder.orderStatus === 'Cancelled' ||
+        e.subOrder.status === 'Cancelled';
+      return (
+        !isCancelled &&
+        !isSubConfirmed(e.subOrder) &&
         (e.subOrder.status === 'New Order' ||
           e.subOrder.status === 'Pending Video Approval' ||
           e.subOrder.status === 'Video Rejected')
-    ).length;
+      );
+    }).length;
 
-    const packedCount = mySubOrders.filter(
-      (e) =>
-        e.masterOrder.orderStatus !== 'Cancelled' &&
-        (e.subOrder.status === 'Packed' ||
-          e.subOrder.status === 'Ready for Dispatch')
-    ).length;
+    const confirmedToPackCount = mySubOrders.filter((e) => {
+      const isCancelled =
+        e.masterOrder.orderStatus === 'Cancelled' ||
+        e.subOrder.status === 'Cancelled';
+      return (
+        !isCancelled &&
+        !isRtoStatus(e.subOrder.status) &&
+        e.subOrder.status !== 'In Transit' &&
+        e.subOrder.status !== 'Delivered' &&
+        isSubConfirmed(e.subOrder) &&
+        !hasSubAwbAndInv(e.subOrder)
+      );
+    }).length;
+
+    const packedCount = mySubOrders.filter((e) => {
+      const isCancelled =
+        e.masterOrder.orderStatus === 'Cancelled' ||
+        e.subOrder.status === 'Cancelled';
+      return (
+        !isCancelled &&
+        !isRtoStatus(e.subOrder.status) &&
+        e.subOrder.status !== 'In Transit' &&
+        e.subOrder.status !== 'Delivered' &&
+        hasSubAwbAndInv(e.subOrder)
+      );
+    }).length;
 
     const inTransitCount = mySubOrders.filter(
       (e) =>
@@ -588,6 +659,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
       totalSales,
       deliveredSales,
       newCount,
+      confirmedToPackCount,
       packedCount,
       inTransitCount,
       paidCount,
@@ -1566,6 +1638,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 badgeLabel = 'PACKED';
                                 badgeClass =
                                   'bg-purple-50 text-purple-700 border border-purple-100';
+                              } else if (subOrder.stockConfirmed) {
+                                badgeLabel = 'CONFIRMED';
+                                badgeClass =
+                                  'bg-sky-50 text-sky-700 border border-sky-200';
                               }
 
                               return (
@@ -1776,30 +1852,29 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   <Package className="w-4 h-4 text-amber-400" />
                   <span>
                     {enablePackagingVideo
-                      ? '4-Step Order Fulfillment Workflow (Stock → Label → Video → Dispatch)'
-                      : '3-Step Order Fulfillment Workflow (Stock → Label → Dispatch)'}
+                      ? '4-Stage Fulfillment Workflow (Confirm Stock → Generate AWB & Tax Invoice → Video & Challan → Dispatch)'
+                      : '4-Stage Fulfillment Workflow (Confirm Stock → Generate AWB & Tax Invoice → Ready for Pickup & Challan → Dispatch)'}
                   </span>
                 </h2>
                 <p className="text-xs text-slate-300 mt-0.5">
-                  <strong>1.</strong> Confirm item stock availability ·{' '}
-                  <strong>2.</strong> Print Shipping Label, Pickup Challan &amp;
-                  Purchase Invoice ·{' '}
+                  <strong>1.</strong> Confirm Stock / Accept Order (no AWB or GST Invoice yet) ·{' '}
+                  <strong>2.</strong> Enter Boxes/Weight &amp; Generate AWB + Tax Invoices ·{' '}
                   {enablePackagingVideo ? (
                     <>
-                      <strong>3.</strong> Upload packing video showing items
-                      &amp; pasted label (max {MAX_PACKING_VIDEO_MB} MB) ·{' '}
-                      <strong>4.</strong> Mark Ready for Dispatch / Dispatched.
+                      <strong>3.</strong> Upload packing video (max {MAX_PACKING_VIDEO_MB} MB) &amp; click Ready for Pickup for Challan ·{' '}
+                      <strong>4.</strong> Mark Dispatched / Delivered.
                     </>
                   ) : (
                     <>
-                      <strong>3.</strong> Mark Ready for Dispatch / Dispatched.
+                      <strong>3.</strong> Click Ready for Pickup to unlock Pickup Challan ·{' '}
+                      <strong>4.</strong> Mark Dispatched / Delivered.
                     </>
                   )}
                 </p>
               </div>
             </div>
 
-            {/* 7-Status Orders Filter Bar (Synced with Overview KPI Cards) */}
+            {/* Stage-Synced Orders Filter Bar (Zero Disappearing Orders) */}
             <div className="flex flex-wrap items-center gap-2">
               {(
                 [
@@ -1809,15 +1884,19 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   },
                   {
                     id: 'new',
-                    label: `New (${vendorStats.newCount})`,
+                    label: `Pending (${vendorStats.newCount})`,
+                  },
+                  {
+                    id: 'confirmed_to_pack',
+                    label: `Confirmed / To Pack (${vendorStats.confirmedToPackCount})`,
                   },
                   {
                     id: 'packed',
-                    label: `Packed (${vendorStats.packedCount})`,
+                    label: `Packed / AWB Ready (${vendorStats.packedCount})`,
                   },
                   {
                     id: 'in_transit',
-                    label: `In Transit (${vendorStats.inTransitCount})`,
+                    label: `Dispatched (${vendorStats.inTransitCount})`,
                   },
                   {
                     id: 'paid',
@@ -1847,6 +1926,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       active
                         ? tab.id === 'rto'
                           ? 'bg-orange-600 text-white shadow-2xs'
+                          : tab.id === 'confirmed_to_pack'
+                          ? 'bg-sky-700 text-white shadow-2xs'
                           : 'bg-slate-900 text-white shadow-2xs'
                         : 'bg-white border border-neutral-200 text-neutral-600 hover:text-neutral-900'
                     }`}
@@ -1863,20 +1944,47 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   const isCancelled =
                     subOrder.status === 'Cancelled' ||
                     masterOrder.orderStatus === 'Cancelled';
+                  const isConfirmed = Boolean(
+                    subOrder.stockConfirmed ||
+                      subOrder.shippingLabelUnlocked ||
+                      subOrder.status !== 'New Order'
+                  );
+                  const hasAwbAndInv =
+                    Boolean(
+                      String(
+                        subOrder.buyerInvoiceNo || subOrder.invoiceNumber || ''
+                      ).trim()
+                    ) &&
+                    Boolean(
+                      String(subOrder.awbNumber || subOrder.awbCode || '').trim()
+                    );
                   if (orderListFilter === 'all') return true;
                   if (orderListFilter === 'new') {
                     return (
                       !isCancelled &&
+                      !isConfirmed &&
                       (subOrder.status === 'New Order' ||
                         subOrder.status === 'Pending Video Approval' ||
                         subOrder.status === 'Video Rejected')
                     );
                   }
+                  if (orderListFilter === 'confirmed_to_pack') {
+                    return (
+                      !isCancelled &&
+                      !isRtoStatus(subOrder.status) &&
+                      subOrder.status !== 'In Transit' &&
+                      subOrder.status !== 'Delivered' &&
+                      isConfirmed &&
+                      !hasAwbAndInv
+                    );
+                  }
                   if (orderListFilter === 'packed') {
                     return (
                       !isCancelled &&
-                      (subOrder.status === 'Packed' ||
-                        subOrder.status === 'Ready for Dispatch')
+                      !isRtoStatus(subOrder.status) &&
+                      subOrder.status !== 'In Transit' &&
+                      subOrder.status !== 'Delivered' &&
+                      hasAwbAndInv
                     );
                   }
                   if (orderListFilter === 'in_transit') {
@@ -1907,7 +2015,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   <ShoppingBag className="w-10 h-10 text-neutral-300 mx-auto mb-2" />
                   <h3 className="text-sm font-bold text-neutral-900">
                     {orderListFilter !== 'all'
-                      ? `No "${orderListFilter.replace('_', ' ').toUpperCase()}" orders for [${activeVendor.vendorCode}]`
+                      ? `No "${orderListFilter.replace(/_/g, ' ').toUpperCase()}" orders for [${activeVendor.vendorCode}]`
                       : `No orders yet for [${activeVendor.vendorCode}]`}
                   </h3>
                   <p className="mt-1 text-xs text-neutral-500">
@@ -1917,21 +2025,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   </p>
                 </div>
               ) : (
-                displayedSubOrders.map(({ masterOrder, subOrder: rawSubOrder }) => {
-                  const localConfirmedPatch =
-                    localConfirmedSubOrders[rawSubOrder.subOrderId];
-                  const subOrder: VendorSubOrder = localConfirmedPatch
-                    ? {
-                        ...rawSubOrder,
-                        ...localConfirmedPatch,
-                        // Respect further backend progression (e.g. Ready for Dispatch / In Transit / Delivered)
-                        status:
-                          rawSubOrder.status !== 'New Order' &&
-                          rawSubOrder.status !== 'Packed'
-                            ? rawSubOrder.status
-                            : localConfirmedPatch.status || rawSubOrder.status,
-                      }
-                    : rawSubOrder;
+                displayedSubOrders.map(({ masterOrder, subOrder }) => {
 
                   const subIsRto = isRtoStatus(subOrder.status);
                   const isSubCancelled =
@@ -2002,8 +2096,13 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   const isConfirmingStock = Boolean(
                     confirmingStockMap[subOrder.subOrderId]
                   );
+                  const isGeneratingAwb = Boolean(
+                    generatingAwbMap[subOrder.subOrderId]
+                  );
                   const stockConfirmError =
                     stockConfirmErrorMap[subOrder.subOrderId] || '';
+                  const awbError = awbErrorMap[subOrder.subOrderId] || '';
+                  const weightDraftVal = weightDrafts[subOrder.subOrderId] ?? '';
 
                   // Resolve current draft or saved availability per item (every item defaults to 'available')
                   const savedDraft = stockDraftsMap[subOrder.subOrderId] || {};
@@ -2050,8 +2149,14 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                     ? draftVendorSubtotal
                     : getSubOrderVendorBaseTotal(subOrder);
 
+                  // BUTTON 1: Confirm Stock / Accept Order ONLY (ZERO AWB / ZERO GST Invoice)
                   const handleConfirmStockClick = async () => {
-                    if (!onConfirmSubOrderStock || isDispatchedOrDone || isConfirmingStock) {
+                    if (
+                      !onConfirmSubOrderStock ||
+                      isDispatchedOrDone ||
+                      isStep2Unlocked ||
+                      isConfirmingStock
+                    ) {
                       return;
                     }
                     const payloadMap: Record<number, 'available' | 'not_available'> =
@@ -2077,30 +2182,25 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                         masterOrderId: masterOrder.id,
                         subOrderId: subOrder.subOrderId,
                         itemAvailabilities: payloadMap,
-                        numBoxes: currentBoxesForSub,
                       });
                       const confirmedStatus: SubOrderStatus =
                         res.nextStatus ||
-                        (res.allUnavailable ? 'Cancelled' : 'Packed');
+                        (res.allUnavailable ? 'Cancelled' : 'New Order');
                       setLocalConfirmedSubOrders((prev) => ({
                         ...prev,
                         [subOrder.subOrderId]: {
-                          stockConfirmed: true,
+                          stockConfirmed: !res.allUnavailable,
                           stockConfirmedAt:
                             res.stockConfirmedAt || new Date().toISOString(),
-                          shippingLabelUnlocked: !res.allUnavailable,
+                          shippingLabelUnlocked: false,
                           status: confirmedStatus,
                           vendorSubtotal: res.recalculatedVendorSubtotal,
                           grandTotal: res.recalculatedGrandTotal,
                           codBalanceToCollect: res.recalculatedCodBalance,
-                          awbNumber: res.awbNumber ?? subOrder.awbNumber,
-                          numBoxes: res.numBoxes ?? currentBoxesForSub,
-                          invoiceNumber:
-                            res.buyerInvoiceNo ?? subOrder.invoiceNumber,
-                          buyerInvoiceNo:
-                            res.buyerInvoiceNo || subOrder.buyerInvoiceNo,
-                          vendorInvoiceNo:
-                            res.vendorInvoiceNo || subOrder.vendorInvoiceNo,
+                          awbNumber: '',
+                          invoiceNumber: '',
+                          buyerInvoiceNo: undefined,
+                          vendorInvoiceNo: undefined,
                           cancellationReason: res.allUnavailable
                             ? 'Cancelled (Out of Stock)'
                             : undefined,
@@ -2117,19 +2217,19 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       });
                       if (res.allUnavailable) {
                         onShowToast(
-                          `All items unavailable — Sub-Order ${subOrder.subOrderId} marked Cancelled (Out of Stock).`,
+                          `All items unavailable — Sub-Order ${subOrder.subOrderId} marked Cancelled (Out of Stock). Zero GST invoice numbers consumed.`,
                           'info'
                         );
                       } else if (res.unavailableCount > 0) {
                         onShowToast(
-                          `Stock confirmed! ${res.unavailableCount} item(s) excluded & totals recalculated (Base: ${formatRupees(
+                          `Stock confirmed! ${res.unavailableCount} item(s) excluded (Base: ${formatRupees(
                             res.recalculatedVendorSubtotal
-                          )}). Step 2 unlocked!`,
+                          )}). Now enter boxes & click "Generate AWB & Tax Invoice" in Step 2.`,
                           'success'
                         );
                       } else {
                         onShowToast(
-                          `All ${res.availableCount} item(s) confirmed available! Shipping Label & Invoices unlocked in Step 2.`,
+                          `Stock confirmed (${res.availableCount} item(s))! Now enter boxes & click "Generate AWB & Tax Invoice" in Step 2.`,
                           'success'
                         );
                       }
@@ -2146,6 +2246,80 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                       onShowToast(errMsg, 'error');
                     } finally {
                       setConfirmingStockMap((prev) => ({
+                        ...prev,
+                        [subOrder.subOrderId]: false,
+                      }));
+                    }
+                  };
+
+                  // BUTTON 2: Generate AWB & GST Tax Invoices (Buyer + Vendor) & Unlock Step 2 PDFs
+                  const handleGenerateAwbClick = async () => {
+                    if (
+                      !onGenerateSubOrderAwb ||
+                      !isStockConfirmed ||
+                      isSubCancelled ||
+                      isStep2Unlocked ||
+                      isGeneratingAwb
+                    ) {
+                      return;
+                    }
+                    setAwbErrorMap((prev) => {
+                      if (!prev[subOrder.subOrderId]) return prev;
+                      const next = { ...prev };
+                      delete next[subOrder.subOrderId];
+                      return next;
+                    });
+                    setGeneratingAwbMap((prev) => ({
+                      ...prev,
+                      [subOrder.subOrderId]: true,
+                    }));
+                    try {
+                      const parsedWeight = parseFloat(weightDraftVal);
+                      const weightKg =
+                        Number.isFinite(parsedWeight) && parsedWeight > 0
+                          ? parsedWeight
+                          : undefined;
+                      const res = await onGenerateSubOrderAwb({
+                        masterOrderId: masterOrder.id,
+                        subOrderId: subOrder.subOrderId,
+                        numBoxes: currentBoxesForSub,
+                        weightKg,
+                      });
+                      setLocalConfirmedSubOrders((prev) => ({
+                        ...prev,
+                        [subOrder.subOrderId]: {
+                          ...(prev[subOrder.subOrderId] || {}),
+                          stockConfirmed: true,
+                          stockConfirmedAt: res.invoiceDateIso,
+                          shippingLabelUnlocked: true,
+                          status: res.nextStatus,
+                          awbNumber: res.awbNumber,
+                          numBoxes: res.numBoxes,
+                          invoiceNumber: res.buyerInvoiceNo,
+                          buyerInvoiceNo: res.buyerInvoiceNo,
+                          vendorInvoiceNo: res.vendorInvoiceNo,
+                          ...(res.invoiceSnapshot
+                            ? { invoiceSnapshot: res.invoiceSnapshot }
+                            : {}),
+                        },
+                      }));
+                      onShowToast(
+                        `AWB (${res.awbNumber}) & GST Invoices (${res.buyerInvoiceNo}) generated! Shipping Label, Buyer Tax Invoice & Vendor Invoice unlocked.`,
+                        'success'
+                      );
+                    } catch (err) {
+                      console.error('[GenerateAwbAndInvoices] Failed:', err);
+                      const errMsg =
+                        err instanceof Error && err.message
+                          ? err.message
+                          : 'Could not generate AWB & Tax Invoice. Please try again.';
+                      setAwbErrorMap((prev) => ({
+                        ...prev,
+                        [subOrder.subOrderId]: errMsg,
+                      }));
+                      onShowToast(errMsg, 'error');
+                    } finally {
+                      setGeneratingAwbMap((prev) => ({
                         ...prev,
                         [subOrder.subOrderId]: false,
                       }));
@@ -2183,8 +2357,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   : subOrder.status === 'Ready for Dispatch' ||
                                     subOrder.status === 'Delivered'
                                   ? 'bg-emerald-100 text-emerald-700'
-                                  : subOrder.status === 'Packed'
+                                  : subOrder.status === 'Packed' && isStep2Unlocked
                                   ? 'bg-purple-100 text-purple-700'
+                                  : isStockConfirmed && !isStep2Unlocked
+                                  ? 'bg-sky-100 text-sky-800 border border-sky-200'
                                   : subOrder.status === 'Video Rejected'
                                   ? 'bg-red-100 text-red-700'
                                   : subOrder.status === 'In Transit'
@@ -2194,6 +2370,10 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                             >
                               {isSubCancelled && subOrder.cancellationReason
                                 ? subOrder.cancellationReason
+                                : isStockConfirmed && !isStep2Unlocked && !isSubCancelled
+                                ? 'CONFIRMED · TO PACK'
+                                : isStep2Unlocked && subOrder.status === 'Packed'
+                                ? 'PACKED · AWB READY'
                                 : subOrder.status === 'New Order'
                                 ? 'PENDING'
                                 : subOrder.status}
@@ -2281,10 +2461,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 </strong>{' '}
                                 · AWB:{' '}
                                 <span className="font-mono font-bold text-slate-900">
-                                  {subOrder.awbNumber ||
-                                    subOrder.awbCode ||
-                                    masterOrder.awbNumber ||
-                                    'Generated after Step 1'}
+                                  {assignedAwb || 'Generated in Step 2'}
                                 </span>
                               </p>
                             </div>
@@ -2348,8 +2525,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               <Package className="w-3.5 h-3.5" />
                               <span>
                                 {isConfirmingStock
-                                  ? 'Confirming...'
-                                  : 'Confirm Stock & Proceed'}
+                                  ? 'Confirming Stock...'
+                                  : 'Confirm Stock / Accept Order'}
                               </span>
                             </button>
                           )}
@@ -2492,7 +2669,11 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                       <td className="py-3 px-4 text-right whitespace-nowrap">
                                         <select
                                           aria-label={`Availability for ${item.productName}`}
-                                          disabled={isDispatchedOrDone || isConfirmingStock}
+                                          disabled={
+                                            isDispatchedOrDone ||
+                                            isStep2Unlocked ||
+                                            isConfirmingStock
+                                          }
                                           value={current}
                                           onChange={(e) => {
                                             const nextVal = e.target.value as
@@ -2567,7 +2748,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           </div>
                         )}
 
-                        {/* Bottom Soft Amber Confirmation Bar matching reference image */}
+                        {/* Bottom Soft Amber Confirmation Bar (BUTTON 1 ONLY — NO AWB / NO GST INVOICE) */}
                         <div className="px-4 py-3 bg-[#FFFBF2] border-t border-amber-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                           <p className="text-[11.5px] text-slate-600">
                             {isDispatchedOrDone ? (
@@ -2578,11 +2759,30 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 </strong>
                                 .
                               </span>
+                            ) : isStep2Unlocked ? (
+                              <span>
+                                Stock locked — AWB{' '}
+                                <strong className="font-mono text-slate-900">
+                                  {assignedAwb}
+                                </strong>{' '}
+                                &amp; GST Tax Invoice{' '}
+                                <strong className="font-mono text-slate-900">
+                                  {assignedBuyerInv}
+                                </strong>{' '}
+                                already generated.
+                              </span>
                             ) : draftAvailableCount === 0 && itemStates.length > 0 ? (
                               <span className="text-rose-700 font-semibold">
                                 All items marked Not Available — confirming will
                                 automatically cancel this sub-order as{' '}
-                                <strong>Cancelled (Out of Stock)</strong>.
+                                <strong>Cancelled (Out of Stock)</strong> (0 GST
+                                invoice numbers consumed).
+                              </span>
+                            ) : isStockConfirmed && !hasDraftChanges ? (
+                              <span className="text-sky-800 font-semibold">
+                                Stock confirmed ✓ — NO AWB or GST Invoice generated
+                                yet. Proceed to <strong>Step 2</strong> below to
+                                enter boxes &amp; generate AWB + Tax Invoice.
                               </span>
                             ) : (
                               <>
@@ -2591,18 +2791,116 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 <strong className="text-rose-600">
                                   Not Available
                                 </strong>{' '}
-                                only for items you cannot supply, then confirm to
-                                unlock Shipping Labels &amp; Invoices.
+                                only if out of stock. Confirming stock reserves the
+                                order — <strong>NO AWB or GST Invoice</strong> is
+                                created until Step 2.
                               </>
                             )}
                           </p>
 
-                          {!isDispatchedOrDone && onConfirmSubOrderStock && (
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
-                              {!(draftAvailableCount === 0 && itemStates.length > 0) && (
-                                <label className="inline-flex items-center gap-1.5 bg-white border border-amber-200 rounded-lg px-2.5 h-9 text-[11px] font-bold text-slate-700">
-                                  <Boxes className="w-3.5 h-3.5 text-[#E85D1A]" />
-                                  <span>Boxes:</span>
+                          {!isDispatchedOrDone &&
+                            !isStep2Unlocked &&
+                            onConfirmSubOrderStock && (
+                              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={isConfirmingStock}
+                                  onClick={handleConfirmStockClick}
+                                  className={`h-9 px-4 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                                    draftAvailableCount === 0 &&
+                                    itemStates.length > 0
+                                      ? 'bg-rose-600 hover:bg-rose-700 text-white'
+                                      : !isStockConfirmed || hasDraftChanges
+                                      ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-xs'
+                                      : 'bg-emerald-600 hover:bg-emerald-700 text-white'
+                                  } disabled:opacity-60`}
+                                >
+                                  {isConfirmingStock
+                                    ? 'Confirming Stock...'
+                                    : draftAvailableCount === 0 &&
+                                      itemStates.length > 0
+                                    ? 'Cancel Order (Out of Stock)'
+                                    : isStockConfirmed && !hasDraftChanges
+                                    ? 'Stock Confirmed ✓'
+                                    : 'Confirm Stock / Accept Order'}
+                                </button>
+                              </div>
+                            )}
+                        </div>
+                      </div>
+
+                      {/* ==================== STEP 2: GENERATE AWB & GST TAX INVOICES (BUTTON 2 + UNLOCKED PDFS) ==================== */}
+                      <div
+                        className={`rounded-xl border p-3.5 space-y-3 ${
+                          isStep2Unlocked
+                            ? 'bg-white border-slate-200'
+                            : isStockConfirmed && !isSubCancelled
+                            ? 'bg-sky-50/50 border-sky-200'
+                            : 'bg-slate-50/80 border-slate-200/80 opacity-80'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center ${
+                                isStep2Unlocked
+                                  ? 'bg-emerald-600 text-white'
+                                  : isStockConfirmed && !isSubCancelled
+                                  ? 'bg-sky-600 text-white'
+                                  : 'bg-slate-300 text-slate-600'
+                              }`}
+                            >
+                              2
+                            </span>
+                            <div>
+                              <h4 className="text-xs font-extrabold text-slate-900">
+                                Step 2: Generate AWB &amp; GST Tax Invoices
+                              </h4>
+                              <p className="text-[11px] text-slate-500">
+                                {isStep2Unlocked
+                                  ? enablePackagingVideo
+                                    ? 'Paste the AWB label on the box, put Buyer Tax Invoice inside, and record the packing video before marking Ready for Pickup.'
+                                    : 'Paste the AWB Shipping Label on the box & pack Buyer Tax Invoice inside, then mark Ready for Pickup in Step 3 to unlock Pickup Challan.'
+                                  : isStockConfirmed && !isSubCancelled
+                                  ? 'Pack the confirmed items, enter No. of Boxes & Weight (optional), then click "Generate AWB & Tax Invoice" to issue official GST invoices & unlock PDFs.'
+                                  : 'Complete Step 1 (Confirm Stock / Accept Order) first to unlock AWB & Tax Invoice generation.'}
+                              </p>
+                            </div>
+                          </div>
+                          {!isStockConfirmed || isSubCancelled ? (
+                            <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg inline-flex items-center gap-1">
+                              <Lock className="w-3 h-3" />
+                              Confirm Stock in Step 1 First
+                            </span>
+                          ) : !isStep2Unlocked ? (
+                            <span className="text-[11px] font-bold text-sky-800 bg-sky-100 border border-sky-200 px-2.5 py-1 rounded-lg inline-flex items-center gap-1">
+                              <Lock className="w-3 h-3" />
+                              PDFs Locked Until AWB Generated
+                            </span>
+                          ) : (
+                            <span className="text-[11px] font-mono font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                              AWB: {assignedAwb} · {assignedBuyerInv}
+                            </span>
+                          )}
+                        </div>
+
+                        {/* STAGE 2 ACTION BAR: Packing Inputs + BUTTON 2 (Generate AWB & Tax Invoice) */}
+                        {isStockConfirmed && !isSubCancelled && !isStep2Unlocked && (
+                          <div className="space-y-2.5">
+                            {awbError && (
+                              <div className="px-3 py-2 rounded-lg bg-rose-50 border border-rose-200 flex items-start gap-2 text-xs text-rose-800">
+                                <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+                                <p className="text-[11px] font-semibold break-words">
+                                  {awbError}
+                                </p>
+                              </div>
+                            )}
+
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white border border-sky-200 rounded-xl p-3">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <label className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 h-9 text-[11px] font-bold text-slate-700">
+                                  <Boxes className="w-3.5 h-3.5 text-sky-600" />
+                                  <span>No. of Boxes:</span>
                                   <input
                                     type="number"
                                     min={1}
@@ -2621,72 +2919,66 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                         [subOrder.subOrderId]: parsed,
                                       }));
                                     }}
-                                    className="w-12 text-center font-mono font-bold text-slate-900 focus:outline-none"
+                                    className="w-14 text-center font-mono font-bold text-slate-900 bg-transparent focus:outline-none"
                                   />
                                 </label>
-                              )}
-                              <button
-                                type="button"
-                                disabled={isConfirmingStock}
-                                onClick={handleConfirmStockClick}
-                                className={`h-9 px-4 rounded-lg text-xs font-extrabold whitespace-nowrap shrink-0 transition cursor-pointer ${
-                                  draftAvailableCount === 0 && itemStates.length > 0
-                                    ? 'bg-rose-600 hover:bg-rose-700 text-white'
-                                    : !isStockConfirmed || hasDraftChanges
-                                    ? 'bg-[#E85D1A] hover:bg-[#D45012] text-white shadow-xs'
-                                    : 'bg-emerald-600 hover:bg-emerald-700 text-white'
-                                } disabled:opacity-60`}
-                              >
-                                {isConfirmingStock
-                                  ? 'Generating AWB & Invoices...'
-                                  : draftAvailableCount === 0 && itemStates.length > 0
-                                  ? 'Cancel Order (Out of Stock)'
-                                  : isStockConfirmed && !hasDraftChanges
-                                  ? 'Stock Confirmed & AWB Generated ✓'
-                                  : 'Confirm Stock & Generate AWB'}
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                                <label className="inline-flex items-center gap-1.5 bg-slate-50 border border-slate-200 rounded-lg px-2.5 h-9 text-[11px] font-bold text-slate-700">
+                                  <span>Weight (kg):</span>
+                                  <input
+                                    type="number"
+                                    step="0.1"
+                                    min={0}
+                                    placeholder="Optional"
+                                    value={weightDraftVal}
+                                    onChange={(e) =>
+                                      setWeightDrafts((prev) => ({
+                                        ...prev,
+                                        [subOrder.subOrderId]: e.target.value,
+                                      }))
+                                    }
+                                    className="w-20 text-center font-mono font-semibold text-slate-900 bg-transparent focus:outline-none placeholder:text-slate-400"
+                                  />
+                                </label>
+                              </div>
 
-                      {/* ==================== STEP 2: DOWNLOAD AWB SHIPPING LABEL & GST INVOICES ==================== */}
-                      <div
-                        className={`rounded-xl border p-3.5 space-y-3 ${
-                          isStep2Unlocked
-                            ? 'bg-white border-slate-200'
-                            : 'bg-slate-50/80 border-slate-200/80 opacity-80'
-                        }`}
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`w-5 h-5 rounded-full text-[11px] font-black flex items-center justify-center ${
-                                isStep2Unlocked
-                                  ? 'bg-emerald-600 text-white'
-                                  : 'bg-slate-300 text-slate-600'
-                              }`}
-                            >
-                              2
-                            </span>
-                            <div>
-                              <h4 className="text-xs font-extrabold text-slate-900">
-                                Step 2: Print AWB Shipping Label &amp; GST Invoices
-                              </h4>
-                              <p className="text-[11px] text-slate-500">
-                                {enablePackagingVideo
-                                  ? 'Paste the AWB label on the box, put Buyer Tax Invoice inside, and record the packing video before marking Ready for Pickup.'
-                                  : 'Paste the AWB Shipping Label on the box & pack Buyer Tax Invoice inside, then mark Ready for Pickup in Step 3 to unlock Pickup Challan.'}
-                              </p>
+                              {onGenerateSubOrderAwb && (
+                                <button
+                                  type="button"
+                                  disabled={isGeneratingAwb || hasDraftChanges}
+                                  title={
+                                    hasDraftChanges
+                                      ? 'Save your updated stock availability in Step 1 first'
+                                      : 'Generate AWB & official Buyer + Vendor GST Tax Invoices'
+                                  }
+                                  onClick={handleGenerateAwbClick}
+                                  className="h-9 px-4 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-55 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 shadow-xs whitespace-nowrap cursor-pointer"
+                                >
+                                  <Printer className="w-3.5 h-3.5" />
+                                  <span>
+                                    {isGeneratingAwb
+                                      ? 'Generating AWB & Tax Invoice...'
+                                      : 'Generate AWB & Tax Invoice'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 font-semibold">
+                                <Lock className="w-3 h-3 text-slate-400" />
+                                AWB Shipping Label PDF
+                              </span>
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 font-semibold">
+                                <Lock className="w-3 h-3 text-slate-400" />
+                                Buyer Tax Invoice PDF
+                              </span>
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 font-semibold">
+                                <Lock className="w-3 h-3 text-slate-400" />
+                                Invoice to Vendor PDF
+                              </span>
                             </div>
                           </div>
-                          {!isStep2Unlocked && (
-                            <span className="text-[11px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg inline-flex items-center gap-1">
-                              <Lock className="w-3 h-3" />
-                              Confirm Stock &amp; Generate AWB First
-                            </span>
-                          )}
-                        </div>
+                        )}
 
                         {isStep2Unlocked && (() => {
                           const currentBoxes = Math.max(
@@ -3127,7 +3419,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   ? 'Click "Ready for Pickup / Generate Pickup Challan" once packed to unlock the Pickup Challan PDF.'
                                   : enablePackagingVideo
                                   ? 'Upload the packing video in Step 3 to unlock Pickup Challan.'
-                                  : 'Confirm stock & generate AWB in Step 1 to unlock Pickup Challan.'}
+                                  : 'Generate AWB & Tax Invoice in Step 2 to unlock Pickup Challan.'}
                               </p>
                             </div>
                           </div>

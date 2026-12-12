@@ -235,6 +235,35 @@ interface SuperAdminPortalProps {
     nextStatus: SubOrderStatus,
     rtoReason?: string
   ) => Promise<void>;
+  onConfirmSubOrderStock?: (params: {
+    masterOrderId: string;
+    subOrderId: string;
+    itemAvailabilities: Record<number, 'available' | 'not_available'>;
+    numBoxes?: number;
+  }) => Promise<{
+    allUnavailable: boolean;
+    availableCount: number;
+    unavailableCount: number;
+    recalculatedVendorSubtotal: number;
+    recalculatedGrandTotal: number;
+    recalculatedCodBalance: number;
+    nextStatus?: SubOrderStatus;
+    stockConfirmedAt?: string;
+  }>;
+  onGenerateSubOrderAwb?: (params: {
+    masterOrderId: string;
+    subOrderId: string;
+    numBoxes?: number;
+    weightKg?: number;
+  }) => Promise<{
+    nextStatus: SubOrderStatus;
+    awbNumber: string;
+    buyerInvoiceNo: string;
+    vendorInvoiceNo: string;
+    invoiceDateIso: string;
+    numBoxes: number;
+    weightKg?: number;
+  }>;
   onRestockSubOrder?: (
     masterOrderId: string,
     subOrderId: string
@@ -371,6 +400,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   onRejectSubOrderVideo,
   onToggleSubOrderClaimHold,
   onUpdateSubOrderStatus,
+  onConfirmSubOrderStock,
+  onGenerateSubOrderAwb,
   onRestockSubOrder,
   onRestockMasterOrder,
   onRecordPayout,
@@ -813,6 +844,9 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     >
   >({});
   const [savingCourierKey, setSavingCourierKey] = useState<string | null>(null);
+  const [adminSubActionBusyKey, setAdminSubActionBusyKey] = useState<string | null>(
+    null
+  );
   const [rtoPromptTarget, setRtoPromptTarget] = useState<
     | { kind: 'master'; orderId: string; nextStatus: OrderStatus }
     | {
@@ -4139,7 +4173,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                 assignedBuyerInv &&
                                 assignedAwb
                             );
-                            const subSnap = assignedBuyerInv
+                            const isSubConfirmedAwaitingAwb = Boolean(
+                              !isSubPendingConfirm &&
+                                sub.status !== 'Cancelled' &&
+                                !isStep2DocsReady
+                            );
+                            const subSnap = isStep2DocsReady
                               ? ensureSubOrderInvoiceSnapshot(
                                   sub,
                                   order,
@@ -4186,10 +4225,16 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                     <span className="text-xs font-bold text-white ml-2">
                                       [{sub.vendorCode}] {sub.vendorName}
                                     </span>
-                                    {isSubOrderPendingVendorConfirmation(sub) && (
+                                    {isSubPendingConfirm && (
                                       <span className="ml-2 px-2 py-0.5 rounded bg-amber-950/80 border border-amber-700/70 text-amber-300 text-[10px] font-black uppercase inline-flex items-center gap-1">
                                         <Clock className="w-2.5 h-2.5" />
                                         Pending Vendor Confirmation
+                                      </span>
+                                    )}
+                                    {isSubConfirmedAwaitingAwb && (
+                                      <span className="ml-2 px-2 py-0.5 rounded bg-sky-950/90 border border-sky-700/80 text-sky-300 text-[10px] font-black uppercase inline-flex items-center gap-1">
+                                        <Package className="w-2.5 h-2.5" />
+                                        Stock Confirmed · AWB Pending
                                       </span>
                                     )}
                                     {subIsRto && (
@@ -4216,6 +4261,107 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       {formatRupees(getSubOrderVendorBaseTotal(sub))} ·
                                       COD: {formatRupees(sub.codBalanceToCollect)}
                                     </span>
+                                    {isSubPendingConfirm &&
+                                      sub.status !== 'Cancelled' &&
+                                      onConfirmSubOrderStock && (
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            adminSubActionBusyKey ===
+                                            `confirm:${sub.subOrderId}`
+                                          }
+                                          onClick={async () => {
+                                            setAdminSubActionBusyKey(
+                                              `confirm:${sub.subOrderId}`
+                                            );
+                                            try {
+                                              const availMap: Record<
+                                                number,
+                                                'available' | 'not_available'
+                                              > = {};
+                                              (sub.items || []).forEach((_, idx) => {
+                                                availMap[idx] = 'available';
+                                              });
+                                              await onConfirmSubOrderStock({
+                                                masterOrderId: order.id,
+                                                subOrderId: sub.subOrderId,
+                                                itemAvailabilities: availMap,
+                                              });
+                                              onShowToast(
+                                                `Stock confirmed for ${sub.subOrderId}. Click "Generate AWB & Tax Invoice" next when ready to pack.`,
+                                                'success'
+                                              );
+                                            } catch (err) {
+                                              onShowToast(
+                                                err instanceof Error && err.message
+                                                  ? err.message
+                                                  : 'Could not confirm stock.',
+                                                'error'
+                                              );
+                                            } finally {
+                                              setAdminSubActionBusyKey(null);
+                                            }
+                                          }}
+                                          className="h-7 px-2.5 rounded-lg bg-[#E85D1A] hover:bg-[#D45012] disabled:opacity-55 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <CheckCircle2 className="w-3 h-3" />
+                                          <span>
+                                            {adminSubActionBusyKey ===
+                                            `confirm:${sub.subOrderId}`
+                                              ? 'Confirming...'
+                                              : 'Confirm Stock'}
+                                          </span>
+                                        </button>
+                                      )}
+                                    {isSubConfirmedAwaitingAwb &&
+                                      onGenerateSubOrderAwb && (
+                                        <button
+                                          type="button"
+                                          disabled={
+                                            adminSubActionBusyKey ===
+                                            `awb:${sub.subOrderId}`
+                                          }
+                                          onClick={async () => {
+                                            setAdminSubActionBusyKey(
+                                              `awb:${sub.subOrderId}`
+                                            );
+                                            try {
+                                              const res =
+                                                await onGenerateSubOrderAwb({
+                                                  masterOrderId: order.id,
+                                                  subOrderId: sub.subOrderId,
+                                                  numBoxes:
+                                                    courierDrafts[sub.subOrderId]
+                                                      ?.numBoxes ??
+                                                    sub.numBoxes ??
+                                                    1,
+                                                });
+                                              onShowToast(
+                                                `Generated AWB (${res.awbNumber}) & GST Invoice (${res.buyerInvoiceNo}) for ${sub.subOrderId}!`,
+                                                'success'
+                                              );
+                                            } catch (err) {
+                                              onShowToast(
+                                                err instanceof Error && err.message
+                                                  ? err.message
+                                                  : 'Could not generate AWB & Tax Invoice.',
+                                                'error'
+                                              );
+                                            } finally {
+                                              setAdminSubActionBusyKey(null);
+                                            }
+                                          }}
+                                          className="h-7 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-55 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Printer className="w-3 h-3" />
+                                          <span>
+                                            {adminSubActionBusyKey ===
+                                            `awb:${sub.subOrderId}`
+                                              ? 'Generating AWB...'
+                                              : 'Generate AWB & Tax Invoice'}
+                                          </span>
+                                        </button>
+                                      )}
                                     {onUpdateSubOrderStatus && (
                                       <select
                                         value={sub.status}
@@ -4323,7 +4469,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       title={
                                         subSnap
                                           ? `Download Buyer Tax Invoice PDF (${assignedBuyerInv})`
-                                          : 'Tax Invoice will be generated after vendor confirms stock'
+                                          : 'Tax Invoice unlocks in Step 2 after AWB & Tax Invoice generation'
                                       }
                                       onClick={() => {
                                         if (!subSnap) return;
@@ -4394,7 +4540,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       title={
                                         assignedBuyerInv
                                           ? `Download Invoice to Vendor PDF (${sub.vendorInvoiceNo || sub.subOrderId})`
-                                          : 'Vendor Invoice will be generated after vendor confirms stock'
+                                          : 'Vendor Invoice unlocks in Step 2 after AWB & Tax Invoice generation'
                                       }
                                       onClick={() => {
                                         if (!assignedBuyerInv) return;
@@ -4463,7 +4609,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       title={
                                         isStep2DocsReady
                                           ? `Download AWB Shipping Label PDF (${assignedAwb})`
-                                          : 'AWB Shipping Label unlocks after vendor confirms stock & generates AWB'
+                                          : 'AWB Shipping Label unlocks in Step 2 after Generate AWB & Tax Invoice'
                                       }
                                       onClick={() => {
                                         if (!isStep2DocsReady) return;

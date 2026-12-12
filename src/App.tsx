@@ -1290,6 +1290,12 @@ export default function App() {
               }
             }
           }}
+          onConfirmSubOrderStock={(params) =>
+            marketplaceService.confirmSubOrderStockAvailability(params)
+          }
+          onGenerateSubOrderAwb={(params) =>
+            marketplaceService.generateSubOrderAwbAndInvoices(params)
+          }
           onRestockSubOrder={(masterId, subId) =>
             marketplaceService.restockRtoSubOrder(masterId, subId)
           }
@@ -1371,6 +1377,9 @@ export default function App() {
           }}
           onConfirmSubOrderStock={(params) =>
             marketplaceService.confirmSubOrderStockAvailability(params)
+          }
+          onGenerateSubOrderAwb={(params) =>
+            marketplaceService.generateSubOrderAwbAndInvoices(params)
           }
           onUpdateSubOrderBoxes={(params) =>
             marketplaceService.updateSubOrderBoxCount(params)
