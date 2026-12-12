@@ -382,7 +382,11 @@ export const ProfileScreen: React.FC<ProfileScreenProps> = ({
             onClick={handleFooterTap}
             className="text-[12px] font-medium text-neutral-500 py-1.5 px-4 rounded-lg active:text-neutral-700"
           >
-            {settings.storeName} • {settings.location}
+            {settings.storeName} •{' '}
+            {!settings.location ||
+            /dadri|greater noida|203207/i.test(settings.location)
+              ? 'Sabji Mandi, Jaiganj, Aligarh, UP - 202001'
+              : settings.location}
           </button>
           <div className="flex items-center justify-center gap-3 text-[11px] text-neutral-400">
             <button

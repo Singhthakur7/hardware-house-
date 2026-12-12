@@ -386,7 +386,11 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
       setProfBankIfsc(activeVendor.bankIfsc || '');
       setProfBankBranch(activeVendor.bankBranch || '');
       setProfBankUpiId(activeVendor.bankUpiId || '');
-      identifyVendorPushUser(activeVendor.vendorCode);
+      identifyVendorPushUser({
+        id: activeVendor.id,
+        vendorCode: activeVendor.vendorCode,
+        phone: activeVendor.phone || activeVendor.whatsappNumber,
+      });
     }
   }, [
     activeVendor?.id,
@@ -718,7 +722,11 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
 
     setLoginError('');
     setLoggedInVendorId(matched.id);
-    identifyVendorPushUser(matched.vendorCode);
+    identifyVendorPushUser({
+      id: matched.id,
+      vendorCode: matched.vendorCode,
+      phone: matched.phone || matched.whatsappNumber,
+    });
     try {
       window.localStorage.setItem(SESSION_KEYS.vendorAdmin, matched.id);
     } catch {
@@ -746,8 +754,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
     const res = await requestPushAlertPermission();
     setPushPerm(res.status);
     if (res.granted) {
-      if (activeVendor?.vendorCode) {
-        identifyVendorPushUser(activeVendor.vendorCode);
+      if (activeVendor) {
+        identifyVendorPushUser({
+          id: activeVendor.id,
+          vendorCode: activeVendor.vendorCode,
+          phone: activeVendor.phone || activeVendor.whatsappNumber,
+        });
       }
       onShowToast('Order & video approval alerts enabled!', 'success');
     } else if (res.status === 'denied') {

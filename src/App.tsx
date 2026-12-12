@@ -287,9 +287,9 @@ export default function App() {
   useEffect(() => {
     initPushNotifications();
     if (portalView === 'storefront' && isCustomerAuthenticated && customerSession?.phone) {
-      identifyCustomerPushUser(customerSession.phone);
+      identifyCustomerPushUser(customerSession.phone, customerSession.id);
     }
-  }, [portalView, isCustomerAuthenticated, customerSession?.phone]);
+  }, [portalView, isCustomerAuthenticated, customerSession?.phone, customerSession?.id]);
 
   const showToast = useCallback(
     (text: string, type: 'success' | 'info' | 'error' = 'success') => {
@@ -316,8 +316,9 @@ export default function App() {
     const result = await requestPushAlertPermission();
     setPushPermission(result.status);
     if (result.granted) {
-      if (store.profile.phone) {
-        identifyCustomerPushUser(store.profile.phone);
+      const activePhone = customerSession?.phone || store.profile.phone;
+      if (activePhone) {
+        identifyCustomerPushUser(activePhone, customerSession?.id || store.profile.id);
       }
       showToast('Order alerts enabled! You will receive live updates.', 'success');
     } else if (result.status === 'denied') {
@@ -328,7 +329,7 @@ export default function App() {
     } else {
       showToast('Order alerts are not supported in this preview window.', 'info');
     }
-  }, [showToast, store.profile.phone]);
+  }, [showToast, store.profile.phone, store.profile.id, customerSession?.phone, customerSession?.id]);
 
   // Portal Navigation Helpers (/admin, /vendor, /login, /)
   const navigateToPortal = useCallback((target: PortalView) => {
@@ -377,7 +378,7 @@ export default function App() {
           pincode: session.pincode || prev.profile.pincode || '',
         },
       }));
-      identifyCustomerPushUser(session.phone);
+      identifyCustomerPushUser(session.phone, session.id);
 
       const redirect = loginRedirect;
       setLoginRedirect(null);
@@ -952,7 +953,7 @@ export default function App() {
         });
 
         void triggerWhatsAppAutomationAlert(createdOrder, liveSettings);
-        identifyCustomerPushUser(details.mobile);
+        identifyCustomerPushUser(details.mobile, customerSession?.id || store.profile.id);
         triggerNewOrderPushAlerts(createdOrder);
 
         // Persist updated delivery address, shop & GSTIN details into the active customer session for future checkouts
@@ -1060,7 +1061,7 @@ export default function App() {
         city: updated.city,
       });
       if (updated.phone) {
-        identifyCustomerPushUser(updated.phone);
+        identifyCustomerPushUser(updated.phone, updatedSess?.id || updated.id);
       }
       closeModal();
       showToast('Profile updated!', 'success');

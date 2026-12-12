@@ -354,11 +354,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     onSaveSettings({
       ...settings,
       storeName: sName.trim() || 'Hardware House',
-      location: sLocation.trim() || 'Dadri, Greater Noida',
+      location: sLocation.trim() || 'Sabji Mandi, Jaiganj, Aligarh, UP - 202001',
       whatsappNumber: sWhatsapp.replace(/\D/g, '') || '917830831124',
       displayPhone: sDisplayPhone.trim() || '+91 7830831124',
       supportPhone: sDisplayPhone.trim() || '+91 7830831124',
-      address: sAddress.trim() || 'Dadri, Greater Noida',
+      address: sAddress.trim() || 'Sabji Mandi, Jaiganj, Aligarh, UP - 202001',
       adminPin: cleanPin,
       freeDeliveryThreshold: Math.max(0, Number(sFreeThreshold) || 1500),
       deliveryCharge: Math.max(0, Number(sDeliveryCharge) || 60),

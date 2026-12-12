@@ -1532,9 +1532,16 @@ function mapAppSettingsRowToStoreSettings(
     '+91 7830831124';
   const platformEmail =
     String(row.platform_email || '').trim() || 'support@hardwarehouse.in';
-  const platformAddress =
-    String(row.platform_address || '').trim() ||
-    'Railway Road, Dadri, Greater Noida, UP - 203207';
+  const rawPlatformAddress = String(row.platform_address || '').trim();
+  const platformAddressLower = rawPlatformAddress.toLowerCase();
+  const isLegacyDadriStoreAddress =
+    !rawPlatformAddress ||
+    platformAddressLower.includes('railway road, dadri') ||
+    platformAddressLower.includes('dadri, greater noida') ||
+    platformAddressLower.includes('203207');
+  const platformAddress = isLegacyDadriStoreAddress
+    ? 'Sabji Mandi, Jaiganj, Aligarh, UP - 202001'
+    : rawPlatformAddress;
   const defaultDispatchMode: VendorDispatchMode =
     normalizeDispatchMode(row.default_dispatch_mode as string | null) ||
     'courier_label';
@@ -1623,10 +1630,17 @@ function mapStoreSettingsToAppSettingsRow(settings: StoreSettings) {
     settings.displayPhone ||
     settings.supportPhone ||
     '+91 7830831124';
+  const rawSaveAddress = String(
+    settings.platformAddress || settings.address || ''
+  ).trim();
+  const saveAddressLower = rawSaveAddress.toLowerCase();
   const platformAddress =
-    settings.platformAddress ||
-    settings.address ||
-    'Railway Road, Dadri, Greater Noida, UP - 203207';
+    !rawSaveAddress ||
+    saveAddressLower.includes('railway road, dadri') ||
+    saveAddressLower.includes('dadri, greater noida') ||
+    saveAddressLower.includes('203207')
+      ? 'Sabji Mandi, Jaiganj, Aligarh, UP - 202001'
+      : rawSaveAddress;
   const platformEmail =
     (settings.platformEmail || '').trim() || 'support@hardwarehouse.in';
   const defaultDispatchMode: VendorDispatchMode =

@@ -6,6 +6,8 @@ export type NotificationTargetType =
   | 'buyers'
   | 'vendors'
   | 'admins'
+  | 'specific_vendor'
+  | 'specific_customer'
   | 'specific_user';
 
 export type PushPermissionStatus =
@@ -17,36 +19,58 @@ export type PushPermissionStatus =
 export interface SendPushPayload {
   targetType: NotificationTargetType;
   externalUserId?: string;
+  phone?: string;
+  vendorId?: string;
+  vendorCode?: string;
+  vendorPhone?: string;
   title: string;
   message: string;
   url?: string;
+  data?: Record<string, string | number | boolean>;
 }
 
 export interface SendPushResult {
   success: boolean;
   recipients?: number;
   id?: string;
+  warning?: string;
+  noSubscribedRecipients?: boolean;
   error?: string;
   errors?: unknown;
   raw?: unknown;
 }
 
+export interface VendorPushIdentityInput {
+  id?: string;
+  vendorCode?: string;
+  code?: string;
+  phone?: string;
+  whatsappNumber?: string;
+}
+
+interface CachedPushIdentity {
+  externalId?: string;
+  tags: Record<string, string>;
+}
+
 interface OneSignalInstance {
   init: (options: Record<string, unknown>) => Promise<void>;
-  login: (externalId: string) => Promise<void>;
-  logout: () => Promise<void>;
+  login?: (externalId: string) => Promise<void>;
+  logout?: () => Promise<void>;
+  sendTags?: (tags: Record<string, string>) => Promise<void> | void;
   User?: {
     addTags?: (tags: Record<string, string>) => Promise<void> | void;
     PushSubscription?: {
       optedIn?: boolean;
       optIn?: () => Promise<void>;
+      addEventListener?: (event: string, cb: (...args: unknown[]) => void) => void;
     };
   };
   Notifications?: {
     permission?: boolean;
     isPushSupported?: () => boolean;
     requestPermission?: () => Promise<void>;
-    addEventListener?: (event: string, cb: () => void) => void;
+    addEventListener?: (event: string, cb: (...args: unknown[]) => void) => void;
   };
 }
 
@@ -77,6 +101,8 @@ function resolveClientAppId(): string {
 }
 
 let hasQueuedInit = false;
+let hasAttachedLifecycleListeners = false;
+let lastKnownPushIdentity: CachedPushIdentity | null = null;
 
 /**
  * Normalizes a phone number into a clean 10-digit identifier (e.g. "9811223344")
@@ -117,8 +143,74 @@ function enqueueOneSignalTask(
 }
 
 /**
+ * Applies cached OneSignal tags cleanly (with login wrapped in its own try/catch
+ * so a login failure NEVER blocks User.addTags / sendTags).
+ */
+async function applyOneSignalIdentity(
+  oneSignal: OneSignalInstance,
+  identity: CachedPushIdentity
+): Promise<void> {
+  if (identity.externalId && typeof oneSignal.login === 'function') {
+    try {
+      await oneSignal.login(identity.externalId);
+    } catch {
+      // Never allow OneSignal.login failure to prevent tag registration
+    }
+  }
+
+  const cleanTags: Record<string, string> = {};
+  Object.entries(identity.tags).forEach(([k, v]) => {
+    const val = String(v || '').trim();
+    if (k && val) {
+      cleanTags[k] = val;
+    }
+  });
+
+  if (Object.keys(cleanTags).length === 0) return;
+
+  try {
+    if (typeof oneSignal.User?.addTags === 'function') {
+      await oneSignal.User.addTags(cleanTags);
+    } else if (typeof oneSignal.sendTags === 'function') {
+      await oneSignal.sendTags(cleanTags);
+    }
+  } catch {
+    // Non-blocking fail-safe
+  }
+}
+
+function attachOneSignalResyncListeners(oneSignal: OneSignalInstance): void {
+  if (hasAttachedLifecycleListeners) return;
+  hasAttachedLifecycleListeners = true;
+
+  const resyncLatestIdentity = () => {
+    if (!lastKnownPushIdentity) return;
+    void applyOneSignalIdentity(oneSignal, lastKnownPushIdentity);
+  };
+
+  try {
+    oneSignal.Notifications?.addEventListener?.('permissionChange', (granted) => {
+      if (granted === true || getPushPermissionStatus() === 'granted') {
+        resyncLatestIdentity();
+      }
+    });
+  } catch {
+    // ignore
+  }
+
+  try {
+    oneSignal.User?.PushSubscription?.addEventListener?.('change', () => {
+      resyncLatestIdentity();
+    });
+  } catch {
+    // ignore
+  }
+}
+
+/**
  * Safely initializes push notifications (OneSignal v16) once per page load.
- * Never throws in iframes, ad-blocked browsers, or restricted WebViews.
+ * Automatically attaches permissionChange and PushSubscription change listeners
+ * to re-sync user/vendor tags as soon as push becomes active.
  */
 export function initPushNotifications(): void {
   if (typeof window === 'undefined' || hasQueuedInit) return;
@@ -138,6 +230,10 @@ export function initPushNotifications(): void {
         notifyButton: { enable: false },
         serviceWorkerPath: 'OneSignalSDKWorker.js',
       });
+      attachOneSignalResyncListeners(oneSignal);
+      if (lastKnownPushIdentity) {
+        await applyOneSignalIdentity(oneSignal, lastKnownPushIdentity);
+      }
     });
   } catch {
     // Non-blocking fail-safe
@@ -162,7 +258,7 @@ export function getPushPermissionStatus(): PushPermissionStatus {
 
 /**
  * Requests browser push alert permission via our unobtrusive "Enable Alerts" button.
- * Returns true if permission is granted.
+ * Re-syncs cached customer/vendor/admin tags immediately upon grant.
  */
 export async function requestPushAlertPermission(): Promise<{
   granted: boolean;
@@ -172,17 +268,28 @@ export async function requestPushAlertPermission(): Promise<{
     return { granted: false, status: 'unsupported' };
   }
 
+  const optInAndResync = () => {
+    enqueueOneSignalTask(async (oneSignal) => {
+      if (oneSignal.User?.PushSubscription?.optIn) {
+        try {
+          await oneSignal.User.PushSubscription.optIn();
+        } catch {
+          // ignore
+        }
+      }
+      if (lastKnownPushIdentity) {
+        await applyOneSignalIdentity(oneSignal, lastKnownPushIdentity);
+      }
+    });
+  };
+
   try {
     if (!('Notification' in window)) {
       return { granted: false, status: 'unsupported' };
     }
 
     if (window.Notification.permission === 'granted') {
-      enqueueOneSignalTask(async (oneSignal) => {
-        if (oneSignal.User?.PushSubscription?.optIn) {
-          await oneSignal.User.PushSubscription.optIn();
-        }
-      });
+      optInAndResync();
       return { granted: true, status: 'granted' };
     }
 
@@ -191,6 +298,9 @@ export async function requestPushAlertPermission(): Promise<{
       try {
         await window.OneSignal.Notifications.requestPermission();
         const after = getPushPermissionStatus();
+        if (after === 'granted') {
+          optInAndResync();
+        }
         return { granted: after === 'granted', status: after };
       } catch {
         // Fallback to native Notification.requestPermission
@@ -200,11 +310,7 @@ export async function requestPushAlertPermission(): Promise<{
     const result = await window.Notification.requestPermission();
     const granted = result === 'granted';
     if (granted) {
-      enqueueOneSignalTask(async (oneSignal) => {
-        if (oneSignal.User?.PushSubscription?.optIn) {
-          await oneSignal.User.PushSubscription.optIn();
-        }
-      });
+      optInAndResync();
     }
     return {
       granted,
@@ -216,52 +322,115 @@ export async function requestPushAlertPermission(): Promise<{
 }
 
 /**
- * Tags & identifies a Customer/Retailer by cleaned phone number.
+ * Tags & identifies a Customer/Retailer with:
+ * - role: "customer"
+ * - phone: last 10 digits (e.g. "9811223344")
+ * - user_id: customer ID (when available)
  */
-export function identifyCustomerPushUser(phone: string): void {
+export function identifyCustomerPushUser(
+  phone: string,
+  customerId?: string
+): void {
   const cleanPhone = normalizePhoneForPush(phone);
-  if (!cleanPhone) return;
+  const cleanUserId = String(customerId || '').trim();
+  if (!cleanPhone && !cleanUserId) return;
+
+  const tags: Record<string, string> = {
+    role: 'customer',
+  };
+  if (cleanPhone.length === 10) {
+    tags.phone = cleanPhone;
+  } else if (cleanPhone) {
+    tags.phone = cleanPhone;
+  }
+  if (cleanUserId) {
+    tags.user_id = cleanUserId;
+  }
+
+  const externalId = cleanPhone || cleanUserId;
+  lastKnownPushIdentity = { externalId, tags };
+
   try {
     if (
       typeof window !== 'undefined' &&
-      typeof window.HardwareHouseAndroid?.loginUser === 'function'
+      typeof window.HardwareHouseAndroid?.loginUser === 'function' &&
+      externalId
     ) {
-      window.HardwareHouseAndroid.loginUser(cleanPhone);
+      window.HardwareHouseAndroid.loginUser(externalId);
     }
   } catch {
     // Fail-safe for Android WebView bridge
   }
+
   initPushNotifications();
   enqueueOneSignalTask(async (oneSignal) => {
-    await oneSignal.login(cleanPhone);
-    if (oneSignal.User?.addTags) {
-      await oneSignal.User.addTags({ role: 'customer', phone: cleanPhone });
-    }
+    attachOneSignalResyncListeners(oneSignal);
+    await applyOneSignalIdentity(oneSignal, { externalId, tags });
   });
 }
 
 /**
- * Tags & identifies a Vendor Partner by Vendor Code (e.g. V001).
+ * Tags & identifies a Vendor Partner with:
+ * - role: "vendor"
+ * - vendor_id: String(vendor.id) (when available)
+ * - vendor_code: uppercase vendor code (e.g. "V001")
+ * - phone: normalized 10-digit vendor phone (when available)
+ * Accepts either a vendor code string (legacy) or a vendor object.
  */
-export function identifyVendorPushUser(vendorCode: string): void {
-  const cleanCode = String(vendorCode || '').trim().toUpperCase();
-  if (!cleanCode) return;
+export function identifyVendorPushUser(
+  vendorOrCode: string | VendorPushIdentityInput
+): void {
+  const isString = typeof vendorOrCode === 'string';
+  const cleanVendorId = isString
+    ? ''
+    : String(vendorOrCode.id || '').trim();
+  const cleanCode = (
+    isString
+      ? vendorOrCode
+      : vendorOrCode.vendorCode || vendorOrCode.code || ''
+  )
+    .trim()
+    .toUpperCase();
+  const cleanPhone = isString
+    ? ''
+    : normalizePhoneForPush(
+        vendorOrCode.phone || vendorOrCode.whatsappNumber || ''
+      );
+
+  if (!cleanCode && !cleanVendorId && !cleanPhone) return;
+
+  const tags: Record<string, string> = {
+    role: 'vendor',
+  };
+  if (cleanVendorId) {
+    tags.vendor_id = cleanVendorId;
+  }
+  if (cleanCode) {
+    tags.vendor_code = cleanCode;
+  }
+  if (cleanPhone.length === 10) {
+    tags.phone = cleanPhone;
+  }
+
+  const externalId = cleanCode || cleanVendorId || cleanPhone;
+  lastKnownPushIdentity = { externalId, tags };
+
   try {
     if (
       typeof window !== 'undefined' &&
-      typeof window.HardwareHouseAndroid?.loginUser === 'function'
+      typeof window.HardwareHouseAndroid?.loginUser === 'function' &&
+      externalId
     ) {
-      window.HardwareHouseAndroid.loginUser(cleanCode);
+      window.HardwareHouseAndroid.loginUser(externalId);
     }
   } catch {
     // Fail-safe for Android WebView bridge
   }
+
   initPushNotifications();
   enqueueOneSignalTask(async (oneSignal) => {
-    await oneSignal.login(cleanCode);
-    if (oneSignal.User?.addTags) {
-      await oneSignal.User.addTags({ role: 'vendor', vendor_code: cleanCode });
-    }
+    attachOneSignalResyncListeners(oneSignal);
+    await applyOneSignalIdentity(oneSignal, { externalId, tags });
   });
 }
 
@@ -269,6 +438,12 @@ export function identifyVendorPushUser(vendorCode: string): void {
  * Tags & identifies the Super Admin.
  */
 export function identifyAdminPushUser(): void {
+  const identity: CachedPushIdentity = {
+    externalId: 'SUPER_ADMIN',
+    tags: { role: 'admin' },
+  };
+  lastKnownPushIdentity = identity;
+
   try {
     if (
       typeof window !== 'undefined' &&
@@ -281,10 +456,8 @@ export function identifyAdminPushUser(): void {
   }
   initPushNotifications();
   enqueueOneSignalTask(async (oneSignal) => {
-    await oneSignal.login('SUPER_ADMIN');
-    if (oneSignal.User?.addTags) {
-      await oneSignal.User.addTags({ role: 'admin' });
-    }
+    attachOneSignalResyncListeners(oneSignal);
+    await applyOneSignalIdentity(oneSignal, identity);
   });
 }
 
@@ -292,6 +465,7 @@ export function identifyAdminPushUser(): void {
  * Clears push identity on logout (both Web OneSignal & Android APK bridge).
  */
 export function logoutPushUser(): void {
+  lastKnownPushIdentity = null;
   try {
     if (
       typeof window !== 'undefined' &&
@@ -303,7 +477,9 @@ export function logoutPushUser(): void {
     // Fail-safe for Android WebView bridge
   }
   enqueueOneSignalTask(async (oneSignal) => {
-    await oneSignal.logout();
+    if (typeof oneSignal.logout === 'function') {
+      await oneSignal.logout();
+    }
   });
 }
 
@@ -312,6 +488,9 @@ export function logoutPushUser(): void {
  * Strictly fail-safe: never throws unhandled exceptions.
  */
 function formatPushErrorMessage(data: SendPushResult): string {
+  if (typeof data.warning === 'string' && data.warning.trim()) {
+    return data.warning.trim();
+  }
   if (typeof data.error === 'string' && data.error.trim()) {
     return data.error.trim();
   }
@@ -364,9 +543,25 @@ export async function sendPushNotification(
     const data = (await response.json()) as SendPushResult;
     const notificationId = typeof data.id === 'string' ? data.id.trim() : '';
 
+    if (data.noSubscribedRecipients) {
+      const warningText =
+        data.warning ||
+        'No active push-subscribed device matched this target yet. Ask the customer/vendor to open the app once and allow notifications.';
+      return {
+        success: false,
+        noSubscribedRecipients: true,
+        id: notificationId,
+        recipients: 0,
+        warning: warningText,
+        error: warningText,
+        errors: data.errors,
+      };
+    }
+
     if (!response.ok || !data.success || !notificationId) {
       return {
         success: false,
+        noSubscribedRecipients: false,
         id: '',
         recipients: 0,
         error: formatPushErrorMessage(data),
@@ -377,6 +572,7 @@ export async function sendPushNotification(
 
     return {
       success: true,
+      noSubscribedRecipients: false,
       recipients: data.recipients,
       id: notificationId,
     };
@@ -395,7 +591,7 @@ export async function sendPushNotification(
 /**
  * Trigger 1: New Order Placed (Checkout Confirmed)
  * - Notifies Super Admin (`admins`)
- * - Notifies each Vendor in the Split Order (`specific_user` -> `vendorCode`)
+ * - Notifies each Vendor in the Split Order (`specific_vendor` -> vendorId / vendorCode)
  */
 export function triggerNewOrderPushAlerts(order: Order): void {
   try {
@@ -415,11 +611,13 @@ export function triggerNewOrderPushAlerts(order: Order): void {
     const subOrders = order.subOrders || [];
     subOrders.forEach((sub) => {
       const vCode = String(sub.vendorCode || '').trim().toUpperCase();
-      if (!vCode) return;
+      const vId = String(sub.vendorId || '').trim();
+      if (!vCode && !vId) return;
       const subOrderTotal = Math.round(sub.grandTotal || sub.subtotal || 0);
       void sendPushNotification({
-        targetType: 'specific_user',
-        externalUserId: vCode,
+        targetType: 'specific_vendor',
+        vendorId: vId || undefined,
+        vendorCode: vCode || undefined,
         title: `New Order — ${sub.subOrderId}`,
         message: `New order of ₹${subOrderTotal} received. Upload packing video to unlock your shipping label.`,
         url: '/vendor',
@@ -453,7 +651,7 @@ export function triggerPackingVideoUploadedAlert(
 
 /**
  * Trigger 3A: Packing Video Approved (Super Admin)
- * - Notifies Vendor (`specific_user` -> `vendorCode`)
+ * - Notifies Vendor (`specific_vendor` -> `vendorCode`)
  */
 export function triggerPackingVideoApprovedAlert(
   vendorCode: string,
@@ -463,8 +661,8 @@ export function triggerPackingVideoApprovedAlert(
     const cleanCode = String(vendorCode || '').trim().toUpperCase();
     if (!cleanCode) return;
     void sendPushNotification({
-      targetType: 'specific_user',
-      externalUserId: cleanCode,
+      targetType: 'specific_vendor',
+      vendorCode: cleanCode,
       title: 'Packing Video Approved — Ready to Dispatch',
       message: `${subOrderId} approved! Your shipping label is now unlocked.`,
       url: '/vendor',
@@ -476,7 +674,7 @@ export function triggerPackingVideoApprovedAlert(
 
 /**
  * Trigger 3B: Packing Video Rejected (Super Admin)
- * - Notifies Vendor (`specific_user` -> `vendorCode`)
+ * - Notifies Vendor (`specific_vendor` -> `vendorCode`)
  */
 export function triggerPackingVideoRejectedAlert(
   vendorCode: string,
@@ -490,8 +688,8 @@ export function triggerPackingVideoRejectedAlert(
       String(rejectionNote || '').trim() ||
       'Please re-upload a clear packing video';
     void sendPushNotification({
-      targetType: 'specific_user',
-      externalUserId: cleanCode,
+      targetType: 'specific_vendor',
+      vendorCode: cleanCode,
       title: 'Action Needed: Packing Video Rejected',
       message: `${subOrderId} was rejected (${cleanNote}). Please re-upload the packing video.`,
       url: '/vendor',
@@ -503,7 +701,7 @@ export function triggerPackingVideoRejectedAlert(
 
 /**
  * Trigger 4: Order Dispatched / In Transit / Delivered
- * - Notifies Customer (`specific_user` -> normalized `customerPhone`)
+ * - Notifies Customer (`specific_customer` -> normalized `customerPhone`)
  */
 export function triggerOrderStatusPushAlert(
   customerPhone: string,
@@ -512,10 +710,10 @@ export function triggerOrderStatusPushAlert(
 ): void {
   try {
     const cleanPhone = normalizePhoneForPush(customerPhone);
-    if (!cleanPhone) return;
+    if (cleanPhone.length !== 10) return;
     void sendPushNotification({
-      targetType: 'specific_user',
-      externalUserId: cleanPhone,
+      targetType: 'specific_customer',
+      phone: cleanPhone,
       title: `Order Update — ${subOrderId}`,
       message: `Your order ${subOrderId} is now ${newStatus}.`,
       url: '/',

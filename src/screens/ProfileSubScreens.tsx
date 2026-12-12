@@ -805,7 +805,11 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                 Direct Store Support
               </h2>
               <p className="text-xs text-neutral-500 leading-relaxed">
-                {settings.storeName} · {settings.address}
+                {settings.storeName} ·{' '}
+                {!settings.address ||
+                /dadri|greater noida|203207/i.test(settings.address)
+                  ? 'Sabji Mandi, Jaiganj, Aligarh, UP - 202001'
+                  : settings.address}
                 <br />
                 Open Mon–Sun, 9:00 AM – 8:30 PM
               </p>
@@ -1185,10 +1189,10 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                 <>
                   <h3 className="text-sm font-bold text-neutral-900">Privacy Policy</h3>
                   <p>
-                    {settings.storeName} collects only your name, phone number, and
-                    delivery address to process local orders across Dadri, Greater Noida,
-                    and NCR. Your details are stored locally on your device and shared
-                    only when you confirm an order via WhatsApp.
+                    {settings.storeName} (Sabji Mandi, Jaiganj, Aligarh, UP - 202001)
+                    collects only your name, phone number, GSTIN (optional), and
+                    delivery address to process B2B &amp; retail hardware orders across
+                    Aligarh, Uttar Pradesh, and pan-India dispatch corridors.
                   </p>
                 </>
               )}
@@ -1198,9 +1202,10 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                     Shipping &amp; Delivery Policy
                   </h3>
                   <p>
-                    Orders in Dadri and Surajpur are typically dispatched within 24 hours.
-                    Deliveries across Greater Noida, Noida, and Ghaziabad take 2–7 days
-                    depending on box weight and stock availability.
+                    Orders from our Aligarh hardware hub (Sabji Mandi, Jaiganj, Aligarh,
+                    UP - 202001) are typically dispatched within 24–48 hours. Inter-city
+                    deliveries across Uttar Pradesh and pan-India take 2–7 days
+                    depending on box weight and courier route.
                   </p>
                   <p>
                     Free delivery is available on orders above ₹

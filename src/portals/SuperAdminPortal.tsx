@@ -687,7 +687,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   const [bcUrl, setBcUrl] = useState<'/' | '/vendor' | '/admin'>('/');
   const [isSendingBroadcast, setIsSendingBroadcast] = useState(false);
   const [broadcastFeedback, setBroadcastFeedback] = useState<{
-    type: 'success' | 'error';
+    type: 'success' | 'warning' | 'error';
     text: string;
   } | null>(null);
   const [recentBroadcasts, setRecentBroadcasts] = useState<
@@ -879,10 +879,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
   );
   const [logWarehouseName, setLogWarehouseName] = useState(
     settings.logisticsSettings?.pickupWarehouseName ||
-      'Hardware House Central Hub, Dadri'
+      'Hardware House Central Hub, Sabji Mandi, Jaiganj, Aligarh'
   );
   const [logWarehousePincode, setLogWarehousePincode] = useState(
-    settings.logisticsSettings?.pickupPincode || '203207'
+    settings.logisticsSettings?.pickupPincode || '202001'
   );
   const [logBaseDelivery, setLogBaseDelivery] = useState(
     String(settings.logisticsSettings?.baseDeliveryChargePerVendor ?? 150)
@@ -1104,7 +1104,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     }
 
     let targetType: NotificationTargetType = 'all';
-    let externalUserId: string | undefined;
+    let phone: string | undefined;
+    let vendorId: string | undefined;
+    let vendorCode: string | undefined;
+    let vendorPhone: string | undefined;
     let audienceLabel = 'All Users';
 
     if (bcAudience === 'all') {
@@ -1127,25 +1130,30 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         });
         return;
       }
-      targetType = 'specific_user';
-      externalUserId = selectedCode;
       const vMatch = vendors.find(
         (v) => v.vendorCode.toUpperCase() === selectedCode
       );
+      targetType = 'specific_vendor';
+      vendorId = vMatch?.id;
+      vendorCode = selectedCode;
+      const vPhone10 = normalizePhoneForPush(
+        vMatch?.phone || vMatch?.whatsappNumber || ''
+      );
+      vendorPhone = vPhone10.length === 10 ? vPhone10 : undefined;
       audienceLabel = vMatch
         ? `Vendor [${selectedCode}] ${vMatch.shopName}`
         : `Vendor [${selectedCode}]`;
     } else if (bcAudience === 'specific_customer') {
       const cleanPhone = normalizePhoneForPush(bcCustomerPhone);
-      if (cleanPhone.length < 10) {
+      if (cleanPhone.length !== 10) {
         setBroadcastFeedback({
           type: 'error',
           text: 'Please enter a valid 10-digit customer phone number.',
         });
         return;
       }
-      targetType = 'specific_user';
-      externalUserId = cleanPhone;
+      targetType = 'specific_customer';
+      phone = cleanPhone;
       audienceLabel = `Customer (+91 ${cleanPhone})`;
     }
 
@@ -1153,7 +1161,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     try {
       const result = await sendPushNotification({
         targetType,
-        externalUserId,
+        phone,
+        vendorId,
+        vendorCode,
+        vendorPhone,
         title: cleanTitle,
         message: cleanMessage,
         url: bcUrl,
@@ -1189,6 +1200,15 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
           `Broadcast sent to ${audienceLabel}${countLabel}!`,
           'success'
         );
+      } else if (result.noSubscribedRecipients) {
+        const warningMessage =
+          result.warning ||
+          'No active push-subscribed device matched this target yet. Ask the customer/vendor to open the app once and allow notifications.';
+        setBroadcastFeedback({
+          type: 'warning',
+          text: warningMessage,
+        });
+        onShowToast(warningMessage, 'info');
       } else {
         const errorMessage =
           result.error || 'No recipients matched in OneSignal';
@@ -2249,7 +2269,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
         merchantCode: logServiceToken.trim(),
         dispatchAlertEndpoint: logCallbackUrl.trim(),
         pickupWarehouseName: logWarehouseName.trim(),
-        pickupPincode: logWarehousePincode.trim() || '203207',
+        pickupPincode: logWarehousePincode.trim() || '202001',
         baseDeliveryChargePerVendor: baseDel,
         perKgRate: perKg,
         enableLiveTracking: true,
@@ -2276,7 +2296,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
     const cleanPhone = sSupportPhone.trim() || '+91 7830831124';
     const cleanEmail = sPlatformEmail.trim() || 'support@hardwarehouse.in';
     const cleanAddress =
-      sLocation.trim() || 'Railway Road, Dadri, Greater Noida, UP - 203207';
+      sLocation.trim() || 'Sabji Mandi, Jaiganj, Aligarh, UP - 202001';
 
     await onSaveSettings({
       ...settings,
@@ -6460,7 +6480,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                     required
                     value={sLocation}
                     onChange={(e) => setSLocation(e.target.value)}
-                    placeholder="Railway Road, Dadri, Greater Noida, UP - 203207"
+                    placeholder="Sabji Mandi, Jaiganj, Aligarh, UP - 202001"
                     className="w-full h-10 px-3 rounded-xl bg-neutral-950 border border-neutral-800 text-xs text-white"
                   />
                 </div>
@@ -7340,6 +7360,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   className={`p-3 rounded-xl text-xs font-semibold flex items-start gap-2 border ${
                     broadcastFeedback.type === 'success'
                       ? 'bg-emerald-950/60 border-emerald-800 text-emerald-300'
+                      : broadcastFeedback.type === 'warning'
+                      ? 'bg-amber-950/60 border-amber-700/80 text-amber-200'
                       : 'bg-rose-950/60 border-rose-800 text-rose-300'
                   }`}
                 >
