@@ -26,6 +26,7 @@ import {
   formatVendorSelfBillingInvoiceNo,
   generateInvoicePDF,
   generateInvoiceToVendorPDF,
+  generateRtoDebitNotePDF,
 } from '../services/invoiceService';
 import { formatRupees } from '../services/storeService';
 import {
@@ -67,6 +68,7 @@ interface InvoiceRowEntry {
   netPayableVendorTp: number;
   buyerTotalInr: number;
   isVoided: boolean;
+  debitNoteNumber?: string;
   masterOrder: Order;
   subOrder: VendorSubOrder;
   splitIdx: number;
@@ -96,6 +98,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
   const [customTo, setCustomTo] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [vendorFilter, setVendorFilter] = useState('all');
+  const [debitNotesOnly, setDebitNotesOnly] = useState(false);
 
   const productGstMap = useMemo(() => buildProductGstMap(products), [products]);
 
@@ -263,6 +266,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           netPayableVendorTp: tpGrossSum,
           buyerTotalInr,
           isVoided,
+          debitNoteNumber: String(sub.debitNoteNumber || '').trim() || undefined,
           masterOrder,
           subOrder: sub,
           splitIdx: idx + 1,
@@ -306,8 +310,10 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
         if (customTo && row.dateKey > customTo) return false;
       }
 
+      if (debitNotesOnly && !row.debitNoteNumber) return false;
+
       if (q) {
-        const hay = `${row.vendorInvoiceNo} ${row.buyerInvoiceNo} ${row.subOrderId} ${row.poRefNo} ${row.vendorCode} ${row.vendorName}`.toLowerCase();
+        const hay = `${row.vendorInvoiceNo} ${row.buyerInvoiceNo} ${row.subOrderId} ${row.poRefNo} ${row.vendorCode} ${row.vendorName} ${row.debitNoteNumber || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
@@ -317,11 +323,17 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
     allInvoiceRows,
     isAdmin,
     vendorFilter,
+    debitNotesOnly,
     preset,
     customFrom,
     customTo,
     searchQuery,
   ]);
+
+  const debitNotesCount = useMemo(
+    () => allInvoiceRows.filter((r) => Boolean(r.debitNoteNumber)).length,
+    [allInvoiceRows]
+  );
 
   // Group filtered rows by Date (descending)
   const groupedByDate = useMemo(() => {
@@ -401,6 +413,29 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
       onShowToast(`Downloaded Buyer Tax Invoice (${row.buyerInvoiceNo})`, 'success');
     } catch {
       onShowToast('Could not generate Buyer Tax Invoice PDF. Please try again.', 'error');
+    }
+  };
+
+  const handleDownloadDebitNote = async (row: InvoiceRowEntry) => {
+    if (!row.debitNoteNumber) return;
+    try {
+      const matchedVendor =
+        activeVendor ||
+        vendors.find(
+          (v) =>
+            v.id === row.vendorId ||
+            v.vendorId === row.vendorId ||
+            v.vendorCode?.toUpperCase() === row.vendorCode
+        );
+      await generateRtoDebitNotePDF({
+        subOrder: row.subOrder,
+        masterOrder: row.masterOrder,
+        settings,
+        vendorGstin: matchedVendor?.gstin,
+      });
+      onShowToast(`Downloaded Debit Note PDF (${row.debitNoteNumber})`, 'success');
+    } catch {
+      onShowToast('Could not generate Debit Note PDF. Please try again.', 'error');
     }
   };
 
@@ -503,6 +538,19 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
               {tab.label}
             </button>
           ))}
+          <button
+            type="button"
+            onClick={() => setDebitNotesOnly((prev) => !prev)}
+            className={`h-8 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+              debitNotesOnly
+                ? 'bg-rose-600 text-white shadow-xs'
+                : isAdmin
+                ? 'bg-rose-950/70 border border-rose-800/80 text-rose-200 hover:bg-rose-900/70'
+                : 'bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100'
+            }`}
+          >
+            Debit Notes ({debitNotesCount})
+          </button>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
@@ -667,6 +715,11 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                         >
                           PO: {row.poRefNo}
                         </p>
+                        {row.debitNoteNumber && (
+                          <span className="inline-block mt-1 px-2 py-0.5 rounded bg-rose-600/15 border border-rose-500/30 text-rose-500 font-mono text-[10px] font-extrabold">
+                            DN: {row.debitNoteNumber}
+                          </span>
+                        )}
                       </div>
                       <span
                         className={`shrink-0 px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -751,6 +804,16 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                         <Download className="w-3.5 h-3.5" />
                         <span>Buyer Tax Invoice</span>
                       </button>
+                      {row.debitNoteNumber && (
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadDebitNote(row)}
+                          className="flex-1 h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          <span>Debit Note PDF</span>
+                        </button>
+                      )}
                       {isAdmin && onViewOrder && (
                         <button
                           type="button"
@@ -849,7 +912,12 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                           )}
                         </td>
                         <td className="px-3 py-3 font-mono font-bold whitespace-nowrap">
-                          {row.subOrderId}
+                          <div>{row.subOrderId}</div>
+                          {row.debitNoteNumber && (
+                            <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-rose-600/15 border border-rose-500/30 text-rose-500 text-[10px] font-extrabold">
+                              DN: {row.debitNoteNumber}
+                            </span>
+                          )}
                         </td>
                         <td
                           className={`px-3 py-3 font-mono text-[11px] whitespace-nowrap ${
@@ -911,6 +979,16 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                               <Download className="w-3 h-3" />
                               <span>Buyer Tax Invoice</span>
                             </button>
+                            {row.debitNoteNumber && (
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadDebitNote(row)}
+                                className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>Debit Note PDF</span>
+                              </button>
+                            )}
                             {isAdmin && onViewOrder && (
                               <button
                                 type="button"

@@ -186,6 +186,23 @@ interface LocalSubOrderOverride {
   cancellationReason?: string;
 }
 
+const PRE_DISPATCH_CANCELLABLE_STATUSES = new Set([
+  '',
+  'new order',
+  'pending',
+  'confirmed',
+  'packed',
+  'pending video approval',
+  'video rejected',
+  'ready for pickup',
+  'ready for dispatch',
+]);
+
+export function isSubOrderCancellableByBuyer(status?: string | null): boolean {
+  const normalized = String(status || '').trim().toLowerCase();
+  return PRE_DISPATCH_CANCELLABLE_STATUSES.has(normalized);
+}
+
 function readLocalSubOrderOverrides(): Record<string, LocalSubOrderOverride> {
   try {
     const raw = window.localStorage.getItem(LOCAL_SUB_ORDER_OVERRIDES_KEY);
@@ -1871,9 +1888,25 @@ function mapSubOrderRowToVendorSubOrder(
         : undefined,
     rtoReason: (row.rto_reason as string) || '',
     debitNoteNumber:
-      String(row.debit_note_number || '').trim() || undefined,
-    debitNoteDate: (row.debit_note_date as string) || undefined,
-    cancellationReason: (row.cancellation_reason as string) || undefined,
+      String(
+        row.debit_note_number ||
+          (typeof rawSnapObj?.debitNoteNumber === 'string'
+            ? rawSnapObj.debitNoteNumber
+            : '') ||
+          ''
+      ).trim() || undefined,
+    debitNoteDate:
+      (row.debit_note_date as string) ||
+      (typeof rawSnapObj?.debitNoteDate === 'string'
+        ? rawSnapObj.debitNoteDate
+        : undefined) ||
+      undefined,
+    cancellationReason:
+      (row.cancellation_reason as string) ||
+      (typeof rawSnapObj?.cancellationReason === 'string'
+        ? rawSnapObj.cancellationReason
+        : undefined) ||
+      undefined,
     stockConfirmed,
     stockConfirmedAt:
       (row.stock_confirmed_at as string) ||
@@ -5370,6 +5403,240 @@ export const marketplaceService = {
     }
     await this.syncParentMasterOrderStatus(masterOrderId);
     triggerLiveRefresh();
+  },
+
+  /**
+   * Buyer Pre-Dispatch Sub-Order Cancellation:
+   * - STRICTLY rejects cancellation if latest live Supabase status is Dispatched / In Transit / Out for Delivery / Delivered / RTO / Cancelled.
+   * - Case A (Before AWB / Tax Invoice generated): Marks Cancelled with ZERO Tax Invoice & ZERO Debit Note.
+   * - Case B (After AWB / Tax Invoice generated, BEFORE Dispatch): Marks Cancelled, zeroes vendor payout/commission,
+   *   and auto-generates live MAX + 1 GST Debit Note (HH-DN/2627/xxxxx) referencing original invoice.
+   */
+  async cancelSubOrderByBuyer(params: {
+    masterOrderId: string;
+    subOrderId: string;
+    reason?: string;
+  }): Promise<{
+    status: SubOrderStatus;
+    cancellationReason: string;
+    hadIssuedInvoice: boolean;
+    debitNoteNumber?: string;
+    debitNoteDate?: string;
+  }> {
+    const { masterOrderId, subOrderId, reason } = params;
+    const nowIso = new Date().toISOString();
+
+    const { data: liveRow, error: fetchErr } = await supabase
+      .from('sub_orders')
+      .select('*')
+      .eq('sub_order_id', subOrderId)
+      .maybeSingle();
+
+    if (fetchErr || !liveRow) {
+      throw new Error('Could not locate this shipment. Please refresh and try again.');
+    }
+
+    const rowObj = liveRow as Record<string, unknown>;
+    const liveStatus = String(rowObj.status || 'New Order').trim();
+    if (liveStatus === 'Cancelled') {
+      throw new Error('This shipment is already cancelled.');
+    }
+    if (!isSubOrderCancellableByBuyer(liveStatus)) {
+      throw new Error(
+        'Cancellation unavailable — this shipment has already been dispatched.'
+      );
+    }
+
+    const rawSnap =
+      rowObj.invoice_snapshot && typeof rowObj.invoice_snapshot === 'object'
+        ? (rowObj.invoice_snapshot as Record<string, unknown>)
+        : null;
+    const localOv = readLocalSubOrderOverrides()[subOrderId];
+
+    const liveBuyerInv = String(
+      rowObj.buyer_invoice_no ||
+        rowObj.invoice_number ||
+        rawSnap?.buyerInvoiceNo ||
+        rawSnap?.invoiceNumber ||
+        localOv?.buyerInvoiceNo ||
+        localOv?.invoiceNumber ||
+        ''
+    ).trim();
+    const liveVendorInv = String(
+      rowObj.vendor_invoice_no ||
+        rawSnap?.vendorInvoiceNo ||
+        localOv?.vendorInvoiceNo ||
+        ''
+    ).trim();
+
+    const hadIssuedInvoice = Boolean(liveBuyerInv || liveVendorInv);
+    const trimmedReason = String(reason || '').trim();
+    const cancellationReason = hadIssuedInvoice
+      ? trimmedReason
+        ? `Order Cancelled by Buyer (Before Dispatch) — ${trimmedReason}`
+        : 'Order Cancelled by Buyer (Before Dispatch)'
+      : trimmedReason
+      ? `Cancelled by Buyer — ${trimmedReason}`
+      : 'Cancelled by Buyer (Before Dispatch)';
+
+    let assignedDebitNoteNo: string | undefined;
+    let assignedDebitNoteDate: string | undefined;
+
+    if (hadIssuedInvoice) {
+      const existingDn = String(
+        rowObj.debit_note_number ||
+          (typeof rawSnap?.debitNoteNumber === 'string'
+            ? rawSnap.debitNoteNumber
+            : '') ||
+          localOv?.debitNoteNumber ||
+          ''
+      ).trim();
+
+      if (existingDn) {
+        assignedDebitNoteNo = existingDn;
+        assignedDebitNoteDate =
+          String(
+            rowObj.debit_note_date ||
+              (typeof rawSnap?.debitNoteDate === 'string'
+                ? rawSnap.debitNoteDate
+                : '') ||
+              localOv?.debitNoteDate ||
+              nowIso
+          ) || nowIso;
+      } else {
+        const { compact: fyCompact } = getIndianFinancialYear(nowIso);
+        const dnFyRegex = new RegExp(`^HH-DN/${fyCompact}/0*(\\d+)$`, 'i');
+        let maxDnSeq = 0;
+
+        const { data: dnRows, error: dnFetchErr } = await supabase
+          .from('sub_orders')
+          .select('debit_note_number, invoice_snapshot')
+          .limit(2000);
+
+        if (!dnFetchErr && Array.isArray(dnRows)) {
+          dnRows.forEach((rec) => {
+            const recObj = rec as Record<string, unknown>;
+            const snapRec =
+              recObj.invoice_snapshot &&
+              typeof recObj.invoice_snapshot === 'object'
+                ? (recObj.invoice_snapshot as Record<string, unknown>)
+                : null;
+            const candidates = [
+              String(recObj.debit_note_number || '').trim(),
+              typeof snapRec?.debitNoteNumber === 'string'
+                ? snapRec.debitNoteNumber.trim()
+                : '',
+            ];
+            candidates.forEach((dnStr) => {
+              const m = dnStr.match(dnFyRegex);
+              if (m) {
+                const num = parseInt(m[1], 10);
+                if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
+              }
+            });
+          });
+        }
+
+        // Also inspect local overrides so sequential numbering never collides
+        Object.values(readLocalSubOrderOverrides()).forEach((ov) => {
+          const dnStr = String(ov?.debitNoteNumber || '').trim();
+          const m = dnStr.match(dnFyRegex);
+          if (m) {
+            const num = parseInt(m[1], 10);
+            if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
+          }
+        });
+
+        assignedDebitNoteNo = formatRtoDebitNoteNumber(maxDnSeq + 1, nowIso);
+        assignedDebitNoteDate = nowIso;
+      }
+    }
+
+    const updatedSnapObj: Record<string, unknown> = hadIssuedInvoice
+      ? {
+          ...(rawSnap || {}),
+          cancellationReason,
+          cancelledBy: 'buyer',
+          cancelledAt: nowIso,
+          ...(assignedDebitNoteNo
+            ? {
+                debitNoteNumber: assignedDebitNoteNo,
+                debitNoteDate: assignedDebitNoteDate,
+              }
+            : {}),
+        }
+      : {
+          ...(rawSnap || {}),
+          invoiceNumber: '',
+          cancellationReason,
+          cancelledBy: 'buyer',
+          cancelledAt: nowIso,
+        };
+
+    const fullPatch: Record<string, unknown> = {
+      status: 'Cancelled' as SubOrderStatus,
+      cancellation_reason: cancellationReason,
+      admin_commission_amount: 0,
+      vendor_net_payout: 0,
+      invoice_snapshot: updatedSnapObj,
+    };
+    if (assignedDebitNoteNo) {
+      fullPatch.debit_note_number = assignedDebitNoteNo;
+      fullPatch.debit_note_date = assignedDebitNoteDate;
+    }
+
+    let { error: updateErr } = await supabase
+      .from('sub_orders')
+      .update(fullPatch)
+      .eq('sub_order_id', subOrderId);
+
+    if (updateErr && isMissingColumnOrSchemaError(updateErr)) {
+      const fallbackPatch: Record<string, unknown> = {
+        status: 'Cancelled' as SubOrderStatus,
+        invoice_snapshot: updatedSnapObj,
+      };
+      const retry1 = await supabase
+        .from('sub_orders')
+        .update(fallbackPatch)
+        .eq('sub_order_id', subOrderId);
+      updateErr = retry1.error;
+
+      if (updateErr && isMissingColumnOrSchemaError(updateErr)) {
+        const retry2 = await supabase
+          .from('sub_orders')
+          .update({ status: 'Cancelled' as SubOrderStatus })
+          .eq('sub_order_id', subOrderId);
+        updateErr = retry2.error;
+      }
+    }
+
+    if (updateErr) {
+      throw new Error('Could not cancel order right now. Please try again.');
+    }
+
+    writeLocalSubOrderOverride(subOrderId, {
+      status: 'Cancelled',
+      cancellationReason,
+      adminCommissionAmount: 0,
+      vendorNetPayout: 0,
+      ...(assignedDebitNoteNo
+        ? {
+            debitNoteNumber: assignedDebitNoteNo,
+            debitNoteDate: assignedDebitNoteDate,
+          }
+        : {}),
+    });
+
+    await this.syncParentMasterOrderStatus(masterOrderId);
+    triggerLiveRefresh();
+
+    return {
+      status: 'Cancelled',
+      cancellationReason,
+      hadIssuedInvoice,
+      debitNoteNumber: assignedDebitNoteNo,
+      debitNoteDate: assignedDebitNoteDate,
+    };
   },
 
   async restockRtoSubOrder(

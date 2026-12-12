@@ -1522,6 +1522,9 @@ export default function App() {
               onOpenProduct={openProduct}
               onToggleWishlist={handleToggleWishlist}
               onAddSuggestion={handleAddSuggestion}
+              onCancelSubOrder={(params) =>
+                marketplaceService.cancelSubOrderByBuyer(params)
+              }
               onShowToast={showToast}
             />
           ) : route.tab === 'home' ? (

@@ -3377,7 +3377,14 @@ export async function generateRtoDebitNotePDF(params: {
       ? `${origBuyerInvNo} / ${origVendorInvNo}`
       : origBuyerInvNo || origVendorInvNo || 'N/A';
 
-  const rtoReasonText = subOrder.rtoReason?.trim()
+  const isPreDispatchCancelled = subOrder.status === 'Cancelled';
+  const rtoReasonText = isPreDispatchCancelled
+    ? subOrder.cancellationReason?.trim()
+      ? subOrder.cancellationReason.toLowerCase().includes('before dispatch')
+        ? subOrder.cancellationReason.trim()
+        : `Order Cancelled by Buyer (Before Dispatch) — ${subOrder.cancellationReason.trim()}`
+      : 'Order Cancelled by Buyer (Before Dispatch)'
+    : subOrder.rtoReason?.trim()
     ? `RTO - Return Delivered (${subOrder.rtoReason.trim()})`
     : 'RTO - Return Delivered';
 
@@ -3394,7 +3401,14 @@ export async function generateRtoDebitNotePDF(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(16);
   doc.setTextColor(15, 23, 42);
-  doc.text('DEBIT NOTE (RTO RETURN)', pageW / 2, y + 6.5, { align: 'center' });
+  doc.text(
+    isPreDispatchCancelled
+      ? 'DEBIT NOTE (ORDER CANCELLED)'
+      : 'DEBIT NOTE (RTO RETURN)',
+    pageW / 2,
+    y + 6.5,
+    { align: 'center' }
+  );
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8);
@@ -3794,7 +3808,9 @@ export async function generateRtoDebitNotePDF(params: {
   doc.setFontSize(7.4);
   doc.setTextColor(71, 85, 105);
   doc.text(
-    '• This is a computer-generated GST Debit Note issued upon RTO Return Delivery. No signature required.',
+    isPreDispatchCancelled
+      ? '• This is a computer-generated GST Debit Note issued upon Pre-Dispatch Order Cancellation by Buyer. No signature required.'
+      : '• This is a computer-generated GST Debit Note issued upon RTO Return Delivery. No signature required.',
     margin,
     Math.min(y + 2, 272)
   );
@@ -3816,6 +3832,8 @@ export async function generateRtoDebitNotePDF(params: {
     { align: 'right' }
   );
 
-  const safeName = `RTO-Debit-Note-${debitNoteNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
+  const safeName = isPreDispatchCancelled
+    ? `Debit-Note-${debitNoteNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`
+    : `RTO-Debit-Note-${debitNoteNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
   savePdfDocSafe(doc, safeName);
 }

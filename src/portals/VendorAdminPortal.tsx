@@ -485,6 +485,11 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                 awbNumber: rawSub.awbNumber || patch.awbNumber,
                 invoiceSnapshot:
                   rawSub.invoiceSnapshot || patch.invoiceSnapshot,
+                debitNoteNumber:
+                  rawSub.debitNoteNumber || patch.debitNoteNumber,
+                debitNoteDate: rawSub.debitNoteDate || patch.debitNoteDate,
+                cancellationReason:
+                  rawSub.cancellationReason || patch.cancellationReason,
               }
             : rawSub;
           results.push({ masterOrder: order, subOrder: mergedSub });
@@ -2392,7 +2397,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               )}
                               {subOrder.poRefNo ? ` · ${subOrder.poRefNo}` : ''}
                             </span>
-                            {isRtoDeliveredStatus(subOrder.status) &&
+                            {(isRtoDeliveredStatus(subOrder.status) ||
+                              subOrder.status === 'Cancelled') &&
                               subOrder.debitNoteNumber && (
                                 <span className="inline-flex items-center gap-1 text-[10.5px] font-mono font-extrabold px-2 py-0.5 rounded-full bg-rose-100 border border-rose-200 text-rose-800">
                                   DN: {subOrder.debitNoteNumber}
@@ -2532,6 +2538,61 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                           )}
                         </div>
                       </div>
+
+                      {/* Red Do-Not-Ship Alert Banner for Buyer Pre-Dispatch Cancellations */}
+                      {isSubCancelled &&
+                        (Boolean(subOrder.debitNoteNumber) ||
+                          (subOrder.cancellationReason || '')
+                            .toLowerCase()
+                            .includes('buyer')) && (
+                          <div className="rounded-xl bg-rose-600 text-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <AlertTriangle className="w-5 h-5 text-amber-200 shrink-0 mt-0.5" />
+                              <div className="min-w-0">
+                                <p className="text-xs font-black uppercase tracking-wide">
+                                  {subOrder.debitNoteNumber
+                                    ? 'CANCELLED BY BUYER BEFORE DISPATCH — DO NOT SHIP'
+                                    : 'CANCELLED BY BUYER — DO NOT PACK OR SHIP'}
+                                </p>
+                                <p className="text-[11px] text-rose-100 mt-0.5">
+                                  {subOrder.cancellationReason ||
+                                    'Order Cancelled by Buyer (Before Dispatch)'}
+                                  {subOrder.debitNoteNumber
+                                    ? ` · GST Debit Note Issued: ${subOrder.debitNoteNumber} (Excluded from vendor payout).`
+                                    : ' · Zero GST invoice or debit note issued.'}
+                                </p>
+                              </div>
+                            </div>
+                            {subOrder.debitNoteNumber && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    await generateRtoDebitNotePDF({
+                                      subOrder,
+                                      masterOrder,
+                                      settings,
+                                      vendorGstin: activeVendor.gstin,
+                                    });
+                                    onShowToast(
+                                      `Downloaded Debit Note PDF (${subOrder.debitNoteNumber})!`,
+                                      'success'
+                                    );
+                                  } catch {
+                                    onShowToast(
+                                      'Could not generate Debit Note PDF. Please try again.',
+                                      'error'
+                                    );
+                                  }
+                                }}
+                                className="h-9 px-3.5 rounded-lg bg-white hover:bg-rose-50 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
+                              >
+                                <Download className="w-3.5 h-3.5" />
+                                <span>Debit Note (PDF)</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
 
                       {/* Live Tracking Timeline */}
                       <OrderTrackingTimeline
@@ -3618,7 +3679,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               </button>
                             )}
 
-                            {isRtoDeliveredStatus(subOrder.status) &&
+                            {(isRtoDeliveredStatus(subOrder.status) ||
+                              subOrder.status === 'Cancelled') &&
                               subOrder.debitNoteNumber && (
                                 <button
                                   type="button"
@@ -3631,12 +3693,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                         vendorGstin: activeVendor.gstin,
                                       });
                                       onShowToast(
-                                        `Downloaded RTO Debit Note PDF (${subOrder.debitNoteNumber})!`,
+                                        `Downloaded Debit Note PDF (${subOrder.debitNoteNumber})!`,
                                         'success'
                                       );
                                     } catch {
                                       onShowToast(
-                                        'Could not generate RTO Debit Note PDF. Please try again.',
+                                        'Could not generate Debit Note PDF. Please try again.',
                                         'error'
                                       );
                                     }

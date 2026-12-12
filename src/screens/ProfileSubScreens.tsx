@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowLeft,
   ChevronDown,
@@ -7,6 +8,7 @@ import {
   Copy,
   Download,
   Heart,
+  Lock,
   MapPin,
   PhoneCall,
   Receipt,
@@ -14,6 +16,8 @@ import {
   Share2,
   ShoppingBag,
   Trash2,
+  X,
+  XCircle,
 } from 'lucide-react';
 import {
   Order,
@@ -37,7 +41,11 @@ import {
   ensureSubOrderInvoiceSnapshot,
   generateInvoicePDF,
 } from '../services/invoiceService';
-import { isOrderItemAvailable } from '../services/commissionService';
+import {
+  isOrderItemAvailable,
+  isRtoStatus,
+} from '../services/commissionService';
+import { isSubOrderCancellableByBuyer } from '../services/marketplaceService';
 import {
   GoldCoinsIllustration,
   ProductImage,
@@ -60,6 +68,17 @@ interface ProfileSubScreensProps {
   onOpenProduct: (productId: string) => void;
   onToggleWishlist: (productId: string) => void;
   onAddSuggestion: (item: { productName: string; brand: string; notes: string }) => void;
+  onCancelSubOrder?: (params: {
+    masterOrderId: string;
+    subOrderId: string;
+    reason?: string;
+  }) => Promise<{
+    status: string;
+    cancellationReason: string;
+    hadIssuedInvoice: boolean;
+    debitNoteNumber?: string;
+    debitNoteDate?: string;
+  }>;
   onShowToast: (text: string, type?: 'success' | 'info' | 'error') => void;
 }
 
@@ -100,6 +119,7 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
   onOpenProduct,
   onToggleWishlist,
   onAddSuggestion,
+  onCancelSubOrder,
   onShowToast,
 }) => {
   const [areaSearch, setAreaSearch] = useState('');
@@ -109,6 +129,63 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
   const [suggestNotes, setSuggestNotes] = useState('');
   const [policyTab, setPolicyTab] = useState<'terms' | 'privacy' | 'shipping'>('terms');
   const [activeInvoiceOrder, setActiveInvoiceOrder] = useState<Order | null>(null);
+  const [cancelTarget, setCancelTarget] = useState<{
+    masterOrderId: string;
+    subOrderId: string;
+    shipmentIndex: number;
+    hasAdvancePaid: boolean;
+  } | null>(null);
+  const [cancelReasonPreset, setCancelReasonPreset] = useState<string>(
+    'Ordered by mistake'
+  );
+  const [cancelCustomReason, setCancelCustomReason] = useState('');
+  const [cancelSubmitting, setCancelSubmitting] = useState(false);
+  const [cancelModalError, setCancelModalError] = useState('');
+
+  const BUYER_CANCEL_REASONS = [
+    'Ordered by mistake',
+    'Need different item / size',
+    'Delay in processing',
+    'Found better price',
+    'Other',
+  ] as const;
+
+  const handleConfirmBuyerCancel = async () => {
+    if (!cancelTarget || !onCancelSubOrder || cancelSubmitting) return;
+    setCancelSubmitting(true);
+    setCancelModalError('');
+    try {
+      const chosenReason =
+        cancelReasonPreset === 'Other'
+          ? cancelCustomReason.trim() || 'Other'
+          : cancelCustomReason.trim()
+          ? `${cancelReasonPreset} — ${cancelCustomReason.trim()}`
+          : cancelReasonPreset;
+      await onCancelSubOrder({
+        masterOrderId: cancelTarget.masterOrderId,
+        subOrderId: cancelTarget.subOrderId,
+        reason: chosenReason,
+      });
+      onShowToast(
+        cancelTarget.hasAdvancePaid
+          ? `Shipment ${cancelTarget.subOrderId} cancelled. Advance refund marked pending.`
+          : `Shipment ${cancelTarget.subOrderId} cancelled successfully.`,
+        'info'
+      );
+      setCancelTarget(null);
+      setCancelCustomReason('');
+      setCancelReasonPreset('Ordered by mistake');
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Could not cancel this shipment. Please try again.';
+      setCancelModalError(msg);
+      onShowToast(msg, 'error');
+    } finally {
+      setCancelSubmitting(false);
+    }
+  };
 
   const wishlistProducts = products.filter((p) => wishlistIds.includes(p.id));
 
@@ -252,7 +329,29 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                           const isSubPending =
                             !sub.stockConfirmed &&
                             (sub.status === 'New Order' || !sub.status);
-                          const assignedSubInv = isSubPending
+                          const isSubCancelled =
+                            sub.status === 'Cancelled' ||
+                            order.status === 'Cancelled' ||
+                            order.orderStatus === 'Cancelled';
+                          const isSubDispatchedOrLater =
+                            !isSubCancelled &&
+                            (sub.status === 'In Transit' ||
+                              sub.status === 'Delivered' ||
+                              isRtoStatus(sub.status) ||
+                              String(sub.status) === 'Dispatched' ||
+                              String(sub.status) === 'Shipped' ||
+                              String(sub.status) === 'Out for Delivery');
+                          const canCancelThisSub =
+                            Boolean(onCancelSubOrder) &&
+                            !isSubCancelled &&
+                            isSubOrderCancellableByBuyer(sub.status);
+                          const subAdvancePaid = Number(
+                            sub.advanceAllocated ??
+                              sub.advancePaid ??
+                              advancePaid ??
+                              0
+                          );
+                          const assignedSubInv = isSubPending || isSubCancelled
                             ? ''
                             : String(
                                 sub.buyerInvoiceNo || sub.invoiceNumber || ''
@@ -268,7 +367,11 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                           return (
                             <div
                               key={sub.subOrderId}
-                              className="bg-slate-50 rounded-xl border border-slate-200 p-2.5 space-y-2"
+                              className={`rounded-xl border p-2.5 space-y-2 ${
+                                isSubCancelled
+                                  ? 'bg-rose-50/40 border-rose-200'
+                                  : 'bg-slate-50 border-slate-200'
+                              }`}
                             >
                                 <div className="flex items-center justify-between gap-2 text-xs">
                                   <div>
@@ -276,16 +379,24 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                                       <span className="font-mono font-black text-slate-900">
                                         {sub.subOrderId}
                                       </span>
-                                      {sub.status === 'Cancelled' &&
-                                        sub.cancellationReason && (
-                                          <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 text-[10px] font-extrabold">
-                                            {sub.cancellationReason}
-                                          </span>
-                                        )}
+                                      {isSubCancelled && (
+                                        <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 text-rose-700 text-[10px] font-extrabold">
+                                          {sub.cancellationReason || 'Cancelled by Buyer'}
+                                        </span>
+                                      )}
+                                      {isSubCancelled && subAdvancePaid > 0 && (
+                                        <span className="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 text-[10px] font-bold">
+                                          Advance Paid — Refund Pending
+                                        </span>
+                                      )}
                                     </div>
                                     <span className="block text-[10.5px] font-mono text-slate-600">
                                       Invoice:{' '}
-                                      {assignedSubInv ? (
+                                      {isSubCancelled ? (
+                                        <span className="font-bold text-rose-700">
+                                          Cancelled
+                                        </span>
+                                      ) : assignedSubInv ? (
                                         assignedSubInv
                                       ) : (
                                         <span className="font-bold text-amber-700">
@@ -296,31 +407,33 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                                       {settings.storeName || 'Hardware House'}
                                     </span>
                                   </div>
-                                  <button
-                                    type="button"
-                                    disabled={!subSnap}
-                                    title={
-                                      subSnap
-                                        ? `Download ${assignedSubInv} PDF`
-                                        : 'Tax Invoice will be available once stock is confirmed'
-                                    }
-                                    onClick={() => {
-                                      if (!subSnap) return;
-                                      generateInvoicePDF(subSnap);
-                                      onShowToast(
-                                        `Downloaded ${subSnap.invoiceNumber} PDF!`,
-                                        'success'
-                                      );
-                                    }}
-                                    className="h-7 px-2.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
-                                  >
-                                    <Download className="w-3 h-3 text-[#E85D1A]" />
-                                    <span>
-                                      {assignedSubInv
-                                        ? 'Invoice PDF'
-                                        : 'Invoice Pending'}
-                                    </span>
-                                  </button>
+                                  {!isSubCancelled && (
+                                    <button
+                                      type="button"
+                                      disabled={!subSnap}
+                                      title={
+                                        subSnap
+                                          ? `Download ${assignedSubInv} PDF`
+                                          : 'Tax Invoice will be available once AWB is generated'
+                                      }
+                                      onClick={() => {
+                                        if (!subSnap) return;
+                                        generateInvoicePDF(subSnap);
+                                        onShowToast(
+                                          `Downloaded ${subSnap.invoiceNumber} PDF!`,
+                                          'success'
+                                        );
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-[11px] font-bold inline-flex items-center gap-1 shrink-0 active:scale-95 transition"
+                                    >
+                                      <Download className="w-3 h-3 text-[#E85D1A]" />
+                                      <span>
+                                        {assignedSubInv
+                                          ? 'Invoice PDF'
+                                          : 'Invoice Pending'}
+                                      </span>
+                                    </button>
+                                  )}
                                 </div>
                                 <OrderTrackingTimeline
                                   status={sub.status}
@@ -334,6 +447,38 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
                                   hasPackingVideo={Boolean(sub.packingVideoUrl)}
                                   compact
                                 />
+                                {/* Pre-Dispatch Cancel Action OR Post-Dispatch Lock Note */}
+                                {canCancelThisSub && (
+                                  <div className="pt-1.5 border-t border-slate-200/80 flex items-center justify-between gap-2">
+                                    <span className="text-[10.5px] text-slate-500">
+                                      Need to change your order before dispatch?
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setCancelModalError('');
+                                        setCancelReasonPreset('Ordered by mistake');
+                                        setCancelCustomReason('');
+                                        setCancelTarget({
+                                          masterOrderId: order.id,
+                                          subOrderId: sub.subOrderId,
+                                          shipmentIndex: sIdx + 1,
+                                          hasAdvancePaid: subAdvancePaid > 0,
+                                        });
+                                      }}
+                                      className="h-7 px-2.5 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0 active:scale-95 transition cursor-pointer"
+                                    >
+                                      <XCircle className="w-3 h-3" />
+                                      <span>Cancel Order</span>
+                                    </button>
+                                  </div>
+                                )}
+                                {isSubDispatchedOrLater && (
+                                  <div className="pt-1.5 border-t border-slate-200/80 flex items-center gap-1.5 text-[10.5px] font-semibold text-slate-500">
+                                    <Lock className="w-3 h-3 text-slate-400 shrink-0" />
+                                    <span>Cancellation unavailable after dispatch</span>
+                                  </div>
+                                )}
                               </div>
                             );
                           })}
@@ -1017,6 +1162,109 @@ export const ProfileSubScreens: React.FC<ProfileSubScreensProps> = ({
           </div>
         )}
       </div>
+
+      {/* Buyer Pre-Dispatch Cancellation Confirmation Modal */}
+      {cancelTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]">
+          <div className="w-full max-w-[400px] bg-white rounded-2xl shadow-2xl border border-neutral-200 overflow-hidden">
+            <div className="px-4 py-3 bg-rose-600 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span className="text-sm font-extrabold truncate">
+                  Cancel Shipment #{cancelTarget.shipmentIndex}?
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={cancelSubmitting}
+                onClick={() => setCancelTarget(null)}
+                aria-label="Close cancel modal"
+                className="w-7 h-7 rounded-full bg-white/15 hover:bg-white/25 flex items-center justify-center"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-left">
+              <div className="bg-neutral-50 border border-neutral-200 rounded-xl px-3 py-2 text-xs">
+                <p className="font-mono font-bold text-neutral-900">
+                  Sub-Order: {cancelTarget.subOrderId}
+                </p>
+                <p className="text-[11px] text-neutral-600 mt-0.5">
+                  You can cancel this order before dispatch. Once cancelled, it
+                  will not be shipped.
+                </p>
+                {cancelTarget.hasAdvancePaid && (
+                  <p className="text-[11px] font-bold text-amber-800 mt-1">
+                    Note: Any online advance paid will be flagged for refund
+                    review by our support team.
+                  </p>
+                )}
+              </div>
+
+              <div className="space-y-1.5">
+                <p className="text-xs font-bold text-neutral-800">
+                  Reason for cancellation (optional)
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {BUYER_CANCEL_REASONS.map((preset) => {
+                    const active = cancelReasonPreset === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        disabled={cancelSubmitting}
+                        onClick={() => setCancelReasonPreset(preset)}
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                          active
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-white text-neutral-700 border-neutral-200 hover:bg-neutral-50'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    );
+                  })}
+                </div>
+                <input
+                  type="text"
+                  value={cancelCustomReason}
+                  disabled={cancelSubmitting}
+                  onChange={(e) => setCancelCustomReason(e.target.value)}
+                  placeholder="Optional short note (e.g. wrong quantity / delay)..."
+                  maxLength={120}
+                  className="w-full h-9 px-3 rounded-xl border border-neutral-200 bg-neutral-50 text-xs text-neutral-900 focus:outline-none focus:border-rose-500"
+                />
+              </div>
+
+              {cancelModalError && (
+                <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11.5px] font-bold text-rose-800">
+                  {cancelModalError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={cancelSubmitting}
+                  onClick={() => setCancelTarget(null)}
+                  className="h-10 rounded-xl border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-700 text-xs font-bold cursor-pointer"
+                >
+                  Keep Order
+                </button>
+                <button
+                  type="button"
+                  disabled={cancelSubmitting}
+                  onClick={handleConfirmBuyerCancel}
+                  className="h-10 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-60 text-white text-xs font-extrabold cursor-pointer"
+                >
+                  {cancelSubmitting ? 'Cancelling...' : 'Confirm Cancel'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

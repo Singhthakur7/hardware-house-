@@ -3044,7 +3044,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                           Invoice Pending
                                         </span>
                                       )}
-                                      {isRtoDeliveredStatus(sub.status) &&
+                                      {(isRtoDeliveredStatus(sub.status) ||
+                                        sub.status === 'Cancelled') &&
                                         sub.debitNoteNumber && (
                                           <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-950 border border-rose-700/70 text-rose-200">
                                             DN: {sub.debitNoteNumber}
@@ -3131,7 +3132,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       <Receipt className="w-3 h-3 text-amber-400" />
                                       <span>View</span>
                                     </button>
-                                    {isRtoDeliveredStatus(sub.status) &&
+                                    {(isRtoDeliveredStatus(sub.status) ||
+                                      sub.status === 'Cancelled') &&
                                       sub.debitNoteNumber && (
                                         <button
                                           type="button"
@@ -3149,12 +3151,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                                 vendorGstin: vObj?.gstin,
                                               });
                                               onShowToast(
-                                                `Downloaded RTO Debit Note PDF (${sub.debitNoteNumber})!`,
+                                                `Downloaded Debit Note PDF (${sub.debitNoteNumber})!`,
                                                 'success'
                                               );
                                             } catch {
                                               onShowToast(
-                                                'Could not generate RTO Debit Note PDF.',
+                                                'Could not generate Debit Note PDF.',
                                                 'error'
                                               );
                                             }
@@ -4242,16 +4244,29 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         {sub.status}
                                       </span>
                                     )}
-                                    {isRtoDeliveredStatus(sub.status) &&
+                                    {(isRtoDeliveredStatus(sub.status) ||
+                                      sub.status === 'Cancelled') &&
                                       sub.debitNoteNumber && (
                                         <span className="ml-2 px-2 py-0.5 rounded bg-rose-950 border border-rose-700/70 text-rose-200 text-[10px] font-mono font-bold">
                                           DN: {sub.debitNoteNumber}
                                         </span>
                                       )}
                                     {sub.status === 'Cancelled' && (
-                                      <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase">
-                                        {sub.cancellationReason || 'Cancelled'}
-                                      </span>
+                                      <>
+                                        <span className="ml-2 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-black uppercase">
+                                          {sub.cancellationReason || 'Cancelled'}
+                                        </span>
+                                        {Number(
+                                          sub.advanceAllocated ??
+                                            sub.advancePaid ??
+                                            order.advancePayableNow ??
+                                            0
+                                        ) > 0 && (
+                                          <span className="ml-2 px-2 py-0.5 rounded bg-amber-950/90 border border-amber-700/70 text-amber-300 text-[10px] font-bold">
+                                            Advance Paid — Refund Pending
+                                          </span>
+                                        )}
+                                      </>
                                     )}
                                   </div>
                                   <div className="flex flex-wrap items-center gap-2">
@@ -4569,7 +4584,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                           : 'Invoice Pending'}
                                       </span>
                                     </button>
-                                    {isRtoDeliveredStatus(sub.status) &&
+                                    {(isRtoDeliveredStatus(sub.status) ||
+                                      sub.status === 'Cancelled') &&
                                       sub.debitNoteNumber && (
                                         <button
                                           type="button"
@@ -4587,12 +4603,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                                 vendorGstin: vObj?.gstin,
                                               });
                                               onShowToast(
-                                                `Downloaded RTO Debit Note PDF (${sub.debitNoteNumber})!`,
+                                                `Downloaded Debit Note PDF (${sub.debitNoteNumber})!`,
                                                 'success'
                                               );
                                             } catch {
                                               onShowToast(
-                                                'Could not generate RTO Debit Note PDF.',
+                                                'Could not generate Debit Note PDF.',
                                                 'error'
                                               );
                                             }
