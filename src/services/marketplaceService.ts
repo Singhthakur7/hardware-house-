@@ -254,6 +254,25 @@ function isMissingColumnOrSchemaError(error: { code?: string; message?: string }
   );
 }
 
+function extractMissingColumnFromError(
+  error: { code?: string; message?: string } | null
+): string | null {
+  if (!error?.message) return null;
+  const postgrestMatch = error.message.match(
+    /Could not find the ['"]([^'"]+)['"] column/i
+  );
+  if (postgrestMatch?.[1]) return postgrestMatch[1].trim();
+  const pgQuotedMatch = error.message.match(
+    /column ["']([^"']+)["'](?: of relation ["'][^"']+["'])? does not exist/i
+  );
+  if (pgQuotedMatch?.[1]) return pgQuotedMatch[1].trim();
+  const pgPlainMatch = error.message.match(
+    /column ([a-z0-9_]+) does not exist/i
+  );
+  if (pgPlainMatch?.[1]) return pgPlainMatch[1].trim();
+  return null;
+}
+
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
@@ -3151,11 +3170,10 @@ export const marketplaceService = {
         .select('master_order_id, master_order_number')
         .order('created_at', { ascending: false })
         .limit(1000);
-      if (primary.error && isMissingColumnOrSchemaError(primary.error)) {
+      if (primary.error) {
         const fallback = await supabase
           .from('master_orders')
           .select('master_order_id')
-          .order('created_at', { ascending: false })
           .limit(1000);
         masterRows = Array.isArray(fallback.data)
           ? (fallback.data as Array<{ master_order_id?: string }>)
@@ -3186,19 +3204,28 @@ export const marketplaceService = {
         )
         .order('created_at', { ascending: false })
         .limit(1000);
-      if (primary.error && isMissingColumnOrSchemaError(primary.error)) {
+      if (primary.error) {
         const fallback = await supabase
           .from('sub_orders')
           .select('sub_order_id, vendor_code, invoice_number')
-          .order('created_at', { ascending: false })
           .limit(1000);
-        subRows = Array.isArray(fallback.data)
-          ? (fallback.data as Array<{
-              sub_order_id?: string;
-              vendor_code?: string;
-              invoice_number?: string;
-            }>)
-          : [];
+        if (fallback.error) {
+          const minimalFallback = await supabase
+            .from('sub_orders')
+            .select('sub_order_id')
+            .limit(1000);
+          subRows = Array.isArray(minimalFallback.data)
+            ? (minimalFallback.data as Array<{ sub_order_id?: string }>)
+            : [];
+        } else {
+          subRows = Array.isArray(fallback.data)
+            ? (fallback.data as Array<{
+                sub_order_id?: string;
+                vendor_code?: string;
+                invoice_number?: string;
+              }>)
+            : [];
+        }
       } else if (Array.isArray(primary.data)) {
         subRows = primary.data as Array<{
           sub_order_id?: string;
@@ -3512,26 +3539,35 @@ export const marketplaceService = {
       is_restocked: false,
     };
 
+    let currentMasterPayload: Record<string, unknown> = { ...masterPayload };
     let { data: insertedMaster, error: masterErr } = await supabase
       .from('master_orders')
-      .insert(masterPayload)
+      .insert(currentMasterPayload)
       .select('*')
       .single();
 
-    if (masterErr && isMissingColumnOrSchemaError(masterErr)) {
-      const {
-        master_order_number: _mon,
-        buyer_gstin: _bg,
-        commission_rate: _cr,
-        admin_commission_amount: _ac,
-        vendor_net_payout: _vp,
-        rto_reason: _rr,
-        is_restocked: _ir,
-        ...fallbackMasterPayload
-      } = masterPayload;
+    for (let attempt = 0; attempt < 8 && masterErr && isMissingColumnOrSchemaError(masterErr); attempt += 1) {
+      const missingCol = extractMissingColumnFromError(masterErr);
+      if (missingCol && missingCol in currentMasterPayload) {
+        const nextPayload = { ...currentMasterPayload };
+        delete nextPayload[missingCol];
+        currentMasterPayload = nextPayload;
+      } else {
+        const {
+          master_order_number: _mon,
+          buyer_gstin: _bg,
+          commission_rate: _cr,
+          admin_commission_amount: _ac,
+          vendor_net_payout: _vp,
+          rto_reason: _rr,
+          is_restocked: _ir,
+          ...fallbackMasterPayload
+        } = currentMasterPayload;
+        currentMasterPayload = fallbackMasterPayload;
+      }
       const retry = await supabase
         .from('master_orders')
-        .insert(fallbackMasterPayload)
+        .insert(currentMasterPayload)
         .select('*')
         .single();
       insertedMaster = retry.data;
@@ -3539,21 +3575,28 @@ export const marketplaceService = {
     }
 
     if (masterErr || !insertedMaster) {
-      throw new Error('Could not place master order. Please try again.');
+      console.error('[placeLiveOrderInSupabase] master_orders insert failed:', masterErr);
+      throw new Error(
+        masterErr?.message
+          ? `Could not place order: ${masterErr.message}`
+          : 'Could not place master order. Please try again.'
+      );
     }
 
     const masterUuid = String((insertedMaster as { id: string }).id);
 
     // 6. Insert each vendor split sub-order into `sub_orders`
-    const subPayloads = subOrders.map((sub) => ({
+    // Pass `null` (not `''`) for pending invoice numbers upfront so PostgreSQL UNIQUE indexes
+    // never collide across multiple pending orders; fall back to `''` only if a schema has NOT NULL (23502).
+    const subPayloads: Array<Record<string, unknown>> = subOrders.map((sub) => ({
       master_order_ref: masterUuid,
       master_order_id: nextMasterOrderId,
       sub_order_id: sub.subOrderId,
       sub_order_number: sub.subOrderNumber || sub.subOrderId,
       hh_seq: sub.hhSeq || 1,
-      invoice_number: sub.buyerInvoiceNo || sub.invoiceNumber || '',
-      buyer_invoice_no: sub.buyerInvoiceNo || sub.invoiceNumber || '',
-      vendor_invoice_no: sub.vendorInvoiceNo || '',
+      invoice_number: sub.buyerInvoiceNo || sub.invoiceNumber || null,
+      buyer_invoice_no: sub.buyerInvoiceNo || sub.invoiceNumber || null,
+      vendor_invoice_no: sub.vendorInvoiceNo || null,
       po_ref_no: sub.poRefNo || '',
       vendor_id: sub.vendorId,
       vendor_code: sub.vendorCode,
@@ -3598,72 +3641,95 @@ export const marketplaceService = {
       is_restocked: false,
     }));
 
+    let currentSubPayloads = subPayloads;
     let { error: subErr } = await supabase
       .from('sub_orders')
-      .insert(subPayloads);
+      .insert(currentSubPayloads);
 
-    // If any live invoice column has a UNIQUE constraint rejecting duplicate empty strings, retry with NULL
-    if (subErr && subErr.code === '23505') {
-      const nullInvPayloads = subPayloads.map((p) => ({
-        ...p,
-        invoice_number: p.invoice_number || null,
-        buyer_invoice_no: p.buyer_invoice_no || null,
-        vendor_invoice_no: p.vendor_invoice_no || null,
-      }));
-      const retryUnique = await supabase
-        .from('sub_orders')
-        .insert(nullInvPayloads);
-      subErr = retryUnique.error;
-    }
+    for (let attempt = 0; attempt < 10 && subErr; attempt += 1) {
+      if (subErr.code === '23502') {
+        // NOT NULL constraint on pending invoice column(s) — fallback NULL invoice fields to ''
+        currentSubPayloads = currentSubPayloads.map((row) => ({
+          ...row,
+          ...('invoice_number' in row && row.invoice_number === null
+            ? { invoice_number: '' }
+            : {}),
+          ...('buyer_invoice_no' in row && row.buyer_invoice_no === null
+            ? { buyer_invoice_no: '' }
+            : {}),
+          ...('vendor_invoice_no' in row && row.vendor_invoice_no === null
+            ? { vendor_invoice_no: '' }
+            : {}),
+        }));
+      } else if (subErr.code === '23505') {
+        // UNIQUE constraint rejecting duplicate empty strings — force NULL on empty invoice columns
+        currentSubPayloads = currentSubPayloads.map((row) => ({
+          ...row,
+          ...('invoice_number' in row && !row.invoice_number
+            ? { invoice_number: null }
+            : {}),
+          ...('buyer_invoice_no' in row && !row.buyer_invoice_no
+            ? { buyer_invoice_no: null }
+            : {}),
+          ...('vendor_invoice_no' in row && !row.vendor_invoice_no
+            ? { vendor_invoice_no: null }
+            : {}),
+        }));
+      } else if (isMissingColumnOrSchemaError(subErr)) {
+        const missingCol = extractMissingColumnFromError(subErr);
+        if (missingCol && currentSubPayloads.some((r) => missingCol in r)) {
+          currentSubPayloads = currentSubPayloads.map((row) => {
+            const next = { ...row };
+            delete next[missingCol];
+            return next;
+          });
+        } else {
+          currentSubPayloads = currentSubPayloads.map(
+            ({
+              sub_order_number: _son,
+              hh_seq: _hhs,
+              buyer_invoice_no: _bin,
+              vendor_invoice_no: _vin,
+              po_ref_no: _po,
+              vendor_subtotal: _vs,
+              courier_code: _cc,
+              courier_logo_url: _cl,
+              awb_number: _awb,
+              routing_code: _rc,
+              num_boxes: _nb,
+              payment_mode: _pm,
+              advance_paid: _ap,
+              cod_payable: _cp,
+              razorpay_payment_id: _rpi,
+              razorpay_order_id: _roi,
+              buyer_gstin: _sbg,
+              buyer_business_name: _sbbn,
+              commission_rate: _cr,
+              admin_commission_amount: _ac,
+              vendor_net_payout: _vp,
+              rto_reason: _rr,
+              is_restocked: _ir,
+              ...rest
+            }) => rest
+          );
+        }
+      } else {
+        break;
+      }
 
-    if (subErr && isMissingColumnOrSchemaError(subErr)) {
-      const fallbackSubPayloads = subPayloads.map(
-        ({
-          sub_order_number: _son,
-          hh_seq: _hhs,
-          buyer_invoice_no: _bin,
-          vendor_invoice_no: _vin,
-          po_ref_no: _po,
-          vendor_subtotal: _vs,
-          courier_code: _cc,
-          courier_logo_url: _cl,
-          awb_number: _awb,
-          routing_code: _rc,
-          num_boxes: _nb,
-          payment_mode: _pm,
-          advance_paid: _ap,
-          cod_payable: _cp,
-          razorpay_payment_id: _rpi,
-          razorpay_order_id: _roi,
-          buyer_gstin: _sbg,
-          buyer_business_name: _sbbn,
-          commission_rate: _cr,
-          admin_commission_amount: _ac,
-          vendor_net_payout: _vp,
-          rto_reason: _rr,
-          is_restocked: _ir,
-          ...rest
-        }) => rest
-      );
       const retry = await supabase
         .from('sub_orders')
-        .insert(fallbackSubPayloads);
+        .insert(currentSubPayloads);
       subErr = retry.error;
-      if (subErr && subErr.code === '23505') {
-        const retryNull = await supabase
-          .from('sub_orders')
-          .insert(
-            fallbackSubPayloads.map((p) => ({
-              ...p,
-              invoice_number: p.invoice_number || null,
-            }))
-          );
-        subErr = retryNull.error;
-      }
     }
 
     if (subErr) {
-      throw new Error('Could not create vendor sub-orders.');
+      console.error('[placeLiveOrderInSupabase] sub_orders insert failed:', subErr);
+      throw new Error(
+        subErr.message
+          ? `Could not create vendor sub-orders: ${subErr.message}`
+          : 'Could not create vendor sub-orders.'
+      );
     }
 
     // 6. Increment units_sold (and update stock) on ordered products (non-blocking)

@@ -237,6 +237,7 @@ export default function App() {
     openProduct,
     openProfileSubScreen,
     openModal,
+    replaceModal,
     closeModal,
     openAdmin,
     closeAdmin,
@@ -885,7 +886,11 @@ export default function App() {
         })
         .filter(Boolean) as Order['items'];
 
-      if (snapshots.length === 0) return;
+      if (snapshots.length === 0) {
+        throw new Error(
+          'Your cart items could not be matched. Please refresh and try again.'
+        );
+      }
 
       const upiRef = details.advanceUpiRef || 'UPI-ADV-VERIFIED';
       const effectiveSettings: StoreSettings = {
@@ -993,16 +998,15 @@ export default function App() {
         }));
 
         setConfirmedOrder(createdOrder);
-        closeModal();
-        setTimeout(() => {
-          openModal('order-confirmed');
-        }, 20);
+        replaceModal('order-confirmed');
       } catch (err) {
+        console.error('[handlePlaceOrder] Live order placement failed:', err);
         const msg =
-          err instanceof Error
+          err instanceof Error && err.message
             ? err.message
             : 'Could not place order. Please try again.';
         showToast(msg, 'error');
+        throw err instanceof Error ? err : new Error(msg);
       }
     },
     [
@@ -1012,8 +1016,7 @@ export default function App() {
       visibleStorefrontProducts,
       liveVendors,
       liveSettings,
-      closeModal,
-      openModal,
+      replaceModal,
       showToast,
     ]
   );
@@ -1664,7 +1667,7 @@ export default function App() {
 
         {/* Instant Printable Tax / Estimate Invoice Receipt Modal (when order placed from Drawer or non-Cart tab) */}
         {route.modal === 'order-confirmed' &&
-          route.tab !== 'cart' &&
+          (route.tab !== 'cart' || Boolean(activeProduct) || route.adminOpen) &&
           confirmedOrder && (
             <InvoiceReceiptModal
               order={confirmedOrder}

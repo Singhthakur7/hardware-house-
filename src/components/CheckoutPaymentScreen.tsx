@@ -215,6 +215,10 @@ const StyledUpiQrGraphic: React.FC<{ seed: string }> = ({ seed }) => {
   );
 };
 
+function cleanTenDigitMobile(raw?: string | null): string {
+  return String(raw || '').replace(/\D/g, '').slice(-10);
+}
+
 export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
   b2bEval,
   totalItems,
@@ -234,26 +238,37 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
 
   // Delivery address fields (pre-filled from saved default structured address or live customer profile)
   const initialStructured = useMemo<StructuredDeliveryAddress>(() => {
+    const profilePin = isValidSixDigitPincode(profile.pincode)
+      ? String(profile.pincode || '').trim()
+      : '';
     const saved = readSavedDefaultAddress();
     if (saved && isValidSixDigitPincode(saved.pincode)) {
       return {
         ...saved,
-        fullName: saved.fullName || profile.name || '',
-        mobile: saved.mobile || (profile.phone || '').replace(/\D/g, '').slice(-10),
+        fullName:
+          saved.fullName || profile.name || profile.shopName || '',
+        mobile: cleanTenDigitMobile(saved.mobile || profile.phone),
+        pincode: saved.pincode.trim(),
       };
     }
-    return parseLegacyAddressToStructured({
-      fullName: profile.name || '',
-      mobile: profile.phone || '',
+    const parsed = parseLegacyAddressToStructured({
+      fullName: profile.name || profile.shopName || '',
+      mobile: cleanTenDigitMobile(profile.phone),
       rawAddress: profile.address || '',
       isDefault: true,
     });
+    return {
+      ...parsed,
+      pincode: isValidSixDigitPincode(parsed.pincode)
+        ? parsed.pincode.trim()
+        : profilePin,
+    };
   }, []);
 
   const [structuredAddress, setStructuredAddress] =
     useState<StructuredDeliveryAddress>(initialStructured);
   const [customerName, setCustomerName] = useState(
-    initialStructured.fullName || profile.name || ''
+    initialStructured.fullName || profile.name || profile.shopName || ''
   );
   const [email, setEmail] = useState(profile.email || '');
   const [shopName, setShopName] = useState(profile.shopName || '');
@@ -264,7 +279,7 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
     Boolean(profile.gstin && profile.gstin.trim())
   );
   const [mobile, setMobile] = useState(
-    initialStructured.mobile || profile.phone || ''
+    cleanTenDigitMobile(initialStructured.mobile || profile.phone)
   );
   const [address, setAddress] = useState(() => {
     const formatted = formatStructuredAddress(initialStructured);
@@ -272,23 +287,44 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
       ? formatted
       : profile.address || '';
   });
-  const [pincode, setPincode] = useState(
-    () =>
-      initialStructured.pincode ||
-      extractSixDigitPincode(profile.address || '')
-  );
-  const [editingAddress, setEditingAddress] = useState<boolean>(
-    () =>
-      !isValidSixDigitPincode(
-        initialStructured.pincode || extractSixDigitPincode(profile.address || '')
-      ) ||
-      !(
-        (isValidSixDigitPincode(initialStructured.pincode)
-          ? formatStructuredAddress(initialStructured)
-          : profile.address || ''
-        ).trim().length >= 5
-      )
-  );
+  const [pincode, setPincode] = useState(() => {
+    if (isValidSixDigitPincode(initialStructured.pincode)) {
+      return initialStructured.pincode.trim();
+    }
+    if (isValidSixDigitPincode(profile.pincode)) {
+      return String(profile.pincode || '').trim();
+    }
+    return extractSixDigitPincode(profile.address || '');
+  });
+  const [editingAddress, setEditingAddress] = useState<boolean>(() => {
+    const initName = (
+      initialStructured.fullName ||
+      profile.name ||
+      profile.shopName ||
+      ''
+    ).trim();
+    const initMobile = cleanTenDigitMobile(
+      initialStructured.mobile || profile.phone
+    );
+    const initPin = isValidSixDigitPincode(initialStructured.pincode)
+      ? initialStructured.pincode.trim()
+      : isValidSixDigitPincode(profile.pincode)
+      ? String(profile.pincode || '').trim()
+      : extractSixDigitPincode(profile.address || '');
+    const initAddr = (
+      isValidSixDigitPincode(initialStructured.pincode) &&
+      formatStructuredAddress(initialStructured).length >= 5
+        ? formatStructuredAddress(initialStructured)
+        : profile.address || ''
+    ).trim();
+
+    return !(
+      initName.length >= 2 &&
+      /^\d{10}$/.test(initMobile) &&
+      initAddr.length >= 5 &&
+      isValidSixDigitPincode(initPin)
+    );
+  });
   const [highlightPincodeError, setHighlightPincodeError] = useState(false);
 
   // Payment confirmation sheet state
@@ -299,28 +335,48 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
-    if (profile.name && !customerName) setCustomerName(profile.name);
+    const resolvedName = (profile.name || profile.shopName || '').trim();
+    const resolvedPhone = cleanTenDigitMobile(profile.phone);
+    const resolvedProfilePin = isValidSixDigitPincode(profile.pincode)
+      ? String(profile.pincode || '').trim()
+      : '';
+
+    if (resolvedName && !customerName) setCustomerName(resolvedName);
     if (profile.email) setEmail(profile.email);
     if (profile.shopName) setShopName(profile.shopName);
     if (profile.gstin) {
       setBuyerGstin(normalizeIndianGstin(profile.gstin));
       setShowGstBox(true);
     }
-    if (profile.phone && !mobile) {
-      setMobile(profile.phone.replace(/\D/g, '').slice(-10));
+    if (resolvedPhone && !/^\d{10}$/.test(cleanTenDigitMobile(mobile))) {
+      setMobile(resolvedPhone);
+    }
+    if (resolvedProfilePin && !isValidSixDigitPincode(pincode)) {
+      setPincode(resolvedProfilePin);
     }
     if (profile.address && !address) {
       const parsed = parseLegacyAddressToStructured({
-        fullName: profile.name || customerName,
-        mobile: profile.phone || mobile,
+        fullName: resolvedName || customerName,
+        mobile: resolvedPhone || cleanTenDigitMobile(mobile),
         rawAddress: profile.address,
         isDefault: true,
       });
-      setStructuredAddress(parsed);
+      const pin =
+        extractSixDigitPincode(profile.address) || resolvedProfilePin;
+      setStructuredAddress({
+        ...parsed,
+        pincode: isValidSixDigitPincode(pin) ? pin : parsed.pincode,
+      });
       setAddress(profile.address);
-      const pin = extractSixDigitPincode(profile.address);
-      if (pin) setPincode(pin);
-      if (profile.address.trim().length >= 5 && isValidSixDigitPincode(pin)) {
+      if (isValidSixDigitPincode(pin)) setPincode(pin);
+      const nextName = (customerName || resolvedName).trim();
+      const nextMob = cleanTenDigitMobile(mobile || resolvedPhone);
+      if (
+        nextName.length >= 2 &&
+        /^\d{10}$/.test(nextMob) &&
+        profile.address.trim().length >= 5 &&
+        isValidSixDigitPincode(pin)
+      ) {
         setEditingAddress(false);
       }
     }
@@ -331,6 +387,7 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
     profile.gstin,
     profile.phone,
     profile.address,
+    profile.pincode,
   ]);
 
   // Dynamic calculations directly from live cart & app_settings (ZERO hardcoded values)
@@ -365,6 +422,26 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
     openExternalSafe(buildWhatsAppUrl(whatsappNumber, helpMsg));
   };
 
+  const cleanMobile = cleanTenDigitMobile(mobile);
+  const effectivePincode = isValidSixDigitPincode(pincode)
+    ? pincode.trim()
+    : isValidSixDigitPincode(profile.pincode)
+    ? String(profile.pincode || '').trim()
+    : extractSixDigitPincode(address);
+  const hasValidDeliveryAddress =
+    customerName.trim().length >= 2 &&
+    /^\d{10}$/.test(cleanMobile) &&
+    address.trim().length >= 5 &&
+    isValidSixDigitPincode(effectivePincode);
+  const cleanBuyerGstin = showGstBox ? normalizeIndianGstin(buyerGstin) : '';
+  const isGstinValidOrEmpty =
+    !cleanBuyerGstin || isValidIndianGstin(cleanBuyerGstin);
+  const isOrderButtonEnabled =
+    b2bEval.allVendorsMeetMin &&
+    hasValidDeliveryAddress &&
+    isGstinValidOrEmpty &&
+    !isSubmitting;
+
   const validateDeliveryDetails = (): boolean => {
     if (!b2bEval.allVendorsMeetMin && b2bEval.firstShortfallGroup) {
       const g = b2bEval.firstShortfallGroup;
@@ -380,10 +457,6 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
       return false;
     }
 
-    const effectivePin = isValidSixDigitPincode(pincode)
-      ? pincode
-      : extractSixDigitPincode(address);
-
     if (customerName.trim().length < 2) {
       setHighlightPincodeError(false);
       setEditingAddress(true);
@@ -391,7 +464,7 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
       return false;
     }
 
-    if (!/^\d{10}$/.test(mobile.replace(/\D/g, ''))) {
+    if (!/^\d{10}$/.test(cleanMobile)) {
       setHighlightPincodeError(false);
       setEditingAddress(true);
       onShowToast('Please enter a valid 10-digit mobile number', 'error');
@@ -405,15 +478,14 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
       return false;
     }
 
-    if (!isValidSixDigitPincode(effectivePin)) {
+    if (!isValidSixDigitPincode(effectivePincode)) {
       setHighlightPincodeError(true);
       setEditingAddress(true);
       onShowToast('Please enter a valid 6-digit Pincode before placing your order', 'error');
       return false;
     }
 
-    const cleanGstin = showGstBox ? normalizeIndianGstin(buyerGstin) : '';
-    if (cleanGstin && !isValidIndianGstin(cleanGstin)) {
+    if (!isGstinValidOrEmpty) {
       onShowToast(
         'Please enter a valid 15-character GSTIN (e.g., 09ABCDE1234F1Z5) or clear the GSTIN field.',
         'error'
@@ -428,11 +500,21 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
     nextStructured: StructuredDeliveryAddress,
     formattedAddress: string
   ) => {
-    setStructuredAddress(nextStructured);
-    setCustomerName(nextStructured.fullName);
-    setMobile(nextStructured.mobile);
-    setPincode(nextStructured.pincode);
-    setAddress(formattedAddress);
+    const normalizedMobile = cleanTenDigitMobile(nextStructured.mobile);
+    const normalizedPin = String(nextStructured.pincode || '')
+      .replace(/\D/g, '')
+      .slice(0, 6);
+    const cleanedStructured: StructuredDeliveryAddress = {
+      ...nextStructured,
+      fullName: nextStructured.fullName.trim(),
+      mobile: normalizedMobile,
+      pincode: normalizedPin,
+    };
+    setStructuredAddress(cleanedStructured);
+    setCustomerName(cleanedStructured.fullName);
+    setMobile(normalizedMobile);
+    setPincode(normalizedPin);
+    setAddress(formattedAddress.trim());
     setHighlightPincodeError(false);
     setEditingAddress(false);
     onShowToast('Delivery address saved', 'success');
@@ -481,15 +563,19 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
           ? `CARD-${cardLastFour.replace(/\D/g, '').slice(-4) || 'VERIFIED'}-${Date.now().toString().slice(-5)}`
           : `UPI-${Date.now().toString().slice(-7)}`);
 
-      const cleanGstin = showGstBox ? normalizeIndianGstin(buyerGstin) : '';
+      const trimmedAddress = address.trim();
+      const addressWithPincode =
+        effectivePincode && !extractSixDigitPincode(trimmedAddress)
+          ? `${trimmedAddress} - ${effectivePincode}`
+          : trimmedAddress;
 
       await onPlaceOrder({
         customerName: customerName.trim(),
         email: email.trim().toLowerCase() || profile.email,
         shopName: shopName.trim() || customerName.trim(),
-        buyerGstin: cleanGstin || undefined,
-        mobile: mobile.replace(/\D/g, '').slice(-10),
-        address: address.trim(),
+        buyerGstin: cleanBuyerGstin || undefined,
+        mobile: cleanMobile,
+        address: addressWithPincode,
         paymentMode: selectedMode,
         paymentMethodChoice: selectedMethod,
         gstEnabled,
@@ -497,6 +583,7 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
       });
       setConfirmSheetOpen(false);
     } catch (err) {
+      console.error('[CheckoutPaymentScreen] Order placement failed:', err);
       const msg =
         err instanceof Error && err.message
           ? err.message
@@ -532,15 +619,6 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
       Icon: CreditCard,
     },
   ];
-
-  const effectivePincode = isValidSixDigitPincode(pincode)
-    ? pincode
-    : extractSixDigitPincode(address);
-  const hasValidDeliveryAddress =
-    customerName.trim().length >= 2 &&
-    /^\d{10}$/.test(mobile.replace(/\D/g, '')) &&
-    address.trim().length >= 5 &&
-    isValidSixDigitPincode(effectivePincode);
 
   if (editingAddress) {
     return (
@@ -1022,12 +1100,40 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
       </div>
 
       {/* Sticky Full-Width Orange CTA Bar (sits cleanly above BottomNav) */}
-      <div className="shrink-0 bg-[#F7F8FA] px-4 pt-2 pb-3">
+      <div className="shrink-0 bg-[#F7F8FA] px-4 pt-2 pb-3 space-y-2">
+        {b2bEval.allVendorsMeetMin && !hasValidDeliveryAddress && (
+          <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11.5px] text-rose-700">
+            <span className="font-semibold">
+              Add a delivery address with 6-digit Pincode to enable checkout.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setHighlightPincodeError(!isValidSixDigitPincode(effectivePincode));
+                setEditingAddress(true);
+              }}
+              className="font-extrabold text-[#EB6116] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Add address
+            </button>
+          </div>
+        )}
+        {b2bEval.allVendorsMeetMin &&
+          hasValidDeliveryAddress &&
+          !isGstinValidOrEmpty && (
+            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3 py-2 text-[11.5px] font-semibold text-rose-700">
+              Enter a valid 15-character GSTIN or clear the optional GSTIN field to continue.
+            </div>
+          )}
         <button
           type="button"
-          disabled={!b2bEval.allVendorsMeetMin || isSubmitting}
+          disabled={!isOrderButtonEnabled}
           onClick={handleStartPayment}
-          className="w-full bg-[#EB6116] hover:bg-[#D8540D] disabled:bg-neutral-300 disabled:text-neutral-500 text-white font-semibold rounded-2xl shadow-[0_6px_18px_rgba(235,97,22,0.28)] px-5 py-4 flex items-center justify-between active:scale-[0.985] transition tabular-nums"
+          className={`w-full font-semibold rounded-2xl px-5 py-4 flex items-center justify-between transition tabular-nums ${
+            isOrderButtonEnabled
+              ? 'bg-[#EB6116] hover:bg-[#D8540D] text-white shadow-[0_6px_18px_rgba(235,97,22,0.28)] active:scale-[0.985] cursor-pointer'
+              : 'bg-neutral-300 text-neutral-500 shadow-none cursor-not-allowed'
+          }`}
         >
           <span className="text-[15.5px] font-bold whitespace-nowrap">
             Place Order &amp; Pay
@@ -1249,7 +1355,7 @@ export const CheckoutPaymentScreen: React.FC<CheckoutPaymentScreenProps> = ({
                 type="button"
                 disabled={isSubmitting}
                 onClick={handleConfirmFinalPayment}
-                className="w-full h-12 rounded-2xl bg-[#EB6116] hover:bg-[#D8540D] disabled:bg-neutral-300 text-white font-bold text-[14.5px] shadow-md shadow-orange-500/20 flex items-center justify-center gap-2 active:scale-[0.985] transition"
+                className="w-full h-12 rounded-2xl bg-[#EB6116] hover:bg-[#D8540D] disabled:bg-neutral-300 disabled:text-neutral-500 disabled:cursor-not-allowed text-white font-bold text-[14.5px] shadow-md shadow-orange-500/20 flex items-center justify-center gap-2 active:scale-[0.985] transition cursor-pointer"
               >
                 {isSubmitting ? (
                   <>

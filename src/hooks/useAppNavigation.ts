@@ -386,6 +386,16 @@ export function useAppNavigation(enabled = true) {
     [pushRoute]
   );
 
+  const replaceModal = useCallback(
+    (modal: RouteState['modal']) => {
+      replaceRoute({
+        ...routeRef.current,
+        modal,
+      });
+    },
+    [replaceRoute]
+  );
+
   const closeModal = useCallback(() => {
     if (routeRef.current.modal) {
       goBack();
@@ -419,6 +429,7 @@ export function useAppNavigation(enabled = true) {
     openProduct,
     openProfileSubScreen,
     openModal,
+    replaceModal,
     closeModal,
     openAdmin,
     closeAdmin,
