@@ -3879,60 +3879,102 @@ export const marketplaceService = {
       error = retry.error;
     }
 
-    // Propagate Cancelled / RTO statuses to child sub_orders so commission/payouts stay 100% synced
+    // Propagate Cancelled / RTO statuses to child sub_orders while keeping invoiced vendor_net_payout intact (double-entry)
     if (zeroOut) {
+      const resolveChildVendorCode = (
+        row: Record<string, unknown> | null | undefined,
+        cid: string
+      ): string => {
+        const snap =
+          row?.invoice_snapshot && typeof row.invoice_snapshot === 'object'
+            ? (row.invoice_snapshot as Record<string, unknown>)
+            : null;
+        const snapVendor =
+          snap?.vendorDetails && typeof snap.vendorDetails === 'object'
+            ? (snap.vendorDetails as Record<string, unknown>)
+            : null;
+        const direct = String(
+          row?.vendor_code || snapVendor?.vendorCode || ''
+        )
+          .trim()
+          .toUpperCase();
+        if (direct) return direct;
+        const m = cid.match(/-(V\d+)$/i);
+        return m ? m[1].toUpperCase() : 'V001';
+      };
+
+      const { data: childSubs } = await supabase
+        .from('sub_orders')
+        .select(
+          'sub_order_id, vendor_code, debit_note_number, debit_note_date, buyer_invoice_no, vendor_invoice_no, invoice_number, invoice_snapshot'
+        )
+        .eq('master_order_id', orderId);
+
+      const children = Array.isArray(childSubs)
+        ? (childSubs as Array<Record<string, unknown>>)
+        : [];
+
       if (isRtoDeliveredStatus(status)) {
         const nowIso = new Date().toISOString();
         const { compact: fyCompact } = getIndianFinancialYear(nowIso);
-        const dnFyRegex = new RegExp(`^HH-DN/${fyCompact}/0*(\\d+)$`, 'i');
-
-        const { data: childSubs } = await supabase
-          .from('sub_orders')
-          .select('sub_order_id, debit_note_number, debit_note_date')
-          .eq('master_order_id', orderId);
+        const dnFyRegex = new RegExp(
+          `^HH-DN/(?:[A-Z0-9_-]+/)?${fyCompact}/0*(\\d+)$`,
+          'i'
+        );
 
         const { data: allDnRows } = await supabase
           .from('sub_orders')
-          .select('debit_note_number')
-          .not('debit_note_number', 'is', null)
+          .select('debit_note_number, invoice_snapshot')
           .limit(2000);
 
         let maxDnSeq = 0;
         if (Array.isArray(allDnRows)) {
           allDnRows.forEach((r) => {
-            const dnStr = String(
-              (r as { debit_note_number?: string }).debit_note_number || ''
-            ).trim();
-            const m = dnStr.match(dnFyRegex);
-            if (m) {
-              const num = parseInt(m[1], 10);
-              if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
-            }
+            const rec = r as Record<string, unknown>;
+            const snapRec =
+              rec.invoice_snapshot && typeof rec.invoice_snapshot === 'object'
+                ? (rec.invoice_snapshot as Record<string, unknown>)
+                : null;
+            [
+              String(rec.debit_note_number || '').trim(),
+              typeof snapRec?.debitNoteNumber === 'string'
+                ? snapRec.debitNoteNumber.trim()
+                : '',
+            ].forEach((dnStr) => {
+              const m = dnStr.match(dnFyRegex);
+              if (m) {
+                const num = parseInt(m[1], 10);
+                if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
+              }
+            });
           });
         }
 
-        const children = Array.isArray(childSubs)
-          ? (childSubs as Array<{
-              sub_order_id?: string;
-              debit_note_number?: string;
-              debit_note_date?: string;
-            }>)
-          : [];
+        Object.values(readLocalSubOrderOverrides()).forEach((ov) => {
+          const dnStr = String(ov?.debitNoteNumber || '').trim();
+          const m = dnStr.match(dnFyRegex);
+          if (m) {
+            const num = parseInt(m[1], 10);
+            if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
+          }
+        });
 
         for (const child of children) {
           const cid = String(child.sub_order_id || '').trim();
           if (!cid) continue;
           const existingDn = String(child.debit_note_number || '').trim();
+          const childVendorCode = resolveChildVendorCode(child, cid);
           const debitNoteNumber =
-            existingDn || formatRtoDebitNoteNumber(++maxDnSeq, nowIso);
+            existingDn ||
+            formatRtoDebitNoteNumber(++maxDnSeq, nowIso, childVendorCode);
           const debitNoteDate = existingDn
             ? String(child.debit_note_date || nowIso)
             : nowIso;
 
+          // Keep original vendor_net_payout intact on invoiced RTO Delivered sub-orders (adjusted separately via Debit Note)
           const childPatch: Record<string, unknown> = {
             status: status as SubOrderStatus,
             admin_commission_amount: 0,
-            vendor_net_payout: 0,
             debit_note_number: debitNoteNumber,
             debit_note_date: debitNoteDate,
           };
@@ -3954,30 +3996,48 @@ export const marketplaceService = {
           writeLocalSubOrderOverride(cid, {
             status: status as SubOrderStatus,
             adminCommissionAmount: 0,
-            vendorNetPayout: 0,
             debitNoteNumber,
             debitNoteDate,
             ...(rtoReason !== undefined ? { rtoReason: rtoReason.trim() } : {}),
           });
         }
       } else {
-        const subPatch: Record<string, unknown> = {
-          status: status as SubOrderStatus,
-          admin_commission_amount: 0,
-          vendor_net_payout: 0,
-        };
-        if (rtoReason !== undefined) {
-          subPatch.rto_reason = rtoReason.trim();
-        }
-        const { error: subErr } = await supabase
-          .from('sub_orders')
-          .update(subPatch)
-          .eq('master_order_id', orderId);
-        if (subErr && isMissingColumnOrSchemaError(subErr)) {
-          await supabase
+        for (const child of children) {
+          const cid = String(child.sub_order_id || '').trim();
+          if (!cid) continue;
+          const snap =
+            child.invoice_snapshot && typeof child.invoice_snapshot === 'object'
+              ? (child.invoice_snapshot as Record<string, unknown>)
+              : null;
+          const childHasInvoice = Boolean(
+            String(
+              child.buyer_invoice_no ||
+                child.vendor_invoice_no ||
+                child.invoice_number ||
+                snap?.buyerInvoiceNo ||
+                snap?.vendorInvoiceNo ||
+                snap?.invoiceNumber ||
+                ''
+            ).trim()
+          );
+          const subPatch: Record<string, unknown> = {
+            status: status as SubOrderStatus,
+            admin_commission_amount: 0,
+            ...(childHasInvoice ? {} : { vendor_net_payout: 0 }),
+          };
+          if (rtoReason !== undefined) {
+            subPatch.rto_reason = rtoReason.trim();
+          }
+          const { error: subErr } = await supabase
             .from('sub_orders')
-            .update({ status: status as SubOrderStatus })
-            .eq('master_order_id', orderId);
+            .update(subPatch)
+            .eq('sub_order_id', cid);
+          if (subErr && isMissingColumnOrSchemaError(subErr)) {
+            await supabase
+              .from('sub_orders')
+              .update({ status: status as SubOrderStatus })
+              .eq('sub_order_id', cid);
+          }
         }
       }
     }
@@ -5263,57 +5323,136 @@ export const marketplaceService = {
       patch.rto_reason = rtoReason.trim();
     }
 
-    // Auto-generate sequential GST RTO Debit Note (HH-DN/2627/xxxxx) ONLY when status becomes RTO Delivered.
+    // Auto-generate sequential GST RTO Debit Note (HH-DN/{VENDOR_CODE}/2627/xxxxx) ONLY when status becomes RTO Delivered.
     // Idempotent guard: NEVER regenerate or overwrite an existing debit_note_number.
     let assignedDebitNoteNo: string | undefined;
     let assignedDebitNoteDate: string | undefined;
+    let subHasIssuedInvoice = false;
+
+    const { data: currentSubRow, error: currentSubErr } = await supabase
+      .from('sub_orders')
+      .select(
+        'debit_note_number, debit_note_date, vendor_code, buyer_invoice_no, vendor_invoice_no, invoice_number, invoice_snapshot'
+      )
+      .eq('sub_order_id', subOrderId)
+      .maybeSingle();
+
+    const currentObj =
+      !currentSubErr && currentSubRow
+        ? (currentSubRow as Record<string, unknown>)
+        : null;
+    const currentSnap =
+      currentObj?.invoice_snapshot &&
+      typeof currentObj.invoice_snapshot === 'object'
+        ? (currentObj.invoice_snapshot as Record<string, unknown>)
+        : null;
+    const localOv = readLocalSubOrderOverrides()[subOrderId];
+
+    subHasIssuedInvoice = Boolean(
+      String(
+        currentObj?.buyer_invoice_no ||
+          currentObj?.vendor_invoice_no ||
+          currentObj?.invoice_number ||
+          currentSnap?.buyerInvoiceNo ||
+          currentSnap?.vendorInvoiceNo ||
+          currentSnap?.invoiceNumber ||
+          localOv?.buyerInvoiceNo ||
+          localOv?.vendorInvoiceNo ||
+          localOv?.invoiceNumber ||
+          currentObj?.debit_note_number ||
+          localOv?.debitNoteNumber ||
+          ''
+      ).trim()
+    );
 
     if (isRtoDeliveredStatus(nextStatus)) {
-      const { data: currentSubRow, error: currentSubErr } = await supabase
-        .from('sub_orders')
-        .select('debit_note_number, debit_note_date')
-        .eq('sub_order_id', subOrderId)
-        .maybeSingle();
-
-      const existingDn = !currentSubErr
-        ? String(
-            (currentSubRow as { debit_note_number?: string } | null)
-              ?.debit_note_number || ''
-          ).trim()
-        : '';
+      const existingDn = String(
+        currentObj?.debit_note_number ||
+          (typeof currentSnap?.debitNoteNumber === 'string'
+            ? currentSnap.debitNoteNumber
+            : '') ||
+          localOv?.debitNoteNumber ||
+          ''
+      ).trim();
 
       if (existingDn) {
         assignedDebitNoteNo = existingDn;
         assignedDebitNoteDate =
           String(
-            (currentSubRow as { debit_note_date?: string } | null)
-              ?.debit_note_date || nowIso
+            currentObj?.debit_note_date ||
+              (typeof currentSnap?.debitNoteDate === 'string'
+                ? currentSnap.debitNoteDate
+                : '') ||
+              localOv?.debitNoteDate ||
+              nowIso
           ) || nowIso;
       } else {
         const { compact: fyCompact } = getIndianFinancialYear(nowIso);
-        const dnFyRegex = new RegExp(`^HH-DN/${fyCompact}/0*(\\d+)$`, 'i');
+        const dnFyRegex = new RegExp(
+          `^HH-DN/(?:[A-Z0-9_-]+/)?${fyCompact}/0*(\\d+)$`,
+          'i'
+        );
         let maxDnSeq = 0;
 
         const { data: dnRows, error: dnFetchErr } = await supabase
           .from('sub_orders')
-          .select('debit_note_number')
-          .not('debit_note_number', 'is', null)
+          .select('debit_note_number, invoice_snapshot')
           .limit(2000);
 
         if (!dnFetchErr && Array.isArray(dnRows)) {
           dnRows.forEach((rec) => {
-            const dnStr = String(
-              (rec as { debit_note_number?: string }).debit_note_number || ''
-            ).trim();
-            const m = dnStr.match(dnFyRegex);
-            if (m) {
-              const num = parseInt(m[1], 10);
-              if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
-            }
+            const recObj = rec as Record<string, unknown>;
+            const snapRec =
+              recObj.invoice_snapshot &&
+              typeof recObj.invoice_snapshot === 'object'
+                ? (recObj.invoice_snapshot as Record<string, unknown>)
+                : null;
+            [
+              String(recObj.debit_note_number || '').trim(),
+              typeof snapRec?.debitNoteNumber === 'string'
+                ? snapRec.debitNoteNumber.trim()
+                : '',
+            ].forEach((dnStr) => {
+              const m = dnStr.match(dnFyRegex);
+              if (m) {
+                const num = parseInt(m[1], 10);
+                if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
+              }
+            });
           });
         }
 
-        assignedDebitNoteNo = formatRtoDebitNoteNumber(maxDnSeq + 1, nowIso);
+        Object.values(readLocalSubOrderOverrides()).forEach((ov) => {
+          const dnStr = String(ov?.debitNoteNumber || '').trim();
+          const m = dnStr.match(dnFyRegex);
+          if (m) {
+            const num = parseInt(m[1], 10);
+            if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
+          }
+        });
+
+        const snapVendorDetails =
+          currentSnap?.vendorDetails &&
+          typeof currentSnap.vendorDetails === 'object'
+            ? (currentSnap.vendorDetails as Record<string, unknown>)
+            : null;
+        const subIdVendorMatch = subOrderId.match(/-(V\d+)$/i);
+        const resolvedVendorCode = (
+          String(
+            currentObj?.vendor_code ||
+              snapVendorDetails?.vendorCode ||
+              subIdVendorMatch?.[1] ||
+              'V001'
+          )
+            .trim()
+            .toUpperCase() || 'V001'
+        );
+
+        assignedDebitNoteNo = formatRtoDebitNoteNumber(
+          maxDnSeq + 1,
+          nowIso,
+          resolvedVendorCode
+        );
         assignedDebitNoteDate = nowIso;
       }
 
@@ -5323,7 +5462,10 @@ export const marketplaceService = {
 
     if (isZeroCommissionStatus(nextStatus)) {
       patch.admin_commission_amount = 0;
-      patch.vendor_net_payout = 0;
+      // Double-Entry Accounting: NEVER zero out vendor_net_payout on invoiced sub-orders (adjusted separately via Debit Note)
+      if (!subHasIssuedInvoice && !assignedDebitNoteNo) {
+        patch.vendor_net_payout = 0;
+      }
     } else {
       // Restore commission amounts if moving back from RTO/Cancelled to an active status
       const { data: existingSub } = await supabase
@@ -5394,7 +5536,12 @@ export const marketplaceService = {
           }
         : {}),
       ...(isZeroCommissionStatus(nextStatus)
-        ? { adminCommissionAmount: 0, vendorNetPayout: 0 }
+        ? {
+            adminCommissionAmount: 0,
+            ...(!subHasIssuedInvoice && !assignedDebitNoteNo
+              ? { vendorNetPayout: 0 }
+              : {}),
+          }
         : {}),
     });
 
@@ -5505,7 +5652,10 @@ export const marketplaceService = {
           ) || nowIso;
       } else {
         const { compact: fyCompact } = getIndianFinancialYear(nowIso);
-        const dnFyRegex = new RegExp(`^HH-DN/${fyCompact}/0*(\\d+)$`, 'i');
+        const dnFyRegex = new RegExp(
+          `^HH-DN/(?:[A-Z0-9_-]+/)?${fyCompact}/0*(\\d+)$`,
+          'i'
+        );
         let maxDnSeq = 0;
 
         const { data: dnRows, error: dnFetchErr } = await supabase
@@ -5547,7 +5697,27 @@ export const marketplaceService = {
           }
         });
 
-        assignedDebitNoteNo = formatRtoDebitNoteNumber(maxDnSeq + 1, nowIso);
+        const snapVendorDetails =
+          rawSnap?.vendorDetails && typeof rawSnap.vendorDetails === 'object'
+            ? (rawSnap.vendorDetails as Record<string, unknown>)
+            : null;
+        const subIdVendorMatch = subOrderId.match(/-(V\d+)$/i);
+        const resolvedVendorCode = (
+          String(
+            rowObj.vendor_code ||
+              snapVendorDetails?.vendorCode ||
+              subIdVendorMatch?.[1] ||
+              'V001'
+          )
+            .trim()
+            .toUpperCase() || 'V001'
+        );
+
+        assignedDebitNoteNo = formatRtoDebitNoteNumber(
+          maxDnSeq + 1,
+          nowIso,
+          resolvedVendorCode
+        );
         assignedDebitNoteDate = nowIso;
       }
     }
@@ -5573,11 +5743,12 @@ export const marketplaceService = {
           cancelledAt: nowIso,
         };
 
+    // Double-Entry Accounting: keep original vendor_net_payout intact on invoiced orders (adjusted separately via Debit Note)
     const fullPatch: Record<string, unknown> = {
       status: 'Cancelled' as SubOrderStatus,
       cancellation_reason: cancellationReason,
       admin_commission_amount: 0,
-      vendor_net_payout: 0,
+      ...(hadIssuedInvoice ? {} : { vendor_net_payout: 0 }),
       invoice_snapshot: updatedSnapObj,
     };
     if (assignedDebitNoteNo) {
@@ -5618,7 +5789,7 @@ export const marketplaceService = {
       status: 'Cancelled',
       cancellationReason,
       adminCommissionAmount: 0,
-      vendorNetPayout: 0,
+      ...(hadIssuedInvoice ? {} : { vendorNetPayout: 0 }),
       ...(assignedDebitNoteNo
         ? {
             debitNoteNumber: assignedDebitNoteNo,

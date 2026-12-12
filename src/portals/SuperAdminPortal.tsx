@@ -8183,7 +8183,8 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   {rtoPromptTarget.kind === 'master'
                     ? `Master Order ${rtoPromptTarget.orderId}`
                     : `Sub-Order ${rtoPromptTarget.subOrderId}`}{' '}
-                  · Vendor TP payout will automatically be set to ₹0.
+                  · Original Vendor Bill stays intact; a separate GST Debit Note
+                  adjusts settlement on RTO Delivered.
                 </p>
               </div>
               <button

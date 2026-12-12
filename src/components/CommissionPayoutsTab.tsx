@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Copy,
   CreditCard,
+  Download,
+  FileMinus2,
   IndianRupee,
   Info,
   Landmark,
@@ -25,8 +27,10 @@ import {
 import {
   buildVendorLedger,
   isRtoStatus,
+  OrderCommissionRow,
   VendorLedgerRow,
 } from '../services/commissionService';
+import { generateRtoDebitNotePDF } from '../services/invoiceService';
 import { formatRupees } from '../services/storeService';
 
 interface CommissionPayoutsTabProps {
@@ -105,6 +109,33 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
     setPayoutNotes('');
   };
 
+  const handleDownloadRowDebitNote = async (row: OrderCommissionRow) => {
+    if (!row.debitNoteNumber || !row.subOrder) return;
+    try {
+      const matchedVendor = vendors.find(
+        (v) =>
+          v.id === row.vendorId ||
+          v.vendorId === row.vendorId ||
+          v.vendorCode?.toUpperCase() === row.vendorCode.toUpperCase()
+      );
+      await generateRtoDebitNotePDF({
+        subOrder: row.subOrder,
+        masterOrder: row.masterOrder,
+        settings,
+        vendorGstin: matchedVendor?.gstin,
+      });
+      onShowToast(
+        `Downloaded Debit Note PDF (${row.debitNoteNumber})`,
+        'success'
+      );
+    } catch {
+      onShowToast(
+        'Could not generate Debit Note PDF. Please try again.',
+        'error'
+      );
+    }
+  };
+
   const handleRecordPayoutSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!payoutTarget) return;
@@ -145,37 +176,51 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Top 4 KPI Summary Cards (Principal-to-Principal Buy-Sell Trading Model) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+      {/* Top Double-Entry Accounting KPI Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
         <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold text-neutral-400">
-              Total Vendor TP Payable
+              Total Vendor Payable (Gross Bills)
             </span>
             <BadgeIndianRupee className="w-4 h-4 text-sky-400" />
           </div>
           <p className="mt-2 text-xl sm:text-2xl font-extrabold text-white tabular-nums">
-            {formatRupees(summary.totalNetVendorPayable)}
+            {formatRupees(summary.totalGrossVendorBills)}
           </p>
           <p className="text-[11px] text-neutral-500 mt-1">
-            {summary.deliveredSubOrdersCount} Delivered · Excludes RTO &amp;
-            Cancelled
+            All invoiced vendor bills (original amounts intact)
           </p>
         </div>
 
-        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4">
+        <div className="bg-neutral-900 border border-rose-900/60 rounded-2xl p-4">
           <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-neutral-400">
-              Buy-Sell Trading Margin
+            <span className="text-[11px] font-bold text-rose-300">
+              Less: Total Debit Notes
             </span>
-            <TrendingUp className="w-4 h-4 text-[#E85D1A]" />
+            <FileMinus2 className="w-4 h-4 text-rose-400" />
           </div>
-          <p className="mt-2 text-xl sm:text-2xl font-extrabold text-[#E85D1A] tabular-nums">
-            {formatRupees(summary.totalTradingMargin)}
+          <p className="mt-2 text-xl sm:text-2xl font-extrabold text-rose-400 tabular-nums">
+            −{formatRupees(summary.totalDebitNotes)}
           </p>
-          <p className="text-[11px] text-neutral-500 mt-1">
-            Selling Value ({formatRupees(summary.totalCustomerSelling)}) − Vendor
-            TP
+          <p className="text-[11px] text-neutral-400 mt-1">
+            {summary.debitNotesCount} GST Debit Note
+            {summary.debitNotesCount === 1 ? '' : 's'} issued (Cancel / RTO)
+          </p>
+        </div>
+
+        <div className="bg-neutral-900 border border-emerald-800/60 rounded-2xl p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-emerald-300">
+              Net Settlement Payable
+            </span>
+            <BadgeIndianRupee className="w-4 h-4 text-emerald-400" />
+          </div>
+          <p className="mt-2 text-xl sm:text-2xl font-extrabold text-emerald-400 tabular-nums">
+            {formatRupees(summary.totalNetVendorPayable)}
+          </p>
+          <p className="text-[11px] text-neutral-400 mt-1">
+            Gross Bills − Total Debit Notes
           </p>
         </div>
 
@@ -208,6 +253,22 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
             {payouts.length} payout{payouts.length === 1 ? '' : 's'} recorded
           </p>
         </div>
+
+        <div className="bg-neutral-900 border border-neutral-800 rounded-2xl p-4">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-neutral-400">
+              Buy-Sell Trading Margin
+            </span>
+            <TrendingUp className="w-4 h-4 text-[#E85D1A]" />
+          </div>
+          <p className="mt-2 text-xl sm:text-2xl font-extrabold text-[#E85D1A] tabular-nums">
+            {formatRupees(summary.totalTradingMargin)}
+          </p>
+          <p className="text-[11px] text-neutral-500 mt-1">
+            Selling Value ({formatRupees(summary.totalCustomerSelling)}) − Vendor
+            TP
+          </p>
+        </div>
       </div>
 
       {/* Principal-to-Principal Model Info Notice */}
@@ -215,11 +276,14 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
         <Info className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
         <p>
           <strong className="text-white">
-            Principal-to-Principal (Buy-Sell) Settlement:
+            Principal-to-Principal GST Double-Entry Settlement:
           </strong>{' '}
-          Vendor payouts are calculated strictly on Vendor{' '}
-          <strong className="text-amber-300">TP (incl. GST)</strong> with zero
-          commission deduction.{' '}
+          Original invoiced Vendor Bills (TP incl. GST) are preserved intact and
+          GST Debit Notes are deducted separately (
+          <strong className="text-emerald-300">
+            Net Settlement = Gross Bills − Debit Notes
+          </strong>
+          ).{' '}
           <span className="text-neutral-400">
             TDS u/s 194-O applicable at payout time.
           </span>
@@ -278,9 +342,25 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                   <div className="grid grid-cols-2 gap-2 text-xs bg-neutral-950/60 border border-neutral-800/80 rounded-xl p-2.5">
                     <div>
                       <span className="text-[10px] text-neutral-400 block">
-                        Net Payable (TP)
+                        Gross Bills (TP)
                       </span>
                       <span className="font-bold text-white tabular-nums">
+                        {formatRupees(row.grossBillsPayable)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-neutral-400 block">
+                        Less: Debit Notes
+                      </span>
+                      <span className="font-bold text-rose-400 tabular-nums">
+                        −{formatRupees(row.totalDebitNotes)}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-neutral-400 block">
+                        Net Settlement
+                      </span>
+                      <span className="font-bold text-emerald-300 tabular-nums">
                         {formatRupees(row.netPayable)}
                       </span>
                     </div>
@@ -290,22 +370,6 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                       </span>
                       <span className="font-bold text-emerald-400 tabular-nums">
                         {formatRupees(row.paidAmount)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-neutral-400 block">
-                        Buyer Selling Total
-                      </span>
-                      <span className="font-semibold text-neutral-300 tabular-nums">
-                        {formatRupees(row.customerSellingTotal)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-neutral-400 block">
-                        Trading Margin
-                      </span>
-                      <span className="font-bold text-[#E85D1A] tabular-nums">
-                        {formatRupees(row.tradingMargin)}
                       </span>
                     </div>
                   </div>
@@ -348,13 +412,13 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                       Delivered
                     </th>
                     <th className="px-3 py-3 font-bold text-right">
-                      Buyer Selling
+                      Gross Bills (TP)
                     </th>
                     <th className="px-3 py-3 font-bold text-right">
-                      Trading Margin
+                      Less: Debit Notes
                     </th>
                     <th className="px-3 py-3 font-bold text-right">
-                      Net Payable (TP)
+                      Net Settlement
                     </th>
                     <th className="px-3 py-3 font-bold text-right">Paid</th>
                     <th className="px-3 py-3 font-bold text-right">
@@ -404,13 +468,15 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                           of {row.totalOrdersCount}
                         </span>
                       </td>
-                      <td className="px-3 py-3 text-right font-semibold text-neutral-300 tabular-nums">
-                        {formatRupees(row.customerSellingTotal)}
-                      </td>
-                      <td className="px-3 py-3 text-right font-bold text-[#E85D1A] tabular-nums">
-                        {formatRupees(row.tradingMargin)}
-                      </td>
                       <td className="px-3 py-3 text-right font-bold text-white tabular-nums">
+                        {formatRupees(row.grossBillsPayable)}
+                      </td>
+                      <td className="px-3 py-3 text-right font-bold text-rose-400 tabular-nums">
+                        {row.totalDebitNotes > 0
+                          ? `−${formatRupees(row.totalDebitNotes)}`
+                          : '₹0.00'}
+                      </td>
+                      <td className="px-3 py-3 text-right font-extrabold text-emerald-300 tabular-nums">
                         {formatRupees(row.netPayable)}
                       </td>
                       <td className="px-3 py-3 text-right font-bold text-emerald-400 tabular-nums">
@@ -455,8 +521,9 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
               <span>Order-wise TP Payable &amp; Margin Breakdown</span>
             </h3>
             <p className="text-xs text-neutral-400 mt-0.5">
-              Cancelled &amp; RTO orders are automatically zeroed (₹0) so vendor
-              settlements stay accurate.
+              Original invoiced Vendor Payable (TP) remains intact on every
+              billed sub-order; GST Debit Notes appear separately for Tally/GST
+              reconciliation.
             </p>
           </div>
 
@@ -533,7 +600,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                         className={`shrink-0 inline-flex px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
                           rto
                             ? 'bg-orange-950 text-orange-300 border border-orange-700'
-                            : row.isZeroed
+                            : row.subOrderStatus === 'Cancelled'
                             ? 'bg-rose-950 text-rose-300 border border-rose-800'
                             : row.subOrderStatus === 'Delivered'
                             ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
@@ -566,21 +633,17 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                         <span className="text-[10px] text-neutral-400 block">
                           Margin
                         </span>
-                        {row.isZeroed ? (
-                          <span className="font-bold text-neutral-500">₹0</span>
-                        ) : (
-                          <span className="font-bold text-[#E85D1A]">
-                            {formatRupees(row.tradingMargin)}
-                          </span>
-                        )}
+                        <span className="font-bold text-[#E85D1A]">
+                          {formatRupees(row.tradingMargin)}
+                        </span>
                       </div>
                       <div className="text-right">
                         <span className="text-[10px] text-neutral-400 block">
-                          Vendor TP
+                          Vendor Payable (TP)
                         </span>
                         {row.isZeroed ? (
-                          <span className="font-extrabold text-neutral-500">
-                            ₹0
+                          <span className="font-semibold text-neutral-500">
+                            No Invoice
                           </span>
                         ) : (
                           <span className="font-extrabold text-emerald-400">
@@ -589,6 +652,27 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                         )}
                       </div>
                     </div>
+
+                    {row.debitNoteNumber && (
+                      <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-950/40 border border-rose-800/70 px-3 py-2 text-[11px] tabular-nums">
+                        <div className="min-w-0">
+                          <span className="font-mono font-extrabold text-rose-300 block break-all">
+                            DN: {row.debitNoteNumber}
+                          </span>
+                          <span className="font-extrabold text-rose-400">
+                            −{formatRupees(row.debitNoteAmount)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadRowDebitNote(row)}
+                          className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>PDF</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -596,7 +680,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
 
             {/* Desktop Table (>= 768px) */}
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[740px]">
+              <table className="w-full text-left border-collapse min-w-[820px]">
                 <thead>
                   <tr className="bg-neutral-950/70 border-b border-neutral-800 text-[11px] uppercase tracking-wider text-neutral-400">
                     <th className="px-4 py-3 font-bold">Order / Sub-Order</th>
@@ -606,10 +690,10 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                       Buyer Selling
                     </th>
                     <th className="px-3 py-3 font-bold text-right">
-                      Trading Margin
+                      Vendor Payable (TP)
                     </th>
                     <th className="px-4 py-3 font-bold text-right">
-                      Vendor Net Payable (TP)
+                      Debit Note Adjustment
                     </th>
                   </tr>
                 </thead>
@@ -651,7 +735,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                             className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
                               rto
                                 ? 'bg-orange-950 text-orange-300 border border-orange-700'
-                                : row.isZeroed
+                                : row.subOrderStatus === 'Cancelled'
                                 ? 'bg-rose-950 text-rose-300 border border-rose-800'
                                 : row.subOrderStatus === 'Delivered'
                                 ? 'bg-emerald-950 text-emerald-300 border border-emerald-800'
@@ -669,22 +753,39 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                         <td className="px-3 py-3 text-right font-semibold text-neutral-200 tabular-nums">
                           {formatRupees(row.customerSellingAmount)}
                         </td>
-                        <td className="px-3 py-3 text-right font-bold tabular-nums">
+                        <td className="px-3 py-3 text-right font-extrabold tabular-nums">
                           {row.isZeroed ? (
-                            <span className="text-neutral-500">₹0 (Void)</span>
-                          ) : (
-                            <span className="text-[#E85D1A]">
-                              {formatRupees(row.tradingMargin)}
+                            <span className="text-neutral-500 font-semibold">
+                              No Invoice
                             </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3 text-right font-extrabold tabular-nums">
-                          {row.isZeroed ? (
-                            <span className="text-neutral-500">₹0 (Void)</span>
                           ) : (
                             <span className="text-emerald-400">
                               {formatRupees(row.vendorNetPayout)}
                             </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
+                          {row.debitNoteNumber ? (
+                            <div className="inline-flex items-center gap-2">
+                              <div className="text-right">
+                                <span className="block font-extrabold text-rose-400">
+                                  −{formatRupees(row.debitNoteAmount)}
+                                </span>
+                                <span className="block font-mono text-[10px] font-bold text-rose-300">
+                                  {row.debitNoteNumber}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadRowDebitNote(row)}
+                                className="h-7 px-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>PDF</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-neutral-500">—</span>
                           )}
                         </td>
                       </tr>

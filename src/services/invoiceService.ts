@@ -165,10 +165,18 @@ export function formatPoRefNumber(
 
 export function formatRtoDebitNoteNumber(
   seqNumber: number,
-  dateInput?: Date | string
+  dateInput?: Date | string,
+  vendorCode?: string
 ): string {
   const { compact } = getIndianFinancialYear(dateInput);
-  return `HH-DN/${compact}/${String(Math.max(1, seqNumber)).padStart(5, '0')}`;
+  const cleanCode = (vendorCode || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9_-]/g, '');
+  const paddedSeq = String(Math.max(1, seqNumber)).padStart(5, '0');
+  return cleanCode
+    ? `HH-DN/${cleanCode}/${compact}/${paddedSeq}`
+    : `HH-DN/${compact}/${paddedSeq}`;
 }
 
 export function getNextVendorInvoiceSequenceStart(existingOrders: Order[]): number {
@@ -3423,6 +3431,34 @@ export async function generateRtoDebitNotePDF(params: {
   doc.line(margin, y, pageW - margin, y);
   y += 5;
 
+  // Resolve Vendor details early so Vendor Code appears in BOTH header metadata and Vendor block
+  const vendorName = (
+    subOrder.vendorName ||
+    subOrder.invoiceSnapshot?.vendorDetails?.shopName ||
+    'Marketplace Supplier'
+  ).trim();
+  const subIdVendorMatch = String(subOrder.subOrderId || '').match(/-(V\d+)$/i);
+  const vendorCode = (
+    subOrder.vendorCode ||
+    subOrder.invoiceSnapshot?.vendorDetails?.vendorCode ||
+    subIdVendorMatch?.[1] ||
+    'V001'
+  )
+    .trim()
+    .toUpperCase();
+  const vendorAddress = (
+    subOrder.vendorAddress ||
+    subOrder.invoiceSnapshot?.vendorDetails?.address ||
+    'Registered Supplier Address'
+  ).trim();
+  const resolvedVendorGstin = (
+    vendorGstin ||
+    subOrder.invoiceSnapshot?.vendorDetails?.gstin ||
+    ''
+  )
+    .trim()
+    .toUpperCase();
+
   // ================= 2. METADATA 2-COLUMN BLOCK =================
   const midX = margin + contentW * 0.52;
   doc.setFontSize(8.2);
@@ -3462,6 +3498,17 @@ export async function generateRtoDebitNotePDF(params: {
 
   y += 4.8;
   doc.setFont('helvetica', 'bold');
+  doc.text('Vendor Code:', margin, y);
+  doc.setFont('helvetica', 'bold');
+  doc.text(vendorCode, margin + 26, y);
+
+  doc.setFont('helvetica', 'bold');
+  doc.text('Orig. Vendor Inv:', midX, y);
+  doc.setFont('helvetica', 'normal');
+  doc.text(origVendorInvNo || origBuyerInvNo || 'N/A', midX + 27, y);
+
+  y += 4.8;
+  doc.setFont('helvetica', 'bold');
   doc.text('Reason:', margin, y);
   doc.setFont('helvetica', 'normal');
   const reasonLines = doc.splitTextToSize(rtoReasonText, contentW - 26);
@@ -3478,25 +3525,6 @@ export async function generateRtoDebitNotePDF(params: {
   const boxW = (contentW - boxGap) / 2;
   const leftBoxX = margin;
   const rightBoxX = margin + boxW + boxGap;
-
-  const vendorName = (
-    subOrder.vendorName ||
-    subOrder.invoiceSnapshot?.vendorDetails?.shopName ||
-    'Marketplace Supplier'
-  ).trim();
-  const vendorCode = (subOrder.vendorCode || 'V001').trim().toUpperCase();
-  const vendorAddress = (
-    subOrder.vendorAddress ||
-    subOrder.invoiceSnapshot?.vendorDetails?.address ||
-    'Registered Supplier Address'
-  ).trim();
-  const resolvedVendorGstin = (
-    vendorGstin ||
-    subOrder.invoiceSnapshot?.vendorDetails?.gstin ||
-    ''
-  )
-    .trim()
-    .toUpperCase();
 
   const issuerAddrLines = doc.splitTextToSize(platformAddress, boxW - 6);
   const partyAddrLines = doc.splitTextToSize(vendorAddress, boxW - 6);
@@ -3551,7 +3579,7 @@ export async function generateRtoDebitNotePDF(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.6);
   doc.setTextColor(100, 116, 139);
-  doc.text('ISSUED TO (COUNTERPARTY / SUPPLIER)', rightBoxX + 3, ry);
+  doc.text('ISSUED TO (VENDOR / SUPPLIER)', rightBoxX + 3, ry);
   ry += 4.4;
   doc.setFontSize(8.8);
   doc.setTextColor(15, 23, 42);
@@ -3562,8 +3590,12 @@ export async function generateRtoDebitNotePDF(params: {
     ry
   );
   ry += 4.1;
-  doc.setFont('helvetica', 'normal');
+  doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`Vendor Code: ${vendorCode}`, rightBoxX + 3, ry);
+  ry += 3.8;
+  doc.setFont('helvetica', 'normal');
   doc.setTextColor(51, 65, 85);
   partyAddrLines.forEach((line: string) => {
     doc.text(line, rightBoxX + 3, ry);
@@ -3575,9 +3607,7 @@ export async function generateRtoDebitNotePDF(params: {
     ry
   );
   ry += 3.8;
-  doc.text(`Supplier Code: ${vendorCode}`, rightBoxX + 3, ry);
-  ry += 3.8;
-  doc.text(`Reference: ${subOrder.subOrderId}`, rightBoxX + 3, ry);
+  doc.text(`Sub-Order Ref: ${subOrder.subOrderId}`, rightBoxX + 3, ry);
 
   y += boxH + 6;
 

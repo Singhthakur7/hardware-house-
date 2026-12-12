@@ -3,8 +3,9 @@ import {
   BadgeIndianRupee,
   CheckCircle2,
   CreditCard,
+  Download,
+  FileMinus2,
   Info,
-  Receipt,
   Wallet,
 } from 'lucide-react';
 import {
@@ -17,7 +18,9 @@ import {
 import {
   buildVendorLedger,
   isRtoStatus,
+  OrderCommissionRow,
 } from '../services/commissionService';
+import { generateRtoDebitNotePDF } from '../services/invoiceService';
 import { formatRupees } from '../services/storeService';
 
 interface VendorEarningsTabProps {
@@ -26,6 +29,7 @@ interface VendorEarningsTabProps {
   products: Product[];
   payouts: VendorPayout[];
   settings: StoreSettings;
+  onShowToast?: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
 export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
@@ -34,6 +38,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
   products,
   payouts,
   settings,
+  onShowToast,
 }) => {
   const { myLedger, myOrderRows, myPayouts } = useMemo(() => {
     const { ledgerRows, orderRows } = buildVendorLedger(
@@ -51,6 +56,9 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
       deliveredOrdersCount: 0,
       rtoOrCancelledCount: 0,
       grossSales: 0,
+      grossBillsPayable: 0,
+      totalDebitNotes: 0,
+      debitNotesCount: 0,
       customerSellingTotal: 0,
       tradingMargin: 0,
       adminCommission: 0,
@@ -81,6 +89,27 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
     };
   }, [activeVendor, orders, payouts, products, settings]);
 
+  const handleDownloadRowDebitNote = async (row: OrderCommissionRow) => {
+    if (!row.debitNoteNumber || !row.subOrder) return;
+    try {
+      await generateRtoDebitNotePDF({
+        subOrder: row.subOrder,
+        masterOrder: row.masterOrder,
+        settings,
+        vendorGstin: activeVendor.gstin,
+      });
+      onShowToast?.(
+        `Downloaded Debit Note PDF (${row.debitNoteNumber})`,
+        'success'
+      );
+    } catch {
+      onShowToast?.(
+        'Could not generate Debit Note PDF. Please try again.',
+        'error'
+      );
+    }
+  };
+
   return (
     <div className="space-y-5">
       {/* Principal-to-Principal Payouts Header Banner */}
@@ -95,9 +124,10 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
             </h2>
           </div>
           <p className="text-xs text-slate-300 mt-1">
-            All settlements are calculated strictly on your{' '}
-            <strong className="text-white">TP (incl. GST)</strong> Transfer
-            Price. Cancelled &amp; RTO orders are automatically excluded (₹0).
+            All settlements follow GST double-entry accounting on your{' '}
+            <strong className="text-white">TP (incl. GST)</strong>: original
+            invoiced bills remain intact and GST Debit Notes are adjusted
+            separately.
           </p>
         </div>
 
@@ -111,25 +141,55 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
         </div>
       </div>
 
-      {/* 4 KPI Summary Cards (Strictly Vendor TP — No Commission or Selling Price) */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      {/* Double-Entry Ledger KPI Summary Cards */}
+      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
         <div className="bg-white border border-neutral-200 rounded-2xl p-3.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold text-neutral-500">
-              Net Payable (TP incl. GST)
+              Total Vendor Payable (Gross Bills)
             </span>
             <BadgeIndianRupee className="w-4 h-4 text-indigo-600" />
           </div>
           <p className="mt-1.5 text-lg sm:text-xl font-extrabold text-neutral-950 tabular-nums">
-            {formatRupees(myLedger.netPayable)}
+            {formatRupees(myLedger.grossBillsPayable)}
           </p>
           <p className="text-[10px] text-neutral-500 mt-0.5">
-            {myLedger.deliveredOrdersCount} Delivered · {myLedger.totalOrdersCount}{' '}
-            Total Sub-Orders
+            All invoiced vendor bills
           </p>
         </div>
 
-        <div className="bg-white border border-amber-200 bg-amber-50/40 rounded-2xl p-3.5">
+        <div className="bg-rose-50/60 border border-rose-200 rounded-2xl p-3.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-rose-800">
+              Less: Total Debit Notes
+            </span>
+            <FileMinus2 className="w-4 h-4 text-rose-600" />
+          </div>
+          <p className="mt-1.5 text-lg sm:text-xl font-extrabold text-rose-700 tabular-nums">
+            −{formatRupees(myLedger.totalDebitNotes)}
+          </p>
+          <p className="text-[10px] text-rose-700/80 mt-0.5">
+            {myLedger.debitNotesCount} Debit Note
+            {myLedger.debitNotesCount === 1 ? '' : 's'} issued
+          </p>
+        </div>
+
+        <div className="bg-indigo-50/50 border border-indigo-200 rounded-2xl p-3.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[11px] font-bold text-indigo-900">
+              Net Settlement Payable
+            </span>
+            <BadgeIndianRupee className="w-4 h-4 text-indigo-600" />
+          </div>
+          <p className="mt-1.5 text-lg sm:text-xl font-extrabold text-indigo-900 tabular-nums">
+            {formatRupees(myLedger.netPayable)}
+          </p>
+          <p className="text-[10px] text-indigo-700/80 mt-0.5">
+            Gross Bills − Debit Notes
+          </p>
+        </div>
+
+        <div className="bg-amber-50/40 border border-amber-200 rounded-2xl p-3.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold text-amber-800">
               Pending Payout
@@ -144,7 +204,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
           </p>
         </div>
 
-        <div className="bg-white border border-emerald-200 bg-emerald-50/40 rounded-2xl p-3.5">
+        <div className="bg-emerald-50/40 border border-emerald-200 rounded-2xl p-3.5 col-span-2 lg:col-span-1">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold text-emerald-800">
               Received Payouts
@@ -158,29 +218,18 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
             {myPayouts.length} settled transfer{myPayouts.length === 1 ? '' : 's'}
           </p>
         </div>
-
-        <div className="bg-white border border-neutral-200 rounded-2xl p-3.5">
-          <div className="flex items-center justify-between">
-            <span className="text-[11px] font-bold text-neutral-500">
-              Voided (RTO / Cancelled)
-            </span>
-            <Receipt className="w-4 h-4 text-neutral-400" />
-          </div>
-          <p className="mt-1.5 text-lg sm:text-xl font-extrabold text-neutral-700 tabular-nums">
-            {myLedger.rtoOrCancelledCount}
-          </p>
-          <p className="text-[10px] text-neutral-500 mt-0.5">
-            Automatically zeroed (₹0)
-          </p>
-        </div>
       </div>
 
-      {/* Order-wise Vendor TP Net Payable Breakdown */}
+      {/* Order-wise Vendor TP Payable & Debit Note Breakdown */}
       <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
         <div className="px-4 py-3.5 border-b border-neutral-100">
           <h3 className="text-sm font-extrabold text-neutral-950">
-            Order-wise Net Payable (TP incl. GST) ({myOrderRows.length})
+            Order-wise Vendor Payable &amp; Debit Notes ({myOrderRows.length})
           </h3>
+          <p className="text-[11px] text-neutral-500 mt-0.5">
+            Original invoiced Vendor Payable (TP) is never zeroed out; Debit
+            Notes appear separately for accurate GST reconciliation.
+          </p>
         </div>
 
         {myOrderRows.length === 0 ? (
@@ -219,7 +268,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
                         className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
                           rto
                             ? 'bg-orange-100 text-orange-800 border border-orange-300'
-                            : row.isZeroed
+                            : row.subOrderStatus === 'Cancelled'
                             ? 'bg-rose-100 text-rose-700 border border-rose-200'
                             : row.subOrderStatus === 'Delivered'
                             ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
@@ -231,7 +280,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
                     </div>
                     <div className="flex items-center justify-between bg-slate-50 border border-slate-100 rounded-xl px-3 py-2">
                       <span className="text-[11px] font-semibold text-neutral-500">
-                        Net Payable (TP incl. GST)
+                        Vendor Payable (TP incl. GST)
                       </span>
                       <span
                         className={`font-extrabold text-sm tabular-nums ${
@@ -239,10 +288,30 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
                         }`}
                       >
                         {row.isZeroed
-                          ? '₹0 (Void)'
+                          ? 'No Invoice'
                           : formatRupees(row.vendorNetPayout)}
                       </span>
                     </div>
+                    {row.debitNoteNumber && (
+                      <div className="flex items-center justify-between gap-2 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 tabular-nums">
+                        <div className="min-w-0">
+                          <span className="block font-mono text-[10.5px] font-extrabold text-rose-700 break-all">
+                            DN: {row.debitNoteNumber}
+                          </span>
+                          <span className="block font-extrabold text-rose-700 text-xs">
+                            −{formatRupees(row.debitNoteAmount)}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadRowDebitNote(row)}
+                          className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>PDF</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -250,14 +319,17 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
 
             {/* Desktop Table (>= 768px) */}
             <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[600px]">
+              <table className="w-full text-left border-collapse min-w-[660px]">
                 <thead>
                   <tr className="bg-neutral-50 border-b border-neutral-200 text-[11px] uppercase tracking-wider text-neutral-500">
                     <th className="px-4 py-2.5 font-bold">Sub-Order ID</th>
                     <th className="px-3 py-2.5 font-bold">Order Date</th>
                     <th className="px-3 py-2.5 font-bold">Status</th>
+                    <th className="px-3 py-2.5 font-bold text-right">
+                      Vendor Payable (TP incl. GST)
+                    </th>
                     <th className="px-4 py-2.5 font-bold text-right">
-                      Net Payable (TP incl. GST)
+                      Debit Note Adjustment
                     </th>
                   </tr>
                 </thead>
@@ -288,7 +360,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
                             className={`inline-flex px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
                               rto
                                 ? 'bg-orange-100 text-orange-800 border border-orange-300'
-                                : row.isZeroed
+                                : row.subOrderStatus === 'Cancelled'
                                 ? 'bg-rose-100 text-rose-700 border border-rose-200'
                                 : row.subOrderStatus === 'Delivered'
                                 ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
@@ -298,13 +370,39 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
                             {row.subOrderStatus}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-right font-extrabold tabular-nums">
+                        <td className="px-3 py-3 text-right font-extrabold tabular-nums">
                           {row.isZeroed ? (
-                            <span className="text-neutral-400">₹0 (Void)</span>
+                            <span className="text-neutral-400 font-semibold">
+                              No Invoice
+                            </span>
                           ) : (
                             <span className="text-emerald-700">
                               {formatRupees(row.vendorNetPayout)}
                             </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right tabular-nums whitespace-nowrap">
+                          {row.debitNoteNumber ? (
+                            <div className="inline-flex items-center gap-2">
+                              <div className="text-right">
+                                <span className="block font-extrabold text-rose-700">
+                                  −{formatRupees(row.debitNoteAmount)}
+                                </span>
+                                <span className="block font-mono text-[10px] font-bold text-rose-600">
+                                  {row.debitNoteNumber}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadRowDebitNote(row)}
+                                className="h-7 px-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Download className="w-3 h-3" />
+                                <span>PDF</span>
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="text-neutral-400">—</span>
                           )}
                         </td>
                       </tr>

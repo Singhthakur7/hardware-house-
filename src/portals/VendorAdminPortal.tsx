@@ -2148,9 +2148,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                     (sum, r) => sum + r.vLineTotal,
                     0
                   );
-                  const effectiveVendorTotal = isSubCancelled
-                    ? 0
-                    : hasDraftChanges
+                  const effectiveVendorTotal = hasDraftChanges
                     ? draftVendorSubtotal
                     : getSubOrderVendorBaseTotal(subOrder);
 
@@ -2558,7 +2556,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   {subOrder.cancellationReason ||
                                     'Order Cancelled by Buyer (Before Dispatch)'}
                                   {subOrder.debitNoteNumber
-                                    ? ` · GST Debit Note Issued: ${subOrder.debitNoteNumber} (Excluded from vendor payout).`
+                                    ? ` · GST Debit Note Issued: ${subOrder.debitNoteNumber} (Original bill intact; adjusted via Debit Note).`
                                     : ' · Zero GST invoice or debit note issued.'}
                                 </p>
                               </div>
@@ -3788,6 +3786,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
             products={products}
             payouts={payouts}
             settings={settings}
+            onShowToast={onShowToast}
           />
         )}
 
@@ -4602,7 +4601,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   <span>Update RTO Status · {rtoTarget.subOrderId}</span>
                 </h3>
                 <p className="text-[11px] text-neutral-500 mt-0.5">
-                  RTO orders are automatically excluded from payout totals.
+                  Original Vendor Bill stays intact; a separate GST Debit Note
+                  is auto-generated on RTO Delivered.
                 </p>
               </div>
               <button

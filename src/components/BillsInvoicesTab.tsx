@@ -69,6 +69,7 @@ interface InvoiceRowEntry {
   buyerTotalInr: number;
   isVoided: boolean;
   debitNoteNumber?: string;
+  debitNoteAmount: number;
   masterOrder: Order;
   subOrder: VendorSubOrder;
   splitIdx: number;
@@ -167,67 +168,68 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
         let tpGrossSum = 0;
         let buyerTotalInr = 0;
 
-        if (!isVoided) {
-          if (availableItems.length > 0) {
-            const vendorBilling = calculateGstBilling({
-              side: 'vendor',
+        // GST Double-Entry Accounting: Every row here has an issued GST invoice.
+        // NEVER zero out Taxable, GST, or Vendor Payable (TP) when a Debit Note is issued —
+        // keep the original Purchase Invoice amount intact and deduct the Debit Note separately.
+        if (availableItems.length > 0) {
+          const vendorBilling = calculateGstBilling({
+            side: 'vendor',
+            items: mapOrderItemsToGstInputs(
+              sub.items || [],
+              'vendor',
+              defaultGstRate,
+              productGstMap
+            ),
+            shippingInclGst: 0,
+            gstEnabled: true,
+            defaultGstPercent: defaultGstRate,
+            sellerGstin: vendorObj?.gstin,
+            sellerAddress: vendorObj?.address || sub.vendorAddress,
+            buyerGstin: settings.gstSettings?.gstinNumber,
+            buyerAddress: settings.platformAddress || settings.address,
+          });
+          taxableSum = vendorBilling.subTotalExclGst;
+          gstSum = vendorBilling.totalTaxAmt;
+          tpGrossSum = vendorBilling.grandTotal;
+
+          if (isAdmin) {
+            const buyerBilling = calculateGstBilling({
+              side: 'buyer',
               items: mapOrderItemsToGstInputs(
                 sub.items || [],
-                'vendor',
+                'buyer',
                 defaultGstRate,
                 productGstMap
               ),
-              shippingInclGst: 0,
-              gstEnabled: true,
+              shippingInclGst: Number(sub.deliveryCharge || 0),
+              gstEnabled: Boolean(settings.gstSettings?.enableGst ?? true),
               defaultGstPercent: defaultGstRate,
-              sellerGstin: vendorObj?.gstin,
-              sellerAddress: vendorObj?.address || sub.vendorAddress,
-              buyerGstin: settings.gstSettings?.gstinNumber,
-              buyerAddress: settings.platformAddress || settings.address,
+              sellerGstin: settings.gstSettings?.gstinNumber,
+              sellerAddress: settings.platformAddress || settings.address,
+              buyerGstin:
+                sub.buyerGstin ||
+                masterOrder.buyerGstin ||
+                sub.invoiceSnapshot?.customerDetails?.gstin ||
+                undefined,
+              buyerAddress: masterOrder.customerAddress,
+              enableRoundOff: true,
             });
-            taxableSum = vendorBilling.subTotalExclGst;
-            gstSum = vendorBilling.totalTaxAmt;
-            tpGrossSum = vendorBilling.grandTotal;
-
-            if (isAdmin) {
-              const buyerBilling = calculateGstBilling({
-                side: 'buyer',
-                items: mapOrderItemsToGstInputs(
-                  sub.items || [],
-                  'buyer',
-                  defaultGstRate,
-                  productGstMap
-                ),
-                shippingInclGst: Number(sub.deliveryCharge || 0),
-                gstEnabled: Boolean(settings.gstSettings?.enableGst ?? true),
-                defaultGstPercent: defaultGstRate,
-                sellerGstin: settings.gstSettings?.gstinNumber,
-                sellerAddress: settings.platformAddress || settings.address,
-                buyerGstin:
-                  sub.buyerGstin ||
-                  masterOrder.buyerGstin ||
-                  sub.invoiceSnapshot?.customerDetails?.gstin ||
-                  undefined,
-                buyerAddress: masterOrder.customerAddress,
-                enableRoundOff: true,
-              });
-              buyerTotalInr = buyerBilling.grandTotal;
-            }
-          } else {
-            const fallbackTp = roundCurrency(
-              sub.vendorSubtotal ?? sub.subtotal ?? 0
+            buyerTotalInr = buyerBilling.grandTotal;
+          }
+        } else {
+          const fallbackTp = roundCurrency(
+            sub.vendorSubtotal ?? sub.subtotal ?? 0
+          );
+          tpGrossSum = fallbackTp;
+          taxableSum =
+            defaultGstRate > 0
+              ? round2(fallbackTp / (1 + defaultGstRate / 100))
+              : fallbackTp;
+          gstSum = round2(tpGrossSum - taxableSum);
+          if (isAdmin) {
+            buyerTotalInr = roundCurrency(
+              sub.grandTotal ?? sub.subtotal ?? 0
             );
-            tpGrossSum = fallbackTp;
-            taxableSum =
-              defaultGstRate > 0
-                ? round2(fallbackTp / (1 + defaultGstRate / 100))
-                : fallbackTp;
-            gstSum = round2(tpGrossSum - taxableSum);
-            if (isAdmin) {
-              buyerTotalInr = roundCurrency(
-                sub.grandTotal ?? sub.subtotal ?? 0
-              );
-            }
           }
         }
 
@@ -246,6 +248,14 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           sub.poRefNo ||
           sub.invoiceSnapshot?.poRefNo ||
           formatPoRefNumber(vCode, fallbackSeq, safeDate);
+        const resolvedDebitNoteNo =
+          String(
+            sub.debitNoteNumber ||
+              (sub.invoiceSnapshot as { debitNoteNumber?: string } | undefined)
+                ?.debitNoteNumber ||
+              ''
+          ).trim() || undefined;
+        const debitNoteAmount = resolvedDebitNoteNo ? tpGrossSum : 0;
 
         list.push({
           key: `${masterOrder.id}-${sub.subOrderId}-${idx}`,
@@ -266,7 +276,8 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           netPayableVendorTp: tpGrossSum,
           buyerTotalInr,
           isVoided,
-          debitNoteNumber: String(sub.debitNoteNumber || '').trim() || undefined,
+          debitNoteNumber: resolvedDebitNoteNo,
+          debitNoteAmount,
           masterOrder,
           subOrder: sub,
           splitIdx: idx + 1,
@@ -342,6 +353,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
       dateLabel: string;
       rows: InvoiceRowEntry[];
       dayTotalTp: number;
+      dayTotalDebitNotes: number;
       dayTotalBuyer: number;
     }> = [];
     const map = new Map<string, (typeof groups)[number]>();
@@ -354,6 +366,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           dateLabel: row.dateLabel,
           rows: [],
           dayTotalTp: 0,
+          dayTotalDebitNotes: 0,
           dayTotalBuyer: 0,
         };
         map.set(row.dateKey, grp);
@@ -361,6 +374,9 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
       }
       grp.rows.push(row);
       grp.dayTotalTp = roundCurrency(grp.dayTotalTp + row.netPayableVendorTp);
+      grp.dayTotalDebitNotes = roundCurrency(
+        grp.dayTotalDebitNotes + row.debitNoteAmount
+      );
       grp.dayTotalBuyer = roundCurrency(grp.dayTotalBuyer + row.buyerTotalInr);
     });
 
@@ -368,15 +384,30 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
   }, [filteredRows]);
 
   const totals = useMemo(() => {
-    return filteredRows.reduce(
+    const agg = filteredRows.reduce(
       (acc, r) => ({
         taxable: roundCurrency(acc.taxable + r.taxableValue),
         gst: roundCurrency(acc.gst + r.gstAmount),
-        netPayable: roundCurrency(acc.netPayable + r.netPayableVendorTp),
+        grossBillsPayable: roundCurrency(
+          acc.grossBillsPayable + r.netPayableVendorTp
+        ),
+        totalDebitNotes: roundCurrency(acc.totalDebitNotes + r.debitNoteAmount),
         buyerTotal: roundCurrency(acc.buyerTotal + r.buyerTotalInr),
       }),
-      { taxable: 0, gst: 0, netPayable: 0, buyerTotal: 0 }
+      {
+        taxable: 0,
+        gst: 0,
+        grossBillsPayable: 0,
+        totalDebitNotes: 0,
+        buyerTotal: 0,
+      }
     );
+    return {
+      ...agg,
+      netSettlementPayable: roundCurrency(
+        Math.max(0, agg.grossBillsPayable - agg.totalDebitNotes)
+      ),
+    };
   }, [filteredRows]);
 
   const handleDownloadVendorInvoice = async (row: InvoiceRowEntry) => {
@@ -471,7 +502,9 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
 
         <div
           className={`grid gap-2.5 sm:gap-3 shrink-0 tabular-nums ${
-            isAdmin ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-3'
+            isAdmin
+              ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'
+              : 'grid-cols-2 sm:grid-cols-5'
           }`}
         >
           <div className="bg-white/5 border border-white/10 rounded-xl px-3 py-2">
@@ -490,12 +523,28 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
               {formatRupees(totals.gst)}
             </span>
           </div>
+          <div className="bg-white/10 border border-white/15 rounded-xl px-3 py-2">
+            <span className="text-[10px] text-slate-300 font-bold uppercase block">
+              Gross Bills (TP)
+            </span>
+            <span className="text-xs sm:text-sm font-extrabold text-white">
+              {formatRupees(totals.grossBillsPayable)}
+            </span>
+          </div>
+          <div className="bg-rose-500/15 border border-rose-500/30 rounded-xl px-3 py-2">
+            <span className="text-[10px] text-rose-300 font-bold uppercase block">
+              Less: Debit Notes
+            </span>
+            <span className="text-xs sm:text-sm font-extrabold text-rose-300">
+              −{formatRupees(totals.totalDebitNotes)}
+            </span>
+          </div>
           <div className="bg-emerald-500/15 border border-emerald-500/30 rounded-xl px-3 py-2">
             <span className="text-[10px] text-emerald-300 font-bold uppercase block">
-              Net Payable (TP)
+              Net Settlement
             </span>
             <span className="text-xs sm:text-sm font-extrabold text-emerald-300">
-              {formatRupees(totals.netPayable)}
+              {formatRupees(totals.netSettlementPayable)}
             </span>
           </div>
           {isAdmin && (
@@ -661,8 +710,13 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                 </div>
                 <div className="flex flex-wrap items-center gap-3 tabular-nums">
                   <span className="text-xs font-extrabold text-emerald-500">
-                    Day Total (TP): {formatRupees(group.dayTotalTp)}
+                    Day Gross Bills (TP): {formatRupees(group.dayTotalTp)}
                   </span>
+                  {group.dayTotalDebitNotes > 0 && (
+                    <span className="text-xs font-extrabold text-rose-500">
+                      Less DN: −{formatRupees(group.dayTotalDebitNotes)}
+                    </span>
+                  )}
                   {isAdmin && (
                     <span className="text-xs font-extrabold text-sky-400">
                       Buyer Total: {formatRupees(group.dayTotalBuyer)}
@@ -763,12 +817,10 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                       </div>
                       <div className={isAdmin ? '' : 'text-right'}>
                         <span className="text-[10px] text-neutral-500 block">
-                          Net Payable (TP)
+                          Vendor Payable (TP)
                         </span>
                         <span className="font-extrabold text-emerald-500">
-                          {row.isVoided
-                            ? '₹0'
-                            : formatRupees(row.netPayableVendorTp)}
+                          {formatRupees(row.netPayableVendorTp)}
                         </span>
                       </div>
                       {isAdmin && (
@@ -777,13 +829,27 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                             Buyer Total (INR)
                           </span>
                           <span className="font-extrabold text-sky-400">
-                            {row.isVoided
-                              ? '₹0'
-                              : formatRupees(row.buyerTotalInr)}
+                            {formatRupees(row.buyerTotalInr)}
                           </span>
                         </div>
                       )}
                     </div>
+                    {row.debitNoteNumber && (
+                      <div
+                        className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[11px] tabular-nums border ${
+                          isAdmin
+                            ? 'bg-rose-950/40 border-rose-800/70 text-rose-300'
+                            : 'bg-rose-50 border-rose-200 text-rose-700'
+                        }`}
+                      >
+                        <span className="font-mono font-extrabold break-all">
+                          Debit Note: {row.debitNoteNumber}
+                        </span>
+                        <span className="font-extrabold shrink-0">
+                          −{formatRupees(row.debitNoteAmount)}
+                        </span>
+                      </div>
+                    )}
 
                     <div className="flex flex-wrap gap-2">
                       <button
@@ -856,7 +922,10 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                         GST Amt
                       </th>
                       <th className="px-3 py-2.5 font-bold text-right">
-                        Net Payable (Vendor TP)
+                        Vendor Payable (TP)
+                      </th>
+                      <th className="px-3 py-2.5 font-bold text-right">
+                        Debit Note
                       </th>
                       {isAdmin && (
                         <th className="px-3 py-2.5 font-bold text-right">
@@ -938,27 +1007,33 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                           {formatRupees(row.gstAmount)}
                         </td>
                         <td className="px-3 py-3 text-right font-extrabold tabular-nums">
-                          {row.isVoided ? (
-                            <span className="text-neutral-400">₹0 (Void)</span>
+                          <span
+                            className={
+                              isAdmin ? 'text-emerald-400' : 'text-emerald-700'
+                            }
+                          >
+                            {formatRupees(row.netPayableVendorTp)}
+                          </span>
+                        </td>
+                        <td className="px-3 py-3 text-right tabular-nums whitespace-nowrap">
+                          {row.debitNoteNumber ? (
+                            <div className="inline-flex flex-col items-end">
+                              <span className="font-extrabold text-rose-500">
+                                −{formatRupees(row.debitNoteAmount)}
+                              </span>
+                              <span className="font-mono text-[10px] font-bold text-rose-400">
+                                {row.debitNoteNumber}
+                              </span>
+                            </div>
                           ) : (
-                            <span
-                              className={
-                                isAdmin ? 'text-emerald-400' : 'text-emerald-700'
-                              }
-                            >
-                              {formatRupees(row.netPayableVendorTp)}
-                            </span>
+                            <span className="text-neutral-500">—</span>
                           )}
                         </td>
                         {isAdmin && (
                           <td className="px-3 py-3 text-right font-extrabold tabular-nums">
-                            {row.isVoided ? (
-                              <span className="text-neutral-500">₹0 (Void)</span>
-                            ) : (
-                              <span className="text-sky-400">
-                                {formatRupees(row.buyerTotalInr)}
-                              </span>
-                            )}
+                            <span className="text-sky-400">
+                              {formatRupees(row.buyerTotalInr)}
+                            </span>
                           </td>
                         )}
                         <td className="px-4 py-3 text-right whitespace-nowrap">

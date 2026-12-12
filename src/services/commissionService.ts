@@ -110,13 +110,52 @@ export function isOrderItemAvailable(item: {
   return raw !== 'not_available' && raw !== 'unavailable';
 }
 
+export function hasSubOrderIssuedInvoice(
+  subOrder: Partial<
+    Pick<
+      VendorSubOrder,
+      | 'vendorInvoiceNo'
+      | 'buyerInvoiceNo'
+      | 'invoiceNumber'
+      | 'invoiceSnapshot'
+      | 'debitNoteNumber'
+    >
+  >
+): boolean {
+  return Boolean(
+    String(subOrder.vendorInvoiceNo || '').trim() ||
+      String(subOrder.buyerInvoiceNo || '').trim() ||
+      String(subOrder.invoiceNumber || '').trim() ||
+      String(subOrder.invoiceSnapshot?.vendorInvoiceNo || '').trim() ||
+      String(subOrder.invoiceSnapshot?.buyerInvoiceNo || '').trim() ||
+      String(subOrder.invoiceSnapshot?.invoiceNumber || '').trim() ||
+      String(subOrder.debitNoteNumber || '').trim() ||
+      String(
+        (subOrder.invoiceSnapshot as { debitNoteNumber?: string } | undefined)
+          ?.debitNoteNumber || ''
+      ).trim()
+  );
+}
+
 export function getSubOrderVendorBaseTotal(
   subOrder: Pick<
     VendorSubOrder,
     'items' | 'vendorSubtotal' | 'subtotal' | 'grandTotal'
-  > & { status?: SubOrderStatus | string }
+  > &
+    Partial<
+      Pick<
+        VendorSubOrder,
+        | 'vendorInvoiceNo'
+        | 'buyerInvoiceNo'
+        | 'invoiceNumber'
+        | 'invoiceSnapshot'
+        | 'debitNoteNumber'
+      >
+    > & { status?: SubOrderStatus | string }
 ): number {
-  if (subOrder.status === 'Cancelled') {
+  // Only return 0 for orders cancelled BEFORE any GST invoice was generated.
+  // Invoiced sub-orders retain their original Vendor TP even if later cancelled/RTO'd (adjusted via separate Debit Note).
+  if (subOrder.status === 'Cancelled' && !hasSubOrderIssuedInvoice(subOrder)) {
     return 0;
   }
   if (Array.isArray(subOrder.items) && subOrder.items.length > 0) {
@@ -165,11 +204,13 @@ export interface ComputedCommissionBreakdown {
 }
 
 /**
- * Principal-to-Principal (Buy-Sell Trading) payout calculation:
+ * Principal-to-Principal (Buy-Sell Trading) payout calculation with GST Double-Entry Accounting:
  * - Hardware House purchases from Vendor at Vendor's TP (incl. GST)
  * - Hardware House sells to Buyer at Admin's Selling Price (incl. GST)
  * - Commission / Platform Fee is strictly ₹0 (0%).
- * - Cancelled & RTO sub-orders are automatically zeroed (₹0).
+ * - Invoiced Cancelled / RTO sub-orders retain their original Vendor Payable (TP) on the bill row;
+ *   their GST Debit Note is tracked separately so Net Settlement = Total Vendor Payable - Total Debit Notes.
+ * - Un-invoiced orders cancelled before AWB/Invoice have ₹0 payable and NO debit note.
  */
 export function computeSubOrderCommission(params: {
   subOrder: Pick<
@@ -182,32 +223,45 @@ export function computeSubOrderCommission(params: {
     | 'commissionRate'
     | 'adminCommissionAmount'
     | 'vendorNetPayout'
-  >;
+  > &
+    Partial<
+      Pick<
+        VendorSubOrder,
+        | 'vendorInvoiceNo'
+        | 'buyerInvoiceNo'
+        | 'invoiceNumber'
+        | 'invoiceSnapshot'
+        | 'debitNoteNumber'
+      >
+    >;
   parentOrderStatus?: OrderStatus;
   vendor?: Vendor;
   productsMap?: Map<string, Product>;
   settings?: StoreSettings;
 }): ComputedCommissionBreakdown {
   const { subOrder, parentOrderStatus } = params;
+  const hasIssuedInvoice = hasSubOrderIssuedInvoice(subOrder);
   const vendorBaseAmount = getSubOrderVendorBaseTotal(subOrder);
   const customerSellingAmount = roundCurrency(
     subOrder.subtotal || vendorBaseAmount
   );
   const grossAmount = vendorBaseAmount;
 
-  if (
+  const isStatusVoided =
     isZeroCommissionStatus(subOrder.status) ||
-    isZeroCommissionStatus(parentOrderStatus)
-  ) {
+    isZeroCommissionStatus(parentOrderStatus);
+
+  if (isStatusVoided) {
     return {
       commissionRate: 0,
       adminCommissionAmount: 0,
-      vendorNetPayout: 0,
+      // Preserve original Vendor Payable on invoiced bills; only un-invoiced cancellations are ₹0
+      vendorNetPayout: hasIssuedInvoice ? vendorBaseAmount : 0,
       grossAmount,
       vendorBaseAmount,
       customerSellingAmount,
       adminMarkupMargin: 0,
-      isZeroed: true,
+      isZeroed: !hasIssuedInvoice,
     };
   }
 
@@ -237,14 +291,22 @@ export interface OrderCommissionRow {
   vendorName: string;
   subOrderStatus: SubOrderStatus;
   masterOrderStatus: OrderStatus;
-  grossAmount: number; // Vendor TP (incl. GST)
+  grossAmount: number; // Original Vendor TP (incl. GST) — intact on invoiced orders
   customerSellingAmount: number; // Customer Selling Subtotal (Super Admin only)
   tradingMargin: number; // Selling - Vendor TP (Super Admin only)
   commissionRate: number; // Always 0 in Principal-to-Principal model
   adminCommissionAmount: number; // Always 0
-  vendorNetPayout: number; // Vendor TP (incl. GST) Net Payable (0 on RTO/Cancelled)
-  isZeroed: boolean;
+  vendorNetPayout: number; // Original invoiced Vendor Payable (TP); 0 only if cancelled before invoice
+  hasIssuedInvoice: boolean;
+  isBillable: boolean; // Counted in Gross Vendor Bills (invoiced or legacy Delivered)
+  debitNoteNumber?: string;
+  debitNoteDate?: string;
+  debitNoteAmount: number; // Separate GST Debit Note adjustment amount
+  isZeroed: boolean; // True ONLY for un-invoiced pre-AWB cancellations
   rtoReason?: string;
+  cancellationReason?: string;
+  masterOrder?: Order;
+  subOrder?: VendorSubOrder;
 }
 
 export interface VendorLedgerRow {
@@ -254,21 +316,27 @@ export interface VendorLedgerRow {
   totalOrdersCount: number;
   deliveredOrdersCount: number;
   rtoOrCancelledCount: number;
-  grossSales: number; // Vendor TP (incl. GST) total for non-voided orders
+  grossSales: number; // Total Vendor Payable (Gross Bills — incl. bills with Debit Notes)
+  grossBillsPayable: number; // Alias for Total Vendor Payable (Gross Bills)
+  totalDebitNotes: number; // Sum of all issued Debit Notes
+  debitNotesCount: number;
   customerSellingTotal: number; // Super Admin only
   tradingMargin: number; // Super Admin only
   adminCommission: number; // Always 0
-  netPayable: number; // Strictly Vendor TP (incl. GST) Net Payable
+  netPayable: number; // Net Settlement Payable = grossBillsPayable - totalDebitNotes
   paidAmount: number;
   balanceDue: number;
 }
 
 export interface PlatformCommissionSummary {
-  totalGrossSales: number; // Total Vendor TP Payable Value
+  totalGrossSales: number; // Total Vendor Payable (Gross Bills)
+  totalGrossVendorBills: number; // Total Vendor Payable (Gross Bills)
+  totalDebitNotes: number; // Less: Total Debit Notes
+  debitNotesCount: number;
   totalCustomerSelling: number; // Total Customer Selling Value (Super Admin only)
   totalTradingMargin: number; // Selling - Vendor TP (Super Admin only)
   totalPlatformCommission: number; // Always 0
-  totalNetVendorPayable: number;
+  totalNetVendorPayable: number; // Net Settlement Payable = Gross Bills - Debit Notes
   totalSettledPayouts: number;
   totalPendingPayouts: number;
   deliveredSubOrdersCount: number;
@@ -306,6 +374,29 @@ export function buildOrderCommissionRows(
         settings,
       });
 
+      const hasIssuedInvoice = hasSubOrderIssuedInvoice(sub);
+      const debitNoteNumber =
+        String(
+          sub.debitNoteNumber ||
+            (sub.invoiceSnapshot as { debitNoteNumber?: string } | undefined)
+              ?.debitNoteNumber ||
+            ''
+        ).trim() || undefined;
+      const debitNoteDate =
+        String(
+          sub.debitNoteDate ||
+            (sub.invoiceSnapshot as { debitNoteDate?: string } | undefined)
+              ?.debitNoteDate ||
+            ''
+        ).trim() || undefined;
+      const isCancelledOrRto =
+        isZeroCommissionStatus(sub.status) ||
+        isZeroCommissionStatus(order.orderStatus);
+      const isBillable =
+        hasIssuedInvoice ||
+        (sub.status === 'Delivered' && !isCancelledOrRto);
+      const debitNoteAmount = debitNoteNumber ? calc.vendorBaseAmount : 0;
+
       rows.push({
         masterOrderId: order.orderId,
         subOrderId: sub.subOrderId,
@@ -318,12 +409,24 @@ export function buildOrderCommissionRows(
         masterOrderStatus: order.orderStatus,
         grossAmount: calc.vendorBaseAmount,
         customerSellingAmount: calc.customerSellingAmount,
-        tradingMargin: calc.adminMarkupMargin,
+        tradingMargin: isCancelledOrRto ? 0 : calc.adminMarkupMargin,
         commissionRate: 0,
         adminCommissionAmount: 0,
-        vendorNetPayout: calc.vendorNetPayout,
-        isZeroed: calc.isZeroed,
+        vendorNetPayout: isBillable
+          ? calc.vendorBaseAmount
+          : isCancelledOrRto
+          ? 0
+          : calc.vendorBaseAmount,
+        hasIssuedInvoice,
+        isBillable,
+        debitNoteNumber,
+        debitNoteDate,
+        debitNoteAmount,
+        isZeroed: isCancelledOrRto && !hasIssuedInvoice,
         rtoReason: sub.rtoReason || order.rtoReason,
+        cancellationReason: sub.cancellationReason,
+        masterOrder: order,
+        subOrder: sub,
       });
     });
   });
@@ -385,27 +488,46 @@ export function buildVendorLedger(
 
     let deliveredOrdersCount = 0;
     let rtoOrCancelledCount = 0;
-    let grossSales = 0;
+    let grossBillsPayable = 0;
+    let totalDebitNotes = 0;
+    let debitNotesCount = 0;
     let customerSellingTotal = 0;
     let tradingMargin = 0;
-    let netPayable = 0;
 
     vRows.forEach((r) => {
+      const isCancelledOrRto =
+        isZeroCommissionStatus(r.subOrderStatus) ||
+        isZeroCommissionStatus(r.masterOrderStatus);
+
       if (r.subOrderStatus === 'Delivered') {
         deliveredOrdersCount += 1;
       }
-      if (r.isZeroed) {
+      if (isCancelledOrRto) {
         rtoOrCancelledCount += 1;
-        return;
       }
-      grossSales = roundCurrency(grossSales + r.grossAmount);
-      customerSellingTotal = roundCurrency(
-        customerSellingTotal + r.customerSellingAmount
-      );
-      tradingMargin = roundCurrency(tradingMargin + r.tradingMargin);
-      netPayable = roundCurrency(netPayable + r.vendorNetPayout);
+
+      // Double-Entry Accounting: sum all invoiced vendor bills (incl. those with Debit Notes)
+      if (r.isBillable) {
+        grossBillsPayable = roundCurrency(grossBillsPayable + r.grossAmount);
+      }
+
+      // Track issued Debit Notes separately
+      if (r.debitNoteNumber && r.debitNoteAmount > 0) {
+        totalDebitNotes = roundCurrency(totalDebitNotes + r.debitNoteAmount);
+        debitNotesCount += 1;
+      }
+
+      if (!isCancelledOrRto && r.isBillable) {
+        customerSellingTotal = roundCurrency(
+          customerSellingTotal + r.customerSellingAmount
+        );
+        tradingMargin = roundCurrency(tradingMargin + r.tradingMargin);
+      }
     });
 
+    const netPayable = roundCurrency(
+      Math.max(0, grossBillsPayable - totalDebitNotes)
+    );
     const paidAmount = roundCurrency(paidByVendor.get(vendor.id) || 0);
     const balanceDue = roundCurrency(Math.max(0, netPayable - paidAmount));
 
@@ -416,7 +538,10 @@ export function buildVendorLedger(
       totalOrdersCount: vRows.length,
       deliveredOrdersCount,
       rtoOrCancelledCount,
-      grossSales,
+      grossSales: grossBillsPayable,
+      grossBillsPayable,
+      totalDebitNotes,
+      debitNotesCount,
       customerSellingTotal,
       tradingMargin,
       adminCommission: 0,
@@ -426,20 +551,37 @@ export function buildVendorLedger(
     };
   });
 
-  const totalGrossSales = roundCurrency(
-    orderRows.reduce((s, r) => s + (r.isZeroed ? 0 : r.grossAmount), 0)
+  const totalGrossVendorBills = roundCurrency(
+    orderRows.reduce((s, r) => s + (r.isBillable ? r.grossAmount : 0), 0)
   );
-  const totalCustomerSelling = roundCurrency(
+  const totalDebitNotes = roundCurrency(
     orderRows.reduce(
-      (s, r) => s + (r.isZeroed ? 0 : r.customerSellingAmount),
+      (s, r) => s + (r.debitNoteNumber ? r.debitNoteAmount : 0),
       0
     )
   );
-  const totalTradingMargin = roundCurrency(
-    orderRows.reduce((s, r) => s + (r.isZeroed ? 0 : r.tradingMargin), 0)
-  );
+  const debitNotesCount = orderRows.filter((r) =>
+    Boolean(r.debitNoteNumber)
+  ).length;
   const totalNetVendorPayable = roundCurrency(
-    orderRows.reduce((s, r) => s + r.vendorNetPayout, 0)
+    Math.max(0, totalGrossVendorBills - totalDebitNotes)
+  );
+
+  const totalCustomerSelling = roundCurrency(
+    orderRows.reduce((s, r) => {
+      const cancelledOrRto =
+        isZeroCommissionStatus(r.subOrderStatus) ||
+        isZeroCommissionStatus(r.masterOrderStatus);
+      return s + (!cancelledOrRto && r.isBillable ? r.customerSellingAmount : 0);
+    }, 0)
+  );
+  const totalTradingMargin = roundCurrency(
+    orderRows.reduce((s, r) => {
+      const cancelledOrRto =
+        isZeroCommissionStatus(r.subOrderStatus) ||
+        isZeroCommissionStatus(r.masterOrderStatus);
+      return s + (!cancelledOrRto && r.isBillable ? r.tradingMargin : 0);
+    }, 0)
   );
   const totalSettledPayouts = roundCurrency(
     payouts.reduce((s, p) => s + Number(p.amount || 0), 0)
@@ -458,7 +600,10 @@ export function buildVendorLedger(
     ledgerRows,
     orderRows,
     summary: {
-      totalGrossSales,
+      totalGrossSales: totalGrossVendorBills,
+      totalGrossVendorBills,
+      totalDebitNotes,
+      debitNotesCount,
       totalCustomerSelling,
       totalTradingMargin,
       totalPlatformCommission: 0,
