@@ -3089,7 +3089,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         sub.status === 'Cancelled') &&
                                         sub.debitNoteNumber && (
                                           <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-950 border border-rose-700/70 text-rose-200">
-                                            DN: {sub.debitNoteNumber}
+                                            CN: {sub.debitNoteNumber}
                                           </span>
                                         )}
                                       {sub.status === 'Cancelled' &&
@@ -3201,12 +3201,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                                 vendorGstin: vObj?.gstin,
                                               });
                                               onShowToast(
-                                                `Downloaded Debit Note PDF (${sub.debitNoteNumber})!`,
+                                                `Downloaded Credit Note PDF (${sub.debitNoteNumber})!`,
                                                 'success'
                                               );
                                             } catch {
                                               onShowToast(
-                                                'Could not generate Debit Note PDF.',
+                                                'Could not generate Credit Note PDF.',
                                                 'error'
                                               );
                                             }
@@ -3214,7 +3214,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                           className="h-7 px-2.5 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-700/70 text-rose-200 text-[11px] font-bold inline-flex items-center gap-1"
                                         >
                                           <Download className="w-3 h-3" />
-                                          <span>Download Debit Note (PDF)</span>
+                                          <span>Download Credit Note (PDF)</span>
                                         </button>
                                       )}
                                     {sub.status === 'Cancelled' &&
@@ -4160,7 +4160,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                       sub.status === 'Cancelled') &&
                                       sub.debitNoteNumber && (
                                         <span className="ml-2 px-2 py-0.5 rounded bg-rose-950 border border-rose-700/70 text-rose-200 text-[10px] font-mono font-bold">
-                                          DN: {sub.debitNoteNumber}
+                                          CN: {sub.debitNoteNumber}
                                         </span>
                                       )}
                                     {sub.status === 'Cancelled' && (
@@ -4526,12 +4526,12 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                                 vendorGstin: vObj?.gstin,
                                               });
                                               onShowToast(
-                                                `Downloaded Debit Note PDF (${sub.debitNoteNumber})!`,
+                                                `Downloaded Credit Note PDF (${sub.debitNoteNumber})!`,
                                                 'success'
                                               );
                                             } catch {
                                               onShowToast(
-                                                'Could not generate Debit Note PDF.',
+                                                'Could not generate Credit Note PDF.',
                                                 'error'
                                               );
                                             }
@@ -4539,7 +4539,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                           className="h-7 px-2.5 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-700/70 text-rose-200 text-[11px] font-bold inline-flex items-center gap-1"
                                         >
                                           <Download className="w-3 h-3" />
-                                          <span>Download Debit Note (PDF)</span>
+                                          <span>Download Credit Note (PDF)</span>
                                         </button>
                                       )}
                                     {sub.status === 'Cancelled' &&
@@ -8317,7 +8317,7 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                   {rtoPromptTarget.kind === 'master'
                     ? `Master Order ${rtoPromptTarget.orderId}`
                     : `Sub-Order ${rtoPromptTarget.subOrderId}`}{' '}
-                  · Original Vendor Bill stays intact; a separate GST Debit Note
+                  · Original Vendor Bill stays intact; a separate GST Credit Note
                   adjusts settlement on RTO Delivered.
                 </p>
               </div>

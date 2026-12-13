@@ -541,9 +541,9 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
         settings,
         vendorGstin: matchedVendor?.gstin,
       });
-      onShowToast(`Downloaded Debit Note PDF (${row.debitNoteNumber})`, 'success');
+      onShowToast(`Downloaded Credit Note PDF (${row.debitNoteNumber})`, 'success');
     } catch {
-      onShowToast('Could not generate Debit Note PDF. Please try again.', 'error');
+      onShowToast('Could not generate Credit Note PDF. Please try again.', 'error');
     }
   };
 
@@ -576,7 +576,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
       'Voucher Type',
       'Buyer Tax Invoice No',
       'Vendor Purchase Invoice No',
-      'Debit Note No',
+      'Credit Note No',
       'OCN No',
       'Master Order ID',
       'Sub-Order ID',
@@ -591,7 +591,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
       'Taxable Value (Excl GST)',
       'GST Amount',
       'Vendor Payable (TP)',
-      'Debit Note Amount',
+      'Credit Note Amount',
       'Buyer Total (INR)',
       'OCN Cancelled Value',
     ];
@@ -601,7 +601,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
         const voucherType = row.isOcnOnly
           ? 'OCN (Pre-Invoice Cancelled)'
           : row.debitNoteNumber
-          ? 'Tax Invoice + Debit Note'
+          ? 'Tax Invoice + Credit Note'
           : 'Tax Invoice';
         return [
           row.dateKey,
@@ -712,7 +712,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
           </div>
           <div className="bg-rose-500/15 border border-rose-500/30 rounded-xl px-3 py-2">
             <span className="text-[10px] text-rose-300 font-bold uppercase block">
-              Less: Debit Notes
+              Less: Credit Notes
             </span>
             <span className="text-xs sm:text-sm font-extrabold text-rose-300">
               −{formatRupees(totals.totalDebitNotes)}
@@ -780,7 +780,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                 : 'bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100'
             }`}
           >
-            Debit Notes ({debitNotesCount})
+            Credit Notes ({debitNotesCount})
           </button>
           {isAdmin && (
             <button
@@ -922,7 +922,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                   </span>
                   {group.dayTotalDebitNotes > 0 && (
                     <span className="text-xs font-extrabold text-rose-500">
-                      Less DN: −{formatRupees(group.dayTotalDebitNotes)}
+                      Less CN: −{formatRupees(group.dayTotalDebitNotes)}
                     </span>
                   )}
                   {isAdmin && (
@@ -990,7 +990,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                         </p>
                         {row.debitNoteNumber && (
                           <span className="inline-block mt-1 px-2 py-0.5 rounded bg-rose-600/15 border border-rose-500/30 text-rose-500 font-mono text-[10px] font-extrabold">
-                            DN: {row.debitNoteNumber}
+                            CN: {row.debitNoteNumber}
                           </span>
                         )}
                       </div>
@@ -1062,7 +1062,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                         }`}
                       >
                         <span className="font-mono font-extrabold break-all">
-                          Debit Note: {row.debitNoteNumber}
+                          Credit Note: {row.debitNoteNumber}
                         </span>
                         <span className="font-extrabold shrink-0">
                           −{formatRupees(row.debitNoteAmount)}
@@ -1107,7 +1107,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                               className="flex-1 h-9 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                             >
                               <Download className="w-3.5 h-3.5" />
-                              <span>Debit Note PDF</span>
+                              <span>Credit Note PDF</span>
                             </button>
                           )}
                         </>
@@ -1157,7 +1157,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                         Vendor Payable (TP)
                       </th>
                       <th className="px-3 py-2.5 font-bold text-right">
-                        Debit Note
+                        Credit Note
                       </th>
                       {isAdmin && (
                         <th className="px-3 py-2.5 font-bold text-right">
@@ -1227,7 +1227,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                           <div>{row.subOrderId}</div>
                           {row.debitNoteNumber && (
                             <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-rose-600/15 border border-rose-500/30 text-rose-500 text-[10px] font-extrabold">
-                              DN: {row.debitNoteNumber}
+                              CN: {row.debitNoteNumber}
                             </span>
                           )}
                         </td>
@@ -1315,7 +1315,7 @@ export const BillsInvoicesTab: React.FC<BillsInvoicesTabProps> = ({
                                     className="h-8 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer"
                                   >
                                     <Download className="w-3 h-3" />
-                                    <span>Debit Note PDF</span>
+                                    <span>Credit Note PDF</span>
                                   </button>
                                 )}
                               </>

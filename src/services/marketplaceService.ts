@@ -2271,10 +2271,11 @@ async function getMaxOcnSequence(nowIso: string): Promise<number> {
 
 /**
  * Queries live Supabase `public.sub_orders` STRICTLY for rows where `debit_note_number`
- * starts with the exact vendor-scoped prefix `HH-DN/{VENDOR_CODE}/{fyCompact}/%`
- * (e.g. `HH-DN/V002/2627/%`).
+ * starts with the exact vendor-scoped prefix `HH-CN/{VENDOR_CODE}/{fyCompact}/%`
+ * (e.g. `HH-CN/V002/2627/%`).
+ * - Reuses existing `debit_note_number` column under the hood (zero DB schema changes).
  * - NEVER mixes other vendor codes, legacy non-vendor-coded rows, Order IDs, or localStorage.
- * - Returns 0 when 0 rows match so each vendor's first Debit Note is strictly `HH-DN/{VENDOR_CODE}/2627/00001`.
+ * - Returns 0 when 0 rows match so each vendor's first Credit Note is strictly `HH-CN/{VENDOR_CODE}/2627/00001`.
  */
 async function getMaxDebitNoteSequenceForVendor(
   vendorCode: string,
@@ -2287,9 +2288,9 @@ async function getMaxDebitNoteSequenceForVendor(
       .toUpperCase()
       .replace(/[^A-Z0-9_-]/g, '') || 'V001';
   const escapedCode = cleanCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const dnPrefix = `HH-DN/${cleanCode}/${fyCompact}/`;
+  const dnPrefix = `HH-CN/${cleanCode}/${fyCompact}/`;
   const dnExactRegex = new RegExp(
-    `^HH-DN/${escapedCode}/${fyCompact}/0*(\\d+)$`,
+    `^HH-CN/${escapedCode}/${fyCompact}/0*(\\d+)$`,
     'i'
   );
   let maxDnSeq = 0;

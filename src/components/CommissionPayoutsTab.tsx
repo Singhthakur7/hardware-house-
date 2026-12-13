@@ -125,12 +125,12 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
         vendorGstin: matchedVendor?.gstin,
       });
       onShowToast(
-        `Downloaded Debit Note PDF (${row.debitNoteNumber})`,
+        `Downloaded Credit Note PDF (${row.debitNoteNumber})`,
         'success'
       );
     } catch {
       onShowToast(
-        'Could not generate Debit Note PDF. Please try again.',
+        'Could not generate Credit Note PDF. Please try again.',
         'error'
       );
     }
@@ -196,7 +196,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
         <div className="bg-neutral-900 border border-rose-900/60 rounded-2xl p-4">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold text-rose-300">
-              Less: Total Debit Notes
+              Less: Total Credit Notes
             </span>
             <FileMinus2 className="w-4 h-4 text-rose-400" />
           </div>
@@ -204,7 +204,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
             −{formatRupees(summary.totalDebitNotes)}
           </p>
           <p className="text-[11px] text-neutral-400 mt-1">
-            {summary.debitNotesCount} GST Debit Note
+            {summary.debitNotesCount} GST Credit Note
             {summary.debitNotesCount === 1 ? '' : 's'} issued (Cancel / RTO)
           </p>
         </div>
@@ -220,7 +220,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
             {formatRupees(summary.totalNetVendorPayable)}
           </p>
           <p className="text-[11px] text-neutral-400 mt-1">
-            Gross Bills − Total Debit Notes
+            Gross Bills − Total Credit Notes
           </p>
         </div>
 
@@ -279,9 +279,9 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
             Principal-to-Principal GST Double-Entry Settlement:
           </strong>{' '}
           Original invoiced Vendor Bills (TP incl. GST) are preserved intact and
-          GST Debit Notes are deducted separately (
+          GST Credit Notes are deducted separately (
           <strong className="text-emerald-300">
-            Net Settlement = Gross Bills − Debit Notes
+            Net Settlement = Gross Bills − Credit Notes
           </strong>
           ).{' '}
           <span className="text-neutral-400">
@@ -350,7 +350,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                     </div>
                     <div>
                       <span className="text-[10px] text-neutral-400 block">
-                        Less: Debit Notes
+                        Less: Credit Notes
                       </span>
                       <span className="font-bold text-rose-400 tabular-nums">
                         −{formatRupees(row.totalDebitNotes)}
@@ -415,7 +415,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                       Gross Bills (TP)
                     </th>
                     <th className="px-3 py-3 font-bold text-right">
-                      Less: Debit Notes
+                      Less: Credit Notes
                     </th>
                     <th className="px-3 py-3 font-bold text-right">
                       Net Settlement
@@ -522,7 +522,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
             </h3>
             <p className="text-xs text-neutral-400 mt-0.5">
               Original invoiced Vendor Payable (TP) remains intact on every
-              billed sub-order; GST Debit Notes appear separately for Tally/GST
+              billed sub-order; GST Credit Notes appear separately for Tally/GST
               reconciliation.
             </p>
           </div>
@@ -657,7 +657,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                       <div className="flex items-center justify-between gap-2 rounded-xl bg-rose-950/40 border border-rose-800/70 px-3 py-2 text-[11px] tabular-nums">
                         <div className="min-w-0">
                           <span className="font-mono font-extrabold text-rose-300 block break-all">
-                            DN: {row.debitNoteNumber}
+                            CN: {row.debitNoteNumber}
                           </span>
                           <span className="font-extrabold text-rose-400">
                             −{formatRupees(row.debitNoteAmount)}
@@ -693,7 +693,7 @@ export const CommissionPayoutsTab: React.FC<CommissionPayoutsTabProps> = ({
                       Vendor Payable (TP)
                     </th>
                     <th className="px-4 py-3 font-bold text-right">
-                      Debit Note Adjustment
+                      Credit Note Adjustment
                     </th>
                   </tr>
                 </thead>

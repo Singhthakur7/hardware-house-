@@ -816,7 +816,7 @@ export const BuyersLedgerTab: React.FC<BuyersLedgerTabProps> = ({
                                 )}
                                 {entry.debitNoteNumber && (
                                   <span className="px-2 py-0.5 rounded bg-rose-600/20 border border-rose-500/40 text-rose-300 font-mono text-[10.5px] font-extrabold">
-                                    DN: {entry.debitNoteNumber}
+                                    CN: {entry.debitNoteNumber}
                                   </span>
                                 )}
                               </div>

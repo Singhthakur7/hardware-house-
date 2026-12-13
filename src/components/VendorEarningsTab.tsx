@@ -99,12 +99,12 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
         vendorGstin: activeVendor.gstin,
       });
       onShowToast?.(
-        `Downloaded Debit Note PDF (${row.debitNoteNumber})`,
+        `Downloaded Credit Note PDF (${row.debitNoteNumber})`,
         'success'
       );
     } catch {
       onShowToast?.(
-        'Could not generate Debit Note PDF. Please try again.',
+        'Could not generate Credit Note PDF. Please try again.',
         'error'
       );
     }
@@ -126,7 +126,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
           <p className="text-xs text-slate-300 mt-1">
             All settlements follow GST double-entry accounting on your{' '}
             <strong className="text-white">TP (incl. GST)</strong>: original
-            invoiced bills remain intact and GST Debit Notes are adjusted
+            invoiced bills remain intact and GST Credit Notes are adjusted
             separately.
           </p>
         </div>
@@ -161,7 +161,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
         <div className="bg-rose-50/60 border border-rose-200 rounded-2xl p-3.5">
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-bold text-rose-800">
-              Less: Total Debit Notes
+              Less: Total Credit Notes
             </span>
             <FileMinus2 className="w-4 h-4 text-rose-600" />
           </div>
@@ -169,7 +169,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
             −{formatRupees(myLedger.totalDebitNotes)}
           </p>
           <p className="text-[10px] text-rose-700/80 mt-0.5">
-            {myLedger.debitNotesCount} Debit Note
+            {myLedger.debitNotesCount} Credit Note
             {myLedger.debitNotesCount === 1 ? '' : 's'} issued
           </p>
         </div>
@@ -185,7 +185,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
             {formatRupees(myLedger.netPayable)}
           </p>
           <p className="text-[10px] text-indigo-700/80 mt-0.5">
-            Gross Bills − Debit Notes
+            Gross Bills − Credit Notes
           </p>
         </div>
 
@@ -220,14 +220,14 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
         </div>
       </div>
 
-      {/* Order-wise Vendor TP Payable & Debit Note Breakdown */}
+      {/* Order-wise Vendor TP Payable & Credit Note Breakdown */}
       <div className="bg-white border border-neutral-200 rounded-2xl overflow-hidden">
         <div className="px-4 py-3.5 border-b border-neutral-100">
           <h3 className="text-sm font-extrabold text-neutral-950">
-            Order-wise Vendor Payable &amp; Debit Notes ({myOrderRows.length})
+            Order-wise Vendor Payable &amp; Credit Notes ({myOrderRows.length})
           </h3>
           <p className="text-[11px] text-neutral-500 mt-0.5">
-            Original invoiced Vendor Payable (TP) is never zeroed out; Debit
+            Original invoiced Vendor Payable (TP) is never zeroed out; Credit
             Notes appear separately for accurate GST reconciliation.
           </p>
         </div>
@@ -296,7 +296,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
                       <div className="flex items-center justify-between gap-2 bg-rose-50 border border-rose-200 rounded-xl px-3 py-2 tabular-nums">
                         <div className="min-w-0">
                           <span className="block font-mono text-[10.5px] font-extrabold text-rose-700 break-all">
-                            DN: {row.debitNoteNumber}
+                            CN: {row.debitNoteNumber}
                           </span>
                           <span className="block font-extrabold text-rose-700 text-xs">
                             −{formatRupees(row.debitNoteAmount)}
@@ -329,7 +329,7 @@ export const VendorEarningsTab: React.FC<VendorEarningsTabProps> = ({
                       Vendor Payable (TP incl. GST)
                     </th>
                     <th className="px-4 py-2.5 font-bold text-right">
-                      Debit Note Adjustment
+                      Credit Note Adjustment
                     </th>
                   </tr>
                 </thead>

@@ -2417,7 +2417,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                               subOrder.status === 'Cancelled') &&
                               subOrder.debitNoteNumber && (
                                 <span className="inline-flex items-center gap-1 text-[10.5px] font-mono font-extrabold px-2 py-0.5 rounded-full bg-rose-100 border border-rose-200 text-rose-800">
-                                  DN: {subOrder.debitNoteNumber}
+                                  CN: {subOrder.debitNoteNumber}
                                 </span>
                               )}
                             {subOrder.holdVideoForClaim && (
@@ -2595,8 +2595,8 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   {subOrder.cancellationReason ||
                                     'Order Cancelled by Buyer (Before Dispatch)'}
                                   {subOrder.debitNoteNumber
-                                    ? ` · GST Debit Note Issued: ${subOrder.debitNoteNumber} (Original bill intact; adjusted via Debit Note).`
-                                    : ' · Zero GST invoice or debit note issued.'}
+                                    ? ` · GST Credit Note Issued: ${subOrder.debitNoteNumber} (Original bill intact; adjusted via Credit Note).`
+                                    : ' · Zero GST invoice or credit note issued.'}
                                 </p>
                               </div>
                             </div>
@@ -2612,12 +2612,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                       vendorGstin: activeVendor.gstin,
                                     });
                                     onShowToast(
-                                      `Downloaded Debit Note PDF (${subOrder.debitNoteNumber})!`,
+                                      `Downloaded Credit Note PDF (${subOrder.debitNoteNumber})!`,
                                       'success'
                                     );
                                   } catch {
                                     onShowToast(
-                                      'Could not generate Debit Note PDF. Please try again.',
+                                      'Could not generate Credit Note PDF. Please try again.',
                                       'error'
                                     );
                                   }
@@ -2625,7 +2625,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                 className="h-9 px-3.5 rounded-lg bg-white hover:bg-rose-50 text-rose-700 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0 cursor-pointer shadow-xs"
                               >
                                 <Download className="w-3.5 h-3.5" />
-                                <span>Debit Note (PDF)</span>
+                                <span>Credit Note (PDF)</span>
                               </button>
                             )}
                           </div>
@@ -3730,12 +3730,12 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                         vendorGstin: activeVendor.gstin,
                                       });
                                       onShowToast(
-                                        `Downloaded Debit Note PDF (${subOrder.debitNoteNumber})!`,
+                                        `Downloaded Credit Note PDF (${subOrder.debitNoteNumber})!`,
                                         'success'
                                       );
                                     } catch {
                                       onShowToast(
-                                        'Could not generate Debit Note PDF. Please try again.',
+                                        'Could not generate Credit Note PDF. Please try again.',
                                         'error'
                                       );
                                     }
@@ -3743,7 +3743,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                                   className="h-9 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer"
                                 >
                                   <Download className="w-3.5 h-3.5" />
-                                  <span>Download Debit Note (PDF)</span>
+                                  <span>Download Credit Note (PDF)</span>
                                 </button>
                               )}
 
@@ -4640,7 +4640,7 @@ export const VendorAdminPortal: React.FC<VendorAdminPortalProps> = ({
                   <span>Update RTO Status · {rtoTarget.subOrderId}</span>
                 </h3>
                 <p className="text-[11px] text-neutral-500 mt-0.5">
-                  Original Vendor Bill stays intact; a separate GST Debit Note
+                  Original Vendor Bill stays intact; a separate GST Credit Note
                   is auto-generated on RTO Delivered.
                 </p>
               </div>

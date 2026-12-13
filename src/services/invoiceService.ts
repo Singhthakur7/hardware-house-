@@ -307,8 +307,8 @@ export function formatRtoDebitNoteNumber(
     .replace(/[^A-Z0-9_-]/g, '');
   const paddedSeq = String(Math.max(1, seqNumber)).padStart(5, '0');
   return cleanCode
-    ? `HH-DN/${cleanCode}/${compact}/${paddedSeq}`
-    : `HH-DN/${compact}/${paddedSeq}`;
+    ? `HH-CN/${cleanCode}/${compact}/${paddedSeq}`
+    : `HH-CN/${compact}/${paddedSeq}`;
 }
 
 export function formatOcnNumber(
@@ -3519,7 +3519,7 @@ export async function generateRtoDebitNotePDF(params: {
   const { subOrder, masterOrder, settings, vendorGstin } = params;
   const debitNoteNo = (subOrder.debitNoteNumber || '').trim();
   if (!debitNoteNo) {
-    throw new Error('Debit Note has not been generated for this sub-order.');
+    throw new Error('Credit Note has not been generated for this sub-order.');
   }
 
   const doc = new jsPDF({
@@ -3583,8 +3583,8 @@ export async function generateRtoDebitNotePDF(params: {
   doc.setTextColor(15, 23, 42);
   doc.text(
     isPreDispatchCancelled
-      ? 'DEBIT NOTE (ORDER CANCELLED)'
-      : 'DEBIT NOTE (RTO RETURN)',
+      ? 'CREDIT NOTE (ORDER CANCELLED)'
+      : 'CREDIT NOTE (RTO RETURN)',
     pageW / 2,
     y + 6.5,
     { align: 'center' }
@@ -3627,14 +3627,14 @@ export async function generateRtoDebitNotePDF(params: {
   doc.setTextColor(15, 23, 42);
 
   doc.setFont('helvetica', 'bold');
-  doc.text('Debit Note No:', margin, y);
+  doc.text('Credit Note No:', margin, y);
   doc.setFont('helvetica', 'normal');
   doc.text(debitNoteNo, margin + 26, y);
 
   doc.setFont('helvetica', 'bold');
-  doc.text('Debit Note Date:', midX, y);
+  doc.text('Credit Note Date:', midX, y);
   doc.setFont('helvetica', 'normal');
-  doc.text(debitNoteDateStr, midX + 27, y);
+  doc.text(debitNoteDateStr, midX + 28, y);
 
   y += 4.8;
   doc.setFont('helvetica', 'bold');
@@ -3682,17 +3682,17 @@ export async function generateRtoDebitNotePDF(params: {
   doc.line(margin, y, pageW - margin, y);
   y += 4.5;
 
-  // ================= 3. ISSUER & COUNTERPARTY BOXES =================
+  // ================= 3. ISSUER (SELLER / VENDOR) & BUYER BOXES (Matching Self-Billing Vendor Tax Invoice) =================
   const boxGap = 4;
   const boxW = (contentW - boxGap) / 2;
   const leftBoxX = margin;
   const rightBoxX = margin + boxW + boxGap;
 
-  const issuerAddrLines = doc.splitTextToSize(platformAddress, boxW - 6);
   const partyAddrLines = doc.splitTextToSize(vendorAddress, boxW - 6);
+  const buyerAddrLines = doc.splitTextToSize(platformAddress, boxW - 6);
 
-  const leftLineCount = 5 + issuerAddrLines.length + (platformCin ? 1 : 0);
-  const rightLineCount = 5 + partyAddrLines.length;
+  const leftLineCount = 5 + partyAddrLines.length;
+  const rightLineCount = 5 + buyerAddrLines.length + (platformCin ? 1 : 0);
   const boxH = Math.max(34, Math.max(leftLineCount, rightLineCount) * 4.1 + 8);
 
   doc.setDrawColor(203, 213, 225);
@@ -3700,76 +3700,72 @@ export async function generateRtoDebitNotePDF(params: {
   doc.rect(leftBoxX, y, boxW, boxH);
   doc.rect(rightBoxX, y, boxW, boxH);
 
-  // Left Box: ISSUER (M/S AGRAWAL INDUSTRIES / Hardware House)
+  // Left Box: ISSUED BY (SELLER / VENDOR — Authentic vendor GSTIN or '-', NEVER company GSTIN, STRICTLY NO Buyer Phone)
   let ly = y + 5;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.6);
   doc.setTextColor(100, 116, 139);
-  doc.text('ISSUED BY (ISSUER)', leftBoxX + 3, ly);
+  doc.text('ISSUED BY (SELLER / VENDOR)', leftBoxX + 3, ly);
   ly += 4.4;
-  doc.setFontSize(8.8);
-  doc.setTextColor(15, 23, 42);
-  doc.text(`${legalName} (${brandName})`, leftBoxX + 3, ly);
-  ly += 4.1;
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(7.8);
-  doc.setTextColor(51, 65, 85);
-  issuerAddrLines.forEach((line: string) => {
-    doc.text(line, leftBoxX + 3, ly);
-    ly += 3.8;
-  });
-  doc.text(
-    `GSTIN: ${platformGstin}  |  PAN: ${platformPan}`,
-    leftBoxX + 3,
-    ly
-  );
-  ly += 3.8;
-  doc.text(
-    `State: ${platformState.stateName} (Code: ${platformState.stateCode})`,
-    leftBoxX + 3,
-    ly
-  );
-  if (platformCin) {
-    ly += 3.8;
-    doc.text(`CIN: ${platformCin}`, leftBoxX + 3, ly);
-  }
-  ly += 3.8;
-  doc.text(`${platformEmail}  |  ${platformSupportPhone}`, leftBoxX + 3, ly);
-
-  // Right Box: COUNTERPARTY (Vendor / Party — STRICTLY NO Buyer Phone Number)
-  let ry = y + 5;
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(7.6);
-  doc.setTextColor(100, 116, 139);
-  doc.text('ISSUED TO (VENDOR / SUPPLIER)', rightBoxX + 3, ry);
-  ry += 4.4;
   doc.setFontSize(8.8);
   doc.setTextColor(15, 23, 42);
   doc.text(
     doc.splitTextToSize(`${vendorName} [${vendorCode}]`, boxW - 6)[0] ||
       vendorName,
-    rightBoxX + 3,
-    ry
+    leftBoxX + 3,
+    ly
   );
-  ry += 4.1;
+  ly += 4.1;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.8);
   doc.setTextColor(15, 23, 42);
-  doc.text(`Vendor Code: ${vendorCode}`, rightBoxX + 3, ry);
-  ry += 3.8;
+  doc.text(`Vendor Code: ${vendorCode}`, leftBoxX + 3, ly);
+  ly += 3.8;
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(51, 65, 85);
   partyAddrLines.forEach((line: string) => {
+    doc.text(line, leftBoxX + 3, ly);
+    ly += 3.8;
+  });
+  doc.text(`GSTIN: ${resolvedVendorGstin || '-'}`, leftBoxX + 3, ly);
+  ly += 3.8;
+  doc.text(`Sub-Order Ref: ${subOrder.subOrderId}`, leftBoxX + 3, ly);
+
+  // Right Box: ISSUED TO (BUYER — M/S AGRAWAL INDUSTRIES / Hardware House)
+  let ry = y + 5;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.6);
+  doc.setTextColor(100, 116, 139);
+  doc.text('ISSUED TO (BUYER)', rightBoxX + 3, ry);
+  ry += 4.4;
+  doc.setFontSize(8.8);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`${legalName} (${brandName})`, rightBoxX + 3, ry);
+  ry += 4.1;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  buyerAddrLines.forEach((line: string) => {
     doc.text(line, rightBoxX + 3, ry);
     ry += 3.8;
   });
   doc.text(
-    `GSTIN: ${resolvedVendorGstin || '-'}`,
+    `GSTIN: ${platformGstin}  |  PAN: ${platformPan}`,
     rightBoxX + 3,
     ry
   );
   ry += 3.8;
-  doc.text(`Sub-Order Ref: ${subOrder.subOrderId}`, rightBoxX + 3, ry);
+  doc.text(
+    `State: ${platformState.stateName} (Code: ${platformState.stateCode})`,
+    rightBoxX + 3,
+    ry
+  );
+  if (platformCin) {
+    ry += 3.8;
+    doc.text(`CIN: ${platformCin}`, rightBoxX + 3, ry);
+  }
+  ry += 3.8;
+  doc.text(`${platformEmail}  |  ${platformSupportPhone}`, rightBoxX + 3, ry);
 
   y += boxH + 6;
 
@@ -3933,7 +3929,7 @@ export async function generateRtoDebitNotePDF(params: {
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
-  doc.text('Total Debit Note Value:', sumLabelX, y);
+  doc.text('Total Credit Note Value:', sumLabelX, y);
   doc.text(fmtDnRs(dnBilling.grandTotal), sumValX, y, { align: 'right' });
   y += 6.5;
 
@@ -4041,8 +4037,8 @@ export async function generateRtoDebitNotePDF(params: {
   doc.setTextColor(71, 85, 105);
   doc.text(
     isPreDispatchCancelled
-      ? '• This is a computer-generated GST Debit Note issued upon Pre-Dispatch Order Cancellation by Buyer. No signature required.'
-      : '• This is a computer-generated GST Debit Note issued upon RTO Return Delivery. No signature required.',
+      ? '• This is a computer-generated GST Credit Note (self-billed on behalf of vendor) issued upon Pre-Dispatch Order Cancellation. No signature required.'
+      : '• This is a computer-generated GST Credit Note (self-billed on behalf of vendor) issued upon RTO Return Delivery. No signature required.',
     margin,
     y
   );
@@ -4064,9 +4060,7 @@ export async function generateRtoDebitNotePDF(params: {
     { align: 'right' }
   );
 
-  const safeName = isPreDispatchCancelled
-    ? `Debit-Note-${debitNoteNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`
-    : `RTO-Debit-Note-${debitNoteNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
+  const safeName = `Credit-Note-${debitNoteNo.replace(/[^A-Z0-9_-]/gi, '_')}.pdf`;
   savePdfDocSafe(doc, safeName);
 }
 
