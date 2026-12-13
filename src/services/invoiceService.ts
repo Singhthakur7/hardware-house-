@@ -3229,7 +3229,7 @@ export async function generateInvoiceToVendorPDF(params: {
   y += 4.2;
 
   const vendorDefaultGstPct = Number(
-    masterOrder?.gstPercent ?? settings.gstSettings?.defaultGstPercent ?? 18
+    masterOrder?.gstPercent || settings.gstSettings?.defaultGstPercent || 18
   );
 
   // Use the single reusable Reverse-GST Billing Engine (Vendor Side: TP incl. GST ONLY, NO shipping, NO round off)
@@ -3241,7 +3241,7 @@ export async function generateInvoiceToVendorPDF(params: {
       vendorDefaultGstPct
     ),
     shippingInclGst: 0,
-    gstEnabled: vendorDefaultGstPct > 0,
+    gstEnabled: true,
     defaultGstPercent: vendorDefaultGstPct,
     enableRoundOff: false,
     sellerGstin: authenticVendor.gstin || undefined,
@@ -3293,38 +3293,59 @@ export async function generateInvoiceToVendorPDF(params: {
 
   // ================= 5. RIGHT-ALIGNED VENDOR PAYOUT TOTALS (Principal-to-Principal TP ONLY) =================
   // Double-Entry Accounting: Original issued Vendor Tax Invoice ALWAYS retains its intact billed amounts.
-  // Any Pre-Dispatch Cancellation / RTO reversal is accounted separately via the GST Debit Note.
+  // Computed directly from the exact HSN / line-item summation — NEVER from mutable/zeroed payout columns or status flags.
   const totLabelX = margin + contentW * 0.54;
-  const netVendorPayout = vendorBilling.grandTotal;
+  const hasHsnRows = vendorBilling.hsnSummary.length > 0;
+  const summarySubtotal = hasHsnRows
+    ? round2(
+        vendorBilling.hsnSummary.reduce((sum, grp) => sum + grp.taxableValue, 0)
+      )
+    : vendorBilling.subTotalExclGst;
+  const summaryCgst = hasHsnRows
+    ? round2(
+        vendorBilling.hsnSummary.reduce((sum, grp) => sum + grp.cgstAmt, 0)
+      )
+    : vendorBilling.cgstTotal;
+  const summarySgst = hasHsnRows
+    ? round2(
+        vendorBilling.hsnSummary.reduce((sum, grp) => sum + grp.sgstAmt, 0)
+      )
+    : vendorBilling.sgstTotal;
+  const summaryIgst = hasHsnRows
+    ? round2(
+        vendorBilling.hsnSummary.reduce((sum, grp) => sum + grp.igstAmt, 0)
+      )
+    : vendorBilling.igstTotal;
+  const summaryNetPayable = round2(
+    summarySubtotal + summaryCgst + summarySgst + summaryIgst
+  );
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.4);
   doc.setTextColor(15, 23, 42);
   doc.text('Sub-total (excl. GST):', totLabelX, y);
-  doc.text(fmtNum(vendorBilling.subTotalExclGst), pageW - margin, y, {
+  doc.text(fmtNum(summarySubtotal), pageW - margin, y, {
     align: 'right',
   });
   y += 4.8;
 
-  if (vendorBilling.gstEnabled) {
-    if (isVendorInterstate) {
-      doc.text('IGST:', totLabelX, y);
-      doc.text(fmtNum(vendorBilling.igstTotal), pageW - margin, y, {
-        align: 'right',
-      });
-      y += 4.8;
-    } else {
-      doc.text('CGST:', totLabelX, y);
-      doc.text(fmtNum(vendorBilling.cgstTotal), pageW - margin, y, {
-        align: 'right',
-      });
-      y += 4.6;
-      doc.text('SGST:', totLabelX, y);
-      doc.text(fmtNum(vendorBilling.sgstTotal), pageW - margin, y, {
-        align: 'right',
-      });
-      y += 4.8;
-    }
+  if (isVendorInterstate) {
+    doc.text('IGST:', totLabelX, y);
+    doc.text(fmtNum(summaryIgst), pageW - margin, y, {
+      align: 'right',
+    });
+    y += 4.8;
+  } else {
+    doc.text('CGST:', totLabelX, y);
+    doc.text(fmtNum(summaryCgst), pageW - margin, y, {
+      align: 'right',
+    });
+    y += 4.6;
+    doc.text('SGST:', totLabelX, y);
+    doc.text(fmtNum(summarySgst), pageW - margin, y, {
+      align: 'right',
+    });
+    y += 4.8;
   }
 
   y += 1.2;
@@ -3337,7 +3358,7 @@ export async function generateInvoiceToVendorPDF(params: {
   doc.setFontSize(9.6);
   doc.setTextColor(15, 23, 42);
   doc.text('Net Payable (INR):', totLabelX, y);
-  doc.text(fmtNum(netVendorPayout), pageW - margin, y, {
+  doc.text(fmtNum(summaryNetPayable), pageW - margin, y, {
     align: 'right',
   });
   y += 8;
@@ -3534,10 +3555,7 @@ export async function generateRtoDebitNotePDF(params: {
     ''
   ).trim();
   const origVendorInvNo = (subOrder.vendorInvoiceNo || '').trim();
-  const origInvoiceRefDisplay =
-    origBuyerInvNo && origVendorInvNo
-      ? `${origBuyerInvNo} / ${origVendorInvNo}`
-      : origBuyerInvNo || origVendorInvNo || 'N/A';
+  const origInvoiceRefDisplay = origBuyerInvNo || 'N/A';
 
   const isPreDispatchCancelled = subOrder.status === 'Cancelled';
   const rtoReasonText = isPreDispatchCancelled
@@ -3594,7 +3612,14 @@ export async function generateRtoDebitNotePDF(params: {
   const vendorName = authenticVendor.name;
   const vendorCode = authenticVendor.code;
   const vendorAddress = authenticVendor.address;
-  const resolvedVendorGstin = authenticVendor.gstin;
+  const rawVendorGstin = (authenticVendor.gstin || '').trim().toUpperCase();
+  // Hard guard: NEVER allow company's own GSTIN (09ACOPA6092Q1ZU) inside the ISSUED TO (VENDOR / SUPPLIER) block
+  const resolvedVendorGstin =
+    !rawVendorGstin ||
+    rawVendorGstin === '09ACOPA6092Q1ZU' ||
+    rawVendorGstin === platformGstin.trim().toUpperCase()
+      ? ''
+      : rawVendorGstin;
 
   // ================= 2. METADATA 2-COLUMN BLOCK =================
   const midX = margin + contentW * 0.52;
@@ -3739,7 +3764,7 @@ export async function generateRtoDebitNotePDF(params: {
     ry += 3.8;
   });
   doc.text(
-    `GSTIN: ${resolvedVendorGstin || 'Unregistered / N/A'}`,
+    `GSTIN: ${resolvedVendorGstin || '-'}`,
     rightBoxX + 3,
     ry
   );
@@ -3870,24 +3895,32 @@ export async function generateRtoDebitNotePDF(params: {
 
   const sumLabelX = margin + 104;
   const sumValX = pageW - margin;
+  const fmtDnRs = (n: number): string => {
+    const val = round2(n);
+    const absStr = Math.abs(val).toLocaleString('en-IN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    return val < 0 ? `-Rs. ${absStr}` : `Rs. ${absStr}`;
+  };
   doc.setFontSize(8.4);
   doc.setTextColor(51, 65, 85);
 
   doc.setFont('helvetica', 'normal');
   doc.text('Taxable Value (Excl. GST):', sumLabelX, y);
-  doc.text(fmtRs(dnBilling.subTotalExclGst), sumValX, y, { align: 'right' });
+  doc.text(fmtDnRs(dnBilling.subTotalExclGst), sumValX, y, { align: 'right' });
   y += 5.2;
 
   if (isInterstate) {
     doc.text('IGST:', sumLabelX, y);
-    doc.text(fmtRs(dnBilling.igstTotal), sumValX, y, { align: 'right' });
+    doc.text(fmtDnRs(dnBilling.igstTotal), sumValX, y, { align: 'right' });
     y += 5.2;
   } else {
     doc.text('CGST:', sumLabelX, y);
-    doc.text(fmtRs(dnBilling.cgstTotal), sumValX, y, { align: 'right' });
+    doc.text(fmtDnRs(dnBilling.cgstTotal), sumValX, y, { align: 'right' });
     y += 5;
     doc.text('SGST:', sumLabelX, y);
-    doc.text(fmtRs(dnBilling.sgstTotal), sumValX, y, { align: 'right' });
+    doc.text(fmtDnRs(dnBilling.sgstTotal), sumValX, y, { align: 'right' });
     y += 5.2;
   }
 
@@ -3901,7 +3934,7 @@ export async function generateRtoDebitNotePDF(params: {
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
   doc.text('Total Debit Note Value:', sumLabelX, y);
-  doc.text(fmtRs(dnBilling.grandTotal), sumValX, y, { align: 'right' });
+  doc.text(fmtDnRs(dnBilling.grandTotal), sumValX, y, { align: 'right' });
   y += 6.5;
 
   doc.setFont('helvetica', 'normal');
