@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { supabase } from '../lib/supabaseClient';
 import {
   CourierPartner,
   InvoiceLineItemSnapshot,
@@ -40,6 +41,122 @@ export { resolveCourierBranding };
 
 export const DEFAULT_HARDWARE_HOUSE_LOGO_URL = '/hardware-house-logo.png';
 export type { ResolvedCourierBranding };
+
+async function resolveAuthenticVendorForPdf(params: {
+  subOrder: VendorSubOrder;
+  explicitVendorGstin?: string;
+  platformGstin: string;
+}): Promise<{
+  name: string;
+  code: string;
+  address: string;
+  pickupPincode: string;
+  gstin: string;
+}> {
+  const { subOrder, explicitVendorGstin, platformGstin } = params;
+  const normalizedPlatformGstin = (
+    platformGstin || OFFICIAL_COMPANY_GST_DEFAULTS.gstin
+  )
+    .trim()
+    .toUpperCase();
+  const defaultCompanyGstin = OFFICIAL_COMPANY_GST_DEFAULTS.gstin
+    .trim()
+    .toUpperCase();
+
+  const subIdVendorMatch = String(subOrder.subOrderId || '').match(/-(V\d+)$/i);
+  const fallbackCode = (
+    subOrder.vendorCode ||
+    subOrder.invoiceSnapshot?.vendorDetails?.vendorCode ||
+    subIdVendorMatch?.[1] ||
+    'V001'
+  )
+    .trim()
+    .toUpperCase();
+
+  let dbVendorRow: Record<string, unknown> | null = null;
+  try {
+    if (subOrder.vendorId) {
+      const { data } = await supabase
+        .from('vendors')
+        .select('id, vendor_code, shop_name, owner_name, address, pickup_pincode, gstin')
+        .eq('id', subOrder.vendorId)
+        .maybeSingle();
+      if (data) dbVendorRow = data as Record<string, unknown>;
+    }
+    if (!dbVendorRow && fallbackCode) {
+      const { data } = await supabase
+        .from('vendors')
+        .select('id, vendor_code, shop_name, owner_name, address, pickup_pincode, gstin')
+        .ilike('vendor_code', fallbackCode)
+        .maybeSingle();
+      if (data) dbVendorRow = data as Record<string, unknown>;
+    }
+  } catch (err) {
+    console.warn('[PDF Vendor Lookup] Could not query public.vendors:', err);
+  }
+
+  const dbGstin = String(dbVendorRow?.gstin || '').trim().toUpperCase();
+  const cleanExplicit = String(explicitVendorGstin || '').trim().toUpperCase();
+  const cleanSubGstin = String(subOrder.vendorGstin || '').trim().toUpperCase();
+  const snapGstin = String(
+    subOrder.invoiceSnapshot?.vendorDetails?.gstin || ''
+  )
+    .trim()
+    .toUpperCase();
+
+  // Strictly block legacy poisoned snapshots where company's own GSTIN was saved into vendorDetails.gstin
+  const isPoisonedCompanyGstin = (val: string) =>
+    !val ||
+    val === normalizedPlatformGstin ||
+    val === defaultCompanyGstin;
+
+  let resolvedGstin = '';
+  if (dbGstin) {
+    // Authentic value stored directly on the vendor's own public.vendors row
+    resolvedGstin = dbGstin;
+  } else if (cleanExplicit && !isPoisonedCompanyGstin(cleanExplicit)) {
+    resolvedGstin = cleanExplicit;
+  } else if (cleanSubGstin && !isPoisonedCompanyGstin(cleanSubGstin)) {
+    resolvedGstin = cleanSubGstin;
+  } else if (snapGstin && !isPoisonedCompanyGstin(snapGstin)) {
+    resolvedGstin = snapGstin;
+  }
+
+  const name = (
+    String(dbVendorRow?.shop_name || '').trim() ||
+    subOrder.vendorName ||
+    subOrder.invoiceSnapshot?.vendorDetails?.shopName ||
+    'Registered Supplier'
+  ).trim();
+
+  const code = (
+    String(dbVendorRow?.vendor_code || '').trim() ||
+    fallbackCode
+  ).toUpperCase();
+
+  const address = (
+    String(dbVendorRow?.address || '').trim() ||
+    subOrder.vendorAddress ||
+    subOrder.invoiceSnapshot?.vendorDetails?.address ||
+    'Registered Supplier Address'
+  ).trim();
+
+  const pickupPincode = (
+    String(dbVendorRow?.pickup_pincode || '').trim() ||
+    subOrder.vendorPickupPincode ||
+    subOrder.vendorPincode ||
+    subOrder.invoiceSnapshot?.vendorDetails?.pickupPincode ||
+    ''
+  ).trim();
+
+  return {
+    name,
+    code,
+    address,
+    pickupPincode,
+    gstin: resolvedGstin,
+  };
+}
 
 const ONES = [
   '',
@@ -85,16 +202,16 @@ function twoDigitsToWords(n: number): string {
   return onePart ? `${tenPart} ${onePart}` : tenPart;
 }
 
-export function numberToIndianRupeesWords(amount: number): string {
-  const rounded = Math.max(0, Math.round(amount));
-  if (rounded === 0) return 'Rupees Zero Only';
-
-  let n = rounded;
+function indianIntToWords(num: number): string {
+  let n = Math.max(0, Math.floor(num));
+  if (n === 0) return '';
   const parts: string[] = [];
 
   const crores = Math.floor(n / 10000000);
   n %= 10000000;
-  if (crores > 0) parts.push(`${twoDigitsToWords(crores)} Crore`);
+  if (crores > 0) {
+    parts.push(`${crores >= 100 ? indianIntToWords(crores) : twoDigitsToWords(crores)} Crore`);
+  }
 
   const lakhs = Math.floor(n / 100000);
   n %= 100000;
@@ -110,7 +227,22 @@ export function numberToIndianRupeesWords(amount: number): string {
 
   if (n > 0) parts.push(twoDigitsToWords(n));
 
-  return `Rupees ${parts.join(' ')} Only`;
+  return parts.join(' ').trim();
+}
+
+export function numberToIndianRupeesWords(amount: number): string {
+  const safeVal = Number.isFinite(amount) ? Math.max(0, amount) : 0;
+  const totalPaise = Math.round(safeVal * 100);
+  const wholeRupees = Math.floor(totalPaise / 100);
+  const paise = totalPaise % 100;
+
+  if (wholeRupees === 0 && paise === 0) return 'Rupees Zero Only';
+
+  const rupeeWords = wholeRupees > 0 ? indianIntToWords(wholeRupees) : 'Zero';
+  if (paise > 0) {
+    return `Rupees ${rupeeWords} and ${twoDigitsToWords(paise)} Paise Only`;
+  }
+  return `Rupees ${rupeeWords} Only`;
 }
 
 /**
@@ -690,6 +822,7 @@ export function buildSubOrderInvoiceSnapshot(params: {
   vendorAddress: string;
   vendorPickupPincode: string;
   vendorPhone: string;
+  vendorGstin?: string;
   customerName: string;
   customerShopName?: string;
   customerPhone: string;
@@ -784,9 +917,9 @@ export function buildSubOrderInvoiceSnapshot(params: {
       vendorCode: params.vendorCode,
       shopName: params.vendorName,
       address: params.vendorAddress,
-      pickupPincode: params.vendorPickupPincode || '203207',
+      pickupPincode: params.vendorPickupPincode || '202001',
       phone: params.vendorPhone,
-      gstin: platformGstin,
+      gstin: (params.vendorGstin || '').trim().toUpperCase(),
     },
     customerDetails: {
       name: params.customerName,
@@ -915,10 +1048,11 @@ export function ensureSubOrderInvoiceSnapshot(
     vendorCode: subOrder.vendorCode || 'V001',
     vendorName: subOrder.vendorName || 'Hardware House Supplier',
     vendorAddress:
-      subOrder.vendorAddress || 'Dadri, Greater Noida, UP - 203207',
+      subOrder.vendorAddress || 'Sabji Mandi, Jaiganj, Aligarh, UP - 202001',
     vendorPickupPincode:
-      subOrder.vendorPickupPincode || subOrder.vendorPincode || '203207',
+      subOrder.vendorPickupPincode || subOrder.vendorPincode || '202001',
     vendorPhone: subOrder.vendorPhone || '917830831124',
+    vendorGstin: (subOrder.vendorGstin || '').trim().toUpperCase() || undefined,
     customerName:
       subOrder.customerName || masterOrder.customerName || 'Hardware Retailer',
     customerShopName: resolvedBuyerShop || undefined,
@@ -931,7 +1065,7 @@ export function ensureSubOrderInvoiceSnapshot(
       subOrder.customerAddress ||
       masterOrder.customerAddress ||
       masterOrder.address ||
-      'Dadri, Greater Noida',
+      'Sabji Mandi, Jaiganj, Aligarh, UP - 202001',
     customerGstin: resolvedBuyerGstin || undefined,
     items: subOrder.items || [],
     subtotal: subOrder.subtotal,
@@ -1620,6 +1754,10 @@ function renderBuyerInvoicePageOnDoc(
   y += 6;
 
   // ================= 7. FOOTER NOTES =================
+  if (y > 256) {
+    doc.addPage();
+    y = 18;
+  }
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.5);
   doc.setTextColor(71, 85, 105);
@@ -1639,11 +1777,11 @@ function renderBuyerInvoicePageOnDoc(
     y
   );
   y += 3.8;
-  doc.text(
+  const amountWordsLines = doc.splitTextToSize(
     `• Amount in Words: ${numberToIndianRupeesWords(grandTotal)}`,
-    margin,
-    y
+    contentW
   );
+  doc.text(amountWordsLines, margin, y);
 
   doc.setDrawColor(203, 213, 225);
   doc.setLineWidth(0.3);
@@ -2704,6 +2842,10 @@ export async function generatePickupChallanPDF(params: {
   doc.setTextColor(15, 23, 42);
 
   challanBilling.lines.forEach((line, idx) => {
+    if (y > 248) {
+      doc.addPage();
+      y = 18;
+    }
     const nameTxt = `${line.name}${
       line.variantLabel ? ` (${line.variantLabel})` : ''
     }`;
@@ -2975,7 +3117,13 @@ export async function generateInvoiceToVendorPDF(params: {
   let leftY = partyY;
   let rightY = partyY;
 
-  // Left: SELLER (Vendor)
+  const authenticVendor = await resolveAuthenticVendorForPdf({
+    subOrder,
+    explicitVendorGstin: vendorGstin,
+    platformGstin,
+  });
+
+  // Left: SELLER (Vendor — Authentic details directly from public.vendors)
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.4);
   doc.setTextColor(15, 23, 42);
@@ -2984,17 +3132,24 @@ export async function generateInvoiceToVendorPDF(params: {
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8.7);
-  doc.text((subOrder.vendorName || 'Registered Vendor').toUpperCase(), margin, leftY);
+  doc.text(authenticVendor.name.toUpperCase(), margin, leftY);
   leftY += 4;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.1);
   doc.setTextColor(30, 41, 59);
-  doc.text(`GSTIN: ${vendorGstin || '-'}`, margin, leftY);
+  doc.text(
+    `GSTIN: ${authenticVendor.gstin || 'Unregistered / N/A'}`,
+    margin,
+    leftY
+  );
   leftY += 3.9;
 
-  const vAddr = subOrder.vendorAddress || 'Registered Vendor Address';
-  const vPin = extractPincode(vAddr, subOrder.vendorPickupPincode);
+  const vAddr = authenticVendor.address || 'Registered Vendor Address';
+  const vPin = extractPincode(
+    vAddr,
+    authenticVendor.pickupPincode || subOrder.vendorPickupPincode
+  );
   const vAddrFull = vPin && !vAddr.includes(vPin) ? `${vAddr} - ${vPin}` : vAddr;
   const vLines = doc.splitTextToSize(vAddrFull, contentW * 0.46);
   doc.text(vLines, margin, leftY);
@@ -3089,9 +3244,12 @@ export async function generateInvoiceToVendorPDF(params: {
     gstEnabled: vendorDefaultGstPct > 0,
     defaultGstPercent: vendorDefaultGstPct,
     enableRoundOff: false,
-    sellerGstin: vendorGstin,
-    sellerAddress: subOrder.vendorAddress,
-    sellerPincode: subOrder.vendorPickupPincode || subOrder.vendorPincode,
+    sellerGstin: authenticVendor.gstin || undefined,
+    sellerAddress: vAddrFull,
+    sellerPincode:
+      authenticVendor.pickupPincode ||
+      subOrder.vendorPickupPincode ||
+      subOrder.vendorPincode,
     buyerGstin: platformGstin,
     buyerAddress: platformAddress,
   });
@@ -3134,67 +3292,55 @@ export async function generateInvoiceToVendorPDF(params: {
   y += 5.2;
 
   // ================= 5. RIGHT-ALIGNED VENDOR PAYOUT TOTALS (Principal-to-Principal TP ONLY) =================
+  // Double-Entry Accounting: Original issued Vendor Tax Invoice ALWAYS retains its intact billed amounts.
+  // Any Pre-Dispatch Cancellation / RTO reversal is accounted separately via the GST Debit Note.
   const totLabelX = margin + contentW * 0.54;
-  const isVoidedSub =
-    subOrder.status === 'Cancelled' ||
-    subOrder.status === 'RTO Initiated' ||
-    subOrder.status === 'RTO Received';
-  const netVendorPayout = isVoidedSub ? 0 : vendorBilling.grandTotal;
+  const netVendorPayout = vendorBilling.grandTotal;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.4);
   doc.setTextColor(15, 23, 42);
   doc.text('Sub-total (excl. GST):', totLabelX, y);
-  doc.text(
-    fmtNum(isVoidedSub ? 0 : vendorBilling.subTotalExclGst),
-    pageW - margin,
-    y,
-    { align: 'right' }
-  );
-  y += 4.6;
+  doc.text(fmtNum(vendorBilling.subTotalExclGst), pageW - margin, y, {
+    align: 'right',
+  });
+  y += 4.8;
 
   if (vendorBilling.gstEnabled) {
     if (isVendorInterstate) {
       doc.text('IGST:', totLabelX, y);
-      doc.text(
-        fmtNum(isVoidedSub ? 0 : vendorBilling.igstTotal),
-        pageW - margin,
-        y,
-        { align: 'right' }
-      );
-      y += 4.6;
+      doc.text(fmtNum(vendorBilling.igstTotal), pageW - margin, y, {
+        align: 'right',
+      });
+      y += 4.8;
     } else {
       doc.text('CGST:', totLabelX, y);
-      doc.text(
-        fmtNum(isVoidedSub ? 0 : vendorBilling.cgstTotal),
-        pageW - margin,
-        y,
-        { align: 'right' }
-      );
-      y += 4.4;
-      doc.text('SGST:', totLabelX, y);
-      doc.text(
-        fmtNum(isVoidedSub ? 0 : vendorBilling.sgstTotal),
-        pageW - margin,
-        y,
-        { align: 'right' }
-      );
+      doc.text(fmtNum(vendorBilling.cgstTotal), pageW - margin, y, {
+        align: 'right',
+      });
       y += 4.6;
+      doc.text('SGST:', totLabelX, y);
+      doc.text(fmtNum(vendorBilling.sgstTotal), pageW - margin, y, {
+        align: 'right',
+      });
+      y += 4.8;
     }
   }
 
+  y += 1.2;
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.5);
-  doc.line(totLabelX, y - 2, pageW - margin, y - 2);
+  doc.line(totLabelX, y, pageW - margin, y);
+  y += 5;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.6);
   doc.setTextColor(15, 23, 42);
-  doc.text('Net Payable (INR):', totLabelX, y + 2.5);
-  doc.text(fmtNum(netVendorPayout), pageW - margin, y + 2.5, {
+  doc.text('Net Payable (INR):', totLabelX, y);
+  doc.text(fmtNum(netVendorPayout), pageW - margin, y, {
     align: 'right',
   });
-  y += 9;
+  y += 8;
 
   // ================= 6. HSN/SAC SUMMARY TABLE (Auto IGST vs CGST+SGST) =================
   if (y > 240) {
@@ -3439,33 +3585,16 @@ export async function generateRtoDebitNotePDF(params: {
   doc.line(margin, y, pageW - margin, y);
   y += 5;
 
-  // Resolve Vendor details early so Vendor Code appears in BOTH header metadata and Vendor block
-  const vendorName = (
-    subOrder.vendorName ||
-    subOrder.invoiceSnapshot?.vendorDetails?.shopName ||
-    'Marketplace Supplier'
-  ).trim();
-  const subIdVendorMatch = String(subOrder.subOrderId || '').match(/-(V\d+)$/i);
-  const vendorCode = (
-    subOrder.vendorCode ||
-    subOrder.invoiceSnapshot?.vendorDetails?.vendorCode ||
-    subIdVendorMatch?.[1] ||
-    'V001'
-  )
-    .trim()
-    .toUpperCase();
-  const vendorAddress = (
-    subOrder.vendorAddress ||
-    subOrder.invoiceSnapshot?.vendorDetails?.address ||
-    'Registered Supplier Address'
-  ).trim();
-  const resolvedVendorGstin = (
-    vendorGstin ||
-    subOrder.invoiceSnapshot?.vendorDetails?.gstin ||
-    ''
-  )
-    .trim()
-    .toUpperCase();
+  // Resolve Authentic Vendor details directly from public.vendors (NEVER fall back to Company GSTIN)
+  const authenticVendor = await resolveAuthenticVendorForPdf({
+    subOrder,
+    explicitVendorGstin: vendorGstin,
+    platformGstin,
+  });
+  const vendorName = authenticVendor.name;
+  const vendorCode = authenticVendor.code;
+  const vendorAddress = authenticVendor.address;
+  const resolvedVendorGstin = authenticVendor.gstin;
 
   // ================= 2. METADATA 2-COLUMN BLOCK =================
   const midX = margin + contentW * 0.52;
@@ -3610,7 +3739,7 @@ export async function generateRtoDebitNotePDF(params: {
     ry += 3.8;
   });
   doc.text(
-    `GSTIN: ${resolvedVendorGstin || 'Unregistered / Not Provided'}`,
+    `GSTIN: ${resolvedVendorGstin || 'Unregistered / N/A'}`,
     rightBoxX + 3,
     ry
   );
@@ -3681,16 +3810,20 @@ export async function generateRtoDebitNotePDF(params: {
   doc.setFontSize(7.5);
 
   dnBilling.lines.forEach((line, idx) => {
-    if (y > 228) {
-      doc.addPage('a4', 'portrait');
-      y = 18;
-    }
     const labelText = line.variantLabel
       ? `${line.name} (${line.variantLabel})`
       : line.name;
     const wrappedName = doc.splitTextToSize(labelText, 68);
     const displayName = wrappedName.slice(0, 2);
+    const rowTextHeight = Math.max(1, displayName.length) * 3.6;
 
+    if (y + rowTextHeight + 6 > 246) {
+      doc.addPage('a4', 'portrait');
+      y = 18;
+    }
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
     doc.setTextColor(15, 23, 42);
     doc.text(String(idx + 1), colNo + 1, y);
     displayName.forEach((nl: string, li: number) => {
@@ -3710,66 +3843,90 @@ export async function generateRtoDebitNotePDF(params: {
     doc.text(fmtNum(line.lineGrossInclGst), colTotal, y, { align: 'right' });
     doc.setFont('helvetica', 'normal');
 
-    y += Math.max(5.2, displayName.length * 3.6 + 2);
-    doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.2);
-    doc.line(margin, y - 1.5, pageW - margin, y - 1.5);
+    // Advance cleanly past last text baseline BEFORE drawing subtle row divider (never overlaps text)
+    y += (displayName.length - 1) * 3.6 + 2.6;
+    const isLastItem = idx === dnBilling.lines.length - 1;
+    if (!isLastItem) {
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.2);
+      doc.line(margin, y, pageW - margin, y);
+      y += 4.6;
+    }
   });
 
-  // ================= 5. TOTALS SUMMARY =================
-  y += 2;
-  const sumLabelX = margin + 108;
+  // Crisp closing border of Items Table — cleanly below the last item row
+  y += 1.2;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.4);
+  doc.line(margin, y, pageW - margin, y);
+
+  // ================= 5. TOTALS SUMMARY (Dynamic cursorY with generous breathing room) =================
+  if (y > 224) {
+    doc.addPage('a4', 'portrait');
+    y = 18;
+  } else {
+    y += 7;
+  }
+
+  const sumLabelX = margin + 104;
   const sumValX = pageW - margin;
-  doc.setFontSize(8.2);
+  doc.setFontSize(8.4);
   doc.setTextColor(51, 65, 85);
 
   doc.setFont('helvetica', 'normal');
   doc.text('Taxable Value (Excl. GST):', sumLabelX, y);
   doc.text(fmtRs(dnBilling.subTotalExclGst), sumValX, y, { align: 'right' });
-  y += 4.5;
+  y += 5.2;
 
   if (isInterstate) {
     doc.text('IGST:', sumLabelX, y);
     doc.text(fmtRs(dnBilling.igstTotal), sumValX, y, { align: 'right' });
-    y += 4.5;
+    y += 5.2;
   } else {
     doc.text('CGST:', sumLabelX, y);
     doc.text(fmtRs(dnBilling.cgstTotal), sumValX, y, { align: 'right' });
-    y += 4.5;
+    y += 5;
     doc.text('SGST:', sumLabelX, y);
     doc.text(fmtRs(dnBilling.sgstTotal), sumValX, y, { align: 'right' });
-    y += 4.5;
+    y += 5.2;
   }
 
+  // Draw bold total separator cleanly below SGST/IGST, then advance before 10pt bold total baseline
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.45);
-  doc.line(sumLabelX, y - 1.5, sumValX, y - 1.5);
-  y += 3;
+  doc.line(sumLabelX, y - 1.2, sumValX, y - 1.2);
+  y += 4.6;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(10);
   doc.setTextColor(15, 23, 42);
   doc.text('Total Debit Note Value:', sumLabelX, y);
   doc.text(fmtRs(dnBilling.grandTotal), sumValX, y, { align: 'right' });
-  y += 5.5;
+  y += 6.5;
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.8);
   doc.setTextColor(51, 65, 85);
-  doc.text(
+  const dnWordsLines = doc.splitTextToSize(
     `Amount in Words: ${numberToIndianRupeesWords(dnBilling.grandTotal)}`,
-    margin,
-    y
+    contentW
   );
-  y += 6;
+  doc.text(dnWordsLines, margin, y);
+  y += dnWordsLines.length * 4 + 4.5;
 
   // ================= 6. HSN / GST TAX SUMMARY =================
-  if (dnBilling.hsnSummary.length > 0 && y < 245) {
+  if (dnBilling.hsnSummary.length > 0) {
+    const estimatedHsnHeight = 14 + dnBilling.hsnSummary.length * 4.6;
+    if (y + estimatedHsnHeight > 262) {
+      doc.addPage('a4', 'portrait');
+      y = 18;
+    }
+
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(8);
+    doc.setFontSize(8.2);
     doc.setTextColor(15, 23, 42);
     doc.text('HSN / SAC Tax Summary', margin, y);
-    y += 4;
+    y += 4.6;
 
     if (isInterstate) {
       const h1 = margin;
@@ -3784,11 +3941,11 @@ export async function generateRtoDebitNotePDF(params: {
       doc.text('IGST %', h3, y, { align: 'right' });
       doc.text('IGST Amt', h4, y, { align: 'right' });
       doc.text('Total Tax', h5, y, { align: 'right' });
-      y += 2;
+      y += 2.2;
       doc.setDrawColor(15, 23, 42);
       doc.setLineWidth(0.3);
       doc.line(margin, y, pageW - margin, y);
-      y += 4.2;
+      y += 4.6;
 
       doc.setFont('helvetica', 'normal');
       dnBilling.hsnSummary.forEach((grp) => {
@@ -3797,7 +3954,7 @@ export async function generateRtoDebitNotePDF(params: {
         doc.text(`${grp.igstPercent}%`, h3, y, { align: 'right' });
         doc.text(fmtNum(grp.igstAmt), h4, y, { align: 'right' });
         doc.text(fmtNum(grp.totalTax), h5, y, { align: 'right' });
-        y += 4.2;
+        y += 4.4;
       });
     } else {
       const h1 = margin;
@@ -3816,11 +3973,11 @@ export async function generateRtoDebitNotePDF(params: {
       doc.text('SGST%', h5, y, { align: 'right' });
       doc.text('SGST Amt', h6, y, { align: 'right' });
       doc.text('Total Tax', h7, y, { align: 'right' });
-      y += 2;
+      y += 2.2;
       doc.setDrawColor(15, 23, 42);
       doc.setLineWidth(0.3);
       doc.line(margin, y, pageW - margin, y);
-      y += 4.2;
+      y += 4.6;
 
       doc.setFont('helvetica', 'normal');
       dnBilling.hsnSummary.forEach((grp) => {
@@ -3831,17 +3988,21 @@ export async function generateRtoDebitNotePDF(params: {
         doc.text(`${grp.sgstPercent}%`, h5, y, { align: 'right' });
         doc.text(fmtNum(grp.sgstAmt), h6, y, { align: 'right' });
         doc.text(fmtNum(grp.totalTax), h7, y, { align: 'right' });
-        y += 4.2;
+        y += 4.4;
       });
     }
 
     doc.setDrawColor(15, 23, 42);
     doc.setLineWidth(0.35);
-    doc.line(margin, y - 1.5, pageW - margin, y - 1.5);
-    y += 5;
+    doc.line(margin, y - 1, pageW - margin, y - 1);
+    y += 5.5;
   }
 
   // ================= 7. FOOTER =================
+  if (y > 266) {
+    doc.addPage('a4', 'portrait');
+    y = 18;
+  }
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(7.4);
   doc.setTextColor(71, 85, 105);
@@ -3850,12 +4011,12 @@ export async function generateRtoDebitNotePDF(params: {
       ? '• This is a computer-generated GST Debit Note issued upon Pre-Dispatch Order Cancellation by Buyer. No signature required.'
       : '• This is a computer-generated GST Debit Note issued upon RTO Return Delivery. No signature required.',
     margin,
-    Math.min(y + 2, 272)
+    y
   );
   doc.text(
     '• All amounts are in INR (Rs.) and match the original GST invoice tax breakdown.',
     margin,
-    Math.min(y + 6, 276)
+    y + 4.2
   );
 
   doc.setDrawColor(203, 213, 225);
@@ -4201,16 +4362,25 @@ export async function generateOcnPDF(params: {
     doc.text(fmtRs(rate), colRate, y, { align: 'right' });
     doc.text(fmtRs(amount), colAmt, y, { align: 'right' });
 
-    y += rowHeight;
-    doc.setDrawColor(226, 232, 240);
-    doc.setLineWidth(0.2);
-    doc.line(margin, y - 1.5, pageW - margin, y - 1.5);
+    y += (rowLines - 1) * 3.8 + 2.6;
+    if (idx < rawItems.length - 1) {
+      doc.setDrawColor(226, 232, 240);
+      doc.setLineWidth(0.2);
+      doc.line(margin, y, pageW - margin, y);
+      y += 4.4;
+    }
   });
 
   if (rawItems.length === 0) {
     doc.text('No line items recorded.', colProd, y);
     y += 6;
   }
+
+  // Closing border of OCN items table cleanly below the last item row
+  y += 1.2;
+  doc.setDrawColor(148, 163, 184);
+  doc.setLineWidth(0.35);
+  doc.line(margin, y, pageW - margin, y);
 
   // ================= 5. TOTALS & REFUNDABLE ADVANCE SUMMARY =================
   const deliveryFee = Math.max(0, Number(subOrder.deliveryCharge || 0));
@@ -4228,7 +4398,12 @@ export async function generateOcnPDF(params: {
     }
   }
 
-  y += 3;
+  if (y > 224) {
+    doc.addPage();
+    y = 18;
+  } else {
+    y += 6.5;
+  }
   const sumLabelX = margin + contentW * 0.48;
   const sumValX = pageW - margin;
 
@@ -4237,18 +4412,18 @@ export async function generateOcnPDF(params: {
   doc.setTextColor(51, 65, 85);
   doc.text('Cancelled Items Subtotal:', sumLabelX, y);
   doc.text(fmtRs(computedItemsTotal), sumValX, y, { align: 'right' });
-  y += 4.6;
+  y += 4.8;
 
   if (deliveryFee > 0) {
     doc.text('Delivery Charge (Cancelled):', sumLabelX, y);
     doc.text(fmtRs(deliveryFee), sumValX, y, { align: 'right' });
-    y += 4.6;
+    y += 4.8;
   }
 
   doc.setDrawColor(15, 23, 42);
   doc.setLineWidth(0.35);
-  doc.line(sumLabelX, y - 1.2, sumValX, y - 1.2);
-  y += 3.2;
+  doc.line(sumLabelX, y - 1, sumValX, y - 1);
+  y += 4.2;
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.6);

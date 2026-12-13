@@ -3189,7 +3189,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                               const vObj = vendors.find(
                                                 (v) =>
                                                   v.id === sub.vendorId ||
-                                                  v.vendorId === sub.vendorId
+                                                  v.vendorId === sub.vendorId ||
+                                                  (!!sub.vendorCode &&
+                                                    v.vendorCode?.toUpperCase() ===
+                                                      sub.vendorCode.toUpperCase())
                                               );
                                               await generateRtoDebitNotePDF({
                                                 subOrder: sub,
@@ -4476,7 +4479,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                         const vObj = vendors.find(
                                           (v) =>
                                             v.id === sub.vendorId ||
-                                            v.vendorId === sub.vendorId
+                                            v.vendorId === sub.vendorId ||
+                                            (!!sub.vendorCode &&
+                                              v.vendorCode?.toUpperCase() ===
+                                                sub.vendorCode.toUpperCase())
                                         );
                                         generateInvoiceToVendorPDF({
                                           subOrder: sub,
@@ -4508,7 +4514,10 @@ export const SuperAdminPortal: React.FC<SuperAdminPortalProps> = ({
                                               const vObj = vendors.find(
                                                 (v) =>
                                                   v.id === sub.vendorId ||
-                                                  v.vendorId === sub.vendorId
+                                                  v.vendorId === sub.vendorId ||
+                                                  (!!sub.vendorCode &&
+                                                    v.vendorCode?.toUpperCase() ===
+                                                      sub.vendorCode.toUpperCase())
                                               );
                                               await generateRtoDebitNotePDF({
                                                 subOrder: sub,

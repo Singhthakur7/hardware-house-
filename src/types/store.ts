@@ -388,6 +388,7 @@ export interface VendorSubOrder {
   vendorAddress: string;
   vendorPincode?: string;
   vendorPickupPincode?: string;
+  vendorGstin?: string;
   customerName?: string;
   customerShopName?: string;
   customerPhone?: string;

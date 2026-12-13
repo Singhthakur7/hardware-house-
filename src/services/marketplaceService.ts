@@ -190,6 +190,9 @@ interface LocalSubOrderOverride {
   cancellationReason?: string;
 }
 
+// Per-subOrder in-flight lock to prevent double-click race conditions creating duplicate invoices/debit notes/OCNs
+const inFlightSubOrderOps = new Set<string>();
+
 const PRE_DISPATCH_CANCELLABLE_STATUSES = new Set([
   '',
   'new order',
@@ -1111,6 +1114,7 @@ export function buildSubOrdersForMasterOrder(
       vendorAddress,
       vendorPickupPincode,
       vendorPhone,
+      vendorGstin: (vendorObj?.gstin || '').trim().toUpperCase() || undefined,
       customerName: customerDetails?.name || 'Hardware Retailer',
       customerShopName: customerDetails?.shopName || customerDetails?.name,
       customerPhone: customerDetails?.phone || '',
@@ -1823,11 +1827,12 @@ function mapSubOrderRowToVendorSubOrder(
     vendorAddress:
       vendorObj?.address ||
       snapshot?.vendorDetails?.address ||
-      'Dadri, Greater Noida',
+      'Sabji Mandi, Jaiganj, Aligarh, UP - 202001',
     vendorPickupPincode:
       vendorObj?.pickupPincode ||
       snapshot?.vendorDetails?.pickupPincode ||
-      '203207',
+      '202001',
+    vendorGstin: (vendorObj?.gstin || '').trim().toUpperCase() || undefined,
     customerName: snapshot?.customerDetails?.name,
     customerShopName:
       (row.buyer_business_name as string) ||
@@ -2005,6 +2010,31 @@ function mapSubOrderRowToVendorSubOrder(
       awbCode: baseSub.awbCode || localOverride.awbCode || localOverride.awbNumber,
       numBoxes: baseSub.numBoxes || localOverride.numBoxes || 1,
       isRestocked: Boolean(baseSub.isRestocked || localOverride.isRestocked),
+      buyerInvoiceNo:
+        baseSub.buyerInvoiceNo ||
+        (baseSub.stockConfirmed ? localOverride.buyerInvoiceNo : undefined),
+      vendorInvoiceNo:
+        baseSub.vendorInvoiceNo ||
+        (baseSub.stockConfirmed ? localOverride.vendorInvoiceNo : undefined),
+      invoiceNumber:
+        baseSub.invoiceNumber ||
+        (baseSub.stockConfirmed ? localOverride.invoiceNumber || '' : ''),
+      debitNoteNumber:
+        baseSub.debitNoteNumber ||
+        (baseSub.status === 'Cancelled' || isRtoDeliveredStatus(baseSub.status)
+          ? localOverride.debitNoteNumber
+          : undefined),
+      debitNoteDate:
+        baseSub.debitNoteDate ||
+        (baseSub.status === 'Cancelled' || isRtoDeliveredStatus(baseSub.status)
+          ? localOverride.debitNoteDate
+          : undefined),
+      ocnNumber:
+        baseSub.ocnNumber ||
+        (baseSub.status === 'Cancelled' ? localOverride.ocnNumber : undefined),
+      ocnDate:
+        baseSub.ocnDate ||
+        (baseSub.status === 'Cancelled' ? localOverride.ocnDate : undefined),
       status: resolvedStatus,
     };
   }
@@ -2176,12 +2206,15 @@ function mapMasterAndSubOrdersToOrder(
 }
 
 /**
- * Queries live Supabase sub_orders + local overrides to compute the current MAX sequential
- * OCN number for the active Indian financial year (format: OCN/2627/00001).
- * Gracefully falls back to invoice_snapshot if ocn_number column does not exist yet.
+ * Queries live Supabase `public.sub_orders` ONLY for rows where `ocn_number` is non-null
+ * and starts with `OCN/{fyCompact}/` (e.g. `OCN/2627/%`) to compute the current MAX
+ * independent OCN sequence number.
+ * - NEVER derives from Master Order ID, Sub-Order ID, total orders, or localStorage.
+ * - Returns 0 when 0 matching `OCN/2627/%` rows exist so the first OCN is strictly `OCN/2627/00001`.
  */
 async function getMaxOcnSequence(nowIso: string): Promise<number> {
   const { compact: fyCompact } = getIndianFinancialYear(nowIso);
+  const ocnPrefix = `OCN/${fyCompact}/`;
   const ocnFyRegex = new RegExp(`^OCN/${fyCompact}/0*(\\d+)$`, 'i');
   let maxOcnSeq = 0;
 
@@ -2195,37 +2228,172 @@ async function getMaxOcnSequence(nowIso: string): Promise<number> {
     }
   };
 
-  let { data: ocnRows, error: ocnFetchErr } = await supabase
+  const { data: ocnRows, error: ocnFetchErr } = await supabase
     .from('sub_orders')
-    .select('ocn_number, invoice_snapshot')
-    .limit(2000);
+    .select('ocn_number')
+    .not('ocn_number', 'is', null)
+    .like('ocn_number', `${ocnPrefix}%`)
+    .limit(5000);
 
+  if (!ocnFetchErr && Array.isArray(ocnRows)) {
+    ocnRows.forEach((rec) => {
+      inspectValue((rec as Record<string, unknown>).ocn_number);
+    });
+    return maxOcnSeq;
+  }
+
+  // Graceful fallback ONLY if `ocn_number` column does not exist yet in Supabase schema
   if (ocnFetchErr && isMissingColumnOrSchemaError(ocnFetchErr)) {
     const retry = await supabase
       .from('sub_orders')
       .select('invoice_snapshot')
-      .limit(2000);
-    ocnRows = retry.data as typeof ocnRows;
-    ocnFetchErr = retry.error;
-  }
+      .not('invoice_snapshot->>ocnNumber', 'is', null)
+      .like('invoice_snapshot->>ocnNumber', `${ocnPrefix}%`)
+      .limit(5000);
 
-  if (!ocnFetchErr && Array.isArray(ocnRows)) {
-    ocnRows.forEach((rec) => {
-      const recObj = rec as Record<string, unknown>;
-      const snapRec =
-        recObj.invoice_snapshot && typeof recObj.invoice_snapshot === 'object'
-          ? (recObj.invoice_snapshot as Record<string, unknown>)
-          : null;
-      inspectValue(recObj.ocn_number);
-      inspectValue(snapRec?.ocnNumber);
-    });
+    if (!retry.error && Array.isArray(retry.data)) {
+      retry.data.forEach((rec) => {
+        const snapRec =
+          rec &&
+          typeof (rec as Record<string, unknown>).invoice_snapshot === 'object'
+            ? ((rec as Record<string, unknown>).invoice_snapshot as Record<
+                string,
+                unknown
+              >)
+            : null;
+        inspectValue(snapRec?.ocnNumber);
+      });
+    }
   }
-
-  Object.values(readLocalSubOrderOverrides()).forEach((ov) => {
-    inspectValue(ov?.ocnNumber);
-  });
 
   return maxOcnSeq;
+}
+
+/**
+ * Queries live Supabase `public.sub_orders` STRICTLY for rows where `debit_note_number`
+ * starts with the exact vendor-scoped prefix `HH-DN/{VENDOR_CODE}/{fyCompact}/%`
+ * (e.g. `HH-DN/V002/2627/%`).
+ * - NEVER mixes other vendor codes, legacy non-vendor-coded rows, Order IDs, or localStorage.
+ * - Returns 0 when 0 rows match so each vendor's first Debit Note is strictly `HH-DN/{VENDOR_CODE}/2627/00001`.
+ */
+async function getMaxDebitNoteSequenceForVendor(
+  vendorCode: string,
+  nowIso: string
+): Promise<number> {
+  const { compact: fyCompact } = getIndianFinancialYear(nowIso);
+  const cleanCode =
+    String(vendorCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '') || 'V001';
+  const escapedCode = cleanCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const dnPrefix = `HH-DN/${cleanCode}/${fyCompact}/`;
+  const dnExactRegex = new RegExp(
+    `^HH-DN/${escapedCode}/${fyCompact}/0*(\\d+)$`,
+    'i'
+  );
+  let maxDnSeq = 0;
+
+  const inspectValue = (val: unknown) => {
+    const str = String(val || '').trim();
+    if (!str) return;
+    const m = str.match(dnExactRegex);
+    if (m) {
+      const num = parseInt(m[1], 10);
+      if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
+    }
+  };
+
+  const { data: dnRows, error: dnFetchErr } = await supabase
+    .from('sub_orders')
+    .select('debit_note_number')
+    .not('debit_note_number', 'is', null)
+    .like('debit_note_number', `${dnPrefix}%`)
+    .limit(5000);
+
+  if (!dnFetchErr && Array.isArray(dnRows)) {
+    dnRows.forEach((rec) => {
+      inspectValue((rec as Record<string, unknown>).debit_note_number);
+    });
+    return maxDnSeq;
+  }
+
+  // Graceful fallback ONLY if `debit_note_number` column does not exist yet in Supabase schema
+  if (dnFetchErr && isMissingColumnOrSchemaError(dnFetchErr)) {
+    const retry = await supabase
+      .from('sub_orders')
+      .select('invoice_snapshot')
+      .not('invoice_snapshot->>debitNoteNumber', 'is', null)
+      .like('invoice_snapshot->>debitNoteNumber', `${dnPrefix}%`)
+      .limit(5000);
+
+    if (!retry.error && Array.isArray(retry.data)) {
+      retry.data.forEach((rec) => {
+        const snapRec =
+          rec &&
+          typeof (rec as Record<string, unknown>).invoice_snapshot === 'object'
+            ? ((rec as Record<string, unknown>).invoice_snapshot as Record<
+                string,
+                unknown
+              >)
+            : null;
+        inspectValue(snapRec?.debitNoteNumber);
+      });
+    }
+  }
+
+  return maxDnSeq;
+}
+
+/**
+ * Fetches the authentic vendor record directly from `public.vendors` by vendor_id or vendor_code
+ * so GSTIN / address are NEVER substituted with company GSTIN (09ACOPA6092Q1ZU).
+ */
+async function fetchLiveVendorForSubOrder(
+  vendorId?: string | null,
+  vendorCode?: string | null
+): Promise<{ gstin: string; address: string; pickupPincode: string; phone: string } | null> {
+  const cleanId = String(vendorId || '').trim();
+  const cleanCode = String(vendorCode || '').trim().toUpperCase();
+  if (!cleanId && !cleanCode) return null;
+
+  try {
+    if (cleanId) {
+      const { data } = await supabase
+        .from('vendors')
+        .select('gstin, address, city, pickup_pincode, phone, whatsapp_number')
+        .eq('id', cleanId)
+        .maybeSingle();
+      if (data) {
+        const row = data as Record<string, unknown>;
+        return {
+          gstin: String(row.gstin || '').trim().toUpperCase(),
+          address: String(row.address || row.city || '').trim(),
+          pickupPincode: String(row.pickup_pincode || '').trim(),
+          phone: String(row.whatsapp_number || row.phone || '').trim(),
+        };
+      }
+    }
+    if (cleanCode) {
+      const { data } = await supabase
+        .from('vendors')
+        .select('gstin, address, city, pickup_pincode, phone, whatsapp_number')
+        .ilike('vendor_code', cleanCode)
+        .maybeSingle();
+      if (data) {
+        const row = data as Record<string, unknown>;
+        return {
+          gstin: String(row.gstin || '').trim().toUpperCase(),
+          address: String(row.address || row.city || '').trim(),
+          pickupPincode: String(row.pickup_pincode || '').trim(),
+          phone: String(row.whatsapp_number || row.phone || '').trim(),
+        };
+      }
+    }
+  } catch {
+    // Non-blocking fallback
+  }
+  return null;
 }
 
 function deriveMasterOrderStatusFromSubOrders(
@@ -3952,9 +4120,57 @@ export const marketplaceService = {
     }
 
     const zeroOut = isZeroCommissionStatus(status);
+    let children: Array<Record<string, unknown>> = [];
     if (zeroOut) {
+      let { data: childSubs, error: childFetchErr } = await supabase
+        .from('sub_orders')
+        .select(
+          'sub_order_id, vendor_code, debit_note_number, debit_note_date, ocn_number, ocn_date, buyer_invoice_no, vendor_invoice_no, invoice_number, invoice_snapshot'
+        )
+        .eq('master_order_id', orderId);
+      if (childFetchErr && isMissingColumnOrSchemaError(childFetchErr)) {
+        const retryChildren = await supabase
+          .from('sub_orders')
+          .select('*')
+          .eq('master_order_id', orderId);
+        childSubs = retryChildren.data as typeof childSubs;
+      }
+      children = Array.isArray(childSubs)
+        ? (childSubs as Array<Record<string, unknown>>)
+        : [];
+
+      const localOverridesMap = readLocalSubOrderOverrides();
+      const anyChildHasIssuedInvoice = children.some((child) => {
+        const cid = String(child.sub_order_id || '').trim();
+        const snap =
+          child.invoice_snapshot && typeof child.invoice_snapshot === 'object'
+            ? (child.invoice_snapshot as Record<string, unknown>)
+            : null;
+        const localChildOv = cid ? localOverridesMap[cid] : undefined;
+        return Boolean(
+          String(
+            child.buyer_invoice_no ||
+              child.vendor_invoice_no ||
+              child.invoice_number ||
+              child.debit_note_number ||
+              snap?.buyerInvoiceNo ||
+              snap?.vendorInvoiceNo ||
+              snap?.invoiceNumber ||
+              snap?.debitNoteNumber ||
+              localChildOv?.buyerInvoiceNo ||
+              localChildOv?.vendorInvoiceNo ||
+              localChildOv?.invoiceNumber ||
+              localChildOv?.debitNoteNumber ||
+              ''
+          ).trim()
+        );
+      });
+
       patch.admin_commission_amount = 0;
-      patch.vendor_net_payout = 0;
+      // Double-Entry Accounting: NEVER zero out vendor_net_payout when any child sub-order already has an issued GST invoice
+      if (!anyChildHasIssuedInvoice) {
+        patch.vendor_net_payout = 0;
+      }
     }
 
     let { error } = await supabase
@@ -3994,72 +4210,52 @@ export const marketplaceService = {
         return m ? m[1].toUpperCase() : 'V001';
       };
 
-      const { data: childSubs } = await supabase
-        .from('sub_orders')
-        .select(
-          'sub_order_id, vendor_code, debit_note_number, debit_note_date, buyer_invoice_no, vendor_invoice_no, invoice_number, invoice_snapshot'
-        )
-        .eq('master_order_id', orderId);
-
-      const children = Array.isArray(childSubs)
-        ? (childSubs as Array<Record<string, unknown>>)
-        : [];
-
       if (isRtoDeliveredStatus(status)) {
         const nowIso = new Date().toISOString();
-        const { compact: fyCompact } = getIndianFinancialYear(nowIso);
-        const dnFyRegex = new RegExp(
-          `^HH-DN/(?:[A-Z0-9_-]+/)?${fyCompact}/0*(\\d+)$`,
-          'i'
-        );
-
-        const { data: allDnRows } = await supabase
-          .from('sub_orders')
-          .select('debit_note_number, invoice_snapshot')
-          .limit(2000);
-
-        let maxDnSeq = 0;
-        if (Array.isArray(allDnRows)) {
-          allDnRows.forEach((r) => {
-            const rec = r as Record<string, unknown>;
-            const snapRec =
-              rec.invoice_snapshot && typeof rec.invoice_snapshot === 'object'
-                ? (rec.invoice_snapshot as Record<string, unknown>)
-                : null;
-            [
-              String(rec.debit_note_number || '').trim(),
-              typeof snapRec?.debitNoteNumber === 'string'
-                ? snapRec.debitNoteNumber.trim()
-                : '',
-            ].forEach((dnStr) => {
-              const m = dnStr.match(dnFyRegex);
-              if (m) {
-                const num = parseInt(m[1], 10);
-                if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
-              }
-            });
-          });
-        }
-
-        Object.values(readLocalSubOrderOverrides()).forEach((ov) => {
-          const dnStr = String(ov?.debitNoteNumber || '').trim();
-          const m = dnStr.match(dnFyRegex);
-          if (m) {
-            const num = parseInt(m[1], 10);
-            if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
-          }
-        });
+        const maxDnSeqByVendor = new Map<string, number>();
 
         for (const child of children) {
           const cid = String(child.sub_order_id || '').trim();
           if (!cid) continue;
-          const existingDn = String(child.debit_note_number || '').trim();
+          const snap =
+            child.invoice_snapshot && typeof child.invoice_snapshot === 'object'
+              ? (child.invoice_snapshot as Record<string, unknown>)
+              : null;
+          const existingDn = String(
+            child.debit_note_number ||
+              (typeof snap?.debitNoteNumber === 'string'
+                ? snap.debitNoteNumber
+                : '') ||
+              ''
+          ).trim();
           const childVendorCode = resolveChildVendorCode(child, cid);
-          const debitNoteNumber =
-            existingDn ||
-            formatRtoDebitNoteNumber(++maxDnSeq, nowIso, childVendorCode);
+
+          let debitNoteNumber = existingDn;
+          if (!debitNoteNumber) {
+            let currentVendorMax = maxDnSeqByVendor.get(childVendorCode);
+            if (currentVendorMax === undefined) {
+              currentVendorMax = await getMaxDebitNoteSequenceForVendor(
+                childVendorCode,
+                nowIso
+              );
+            }
+            const nextSeq = currentVendorMax + 1;
+            maxDnSeqByVendor.set(childVendorCode, nextSeq);
+            debitNoteNumber = formatRtoDebitNoteNumber(
+              nextSeq,
+              nowIso,
+              childVendorCode
+            );
+          }
+
           const debitNoteDate = existingDn
-            ? String(child.debit_note_date || nowIso)
+            ? String(
+                child.debit_note_date ||
+                  (typeof snap?.debitNoteDate === 'string'
+                    ? snap.debitNoteDate
+                    : '') ||
+                  nowIso
+              )
             : nowIso;
 
           // Keep original vendor_net_payout intact on invoiced RTO Delivered sub-orders (adjusted separately via Debit Note)
@@ -4126,7 +4322,6 @@ export const marketplaceService = {
             const existingOcn = String(
               (child as Record<string, unknown>).ocn_number ||
                 (typeof snap?.ocnNumber === 'string' ? snap.ocnNumber : '') ||
-                localChildOv?.ocnNumber ||
                 ''
             ).trim();
             if (existingOcn) {
@@ -4135,7 +4330,6 @@ export const marketplaceService = {
                 String(
                   (child as Record<string, unknown>).ocn_date ||
                     (typeof snap?.ocnDate === 'string' ? snap.ocnDate : '') ||
-                    localChildOv?.ocnDate ||
                     nowIso
                 ) || nowIso;
             } else {
@@ -4444,13 +4638,11 @@ export const marketplaceService = {
           subRow.invoice_snapshot && typeof subRow.invoice_snapshot === 'object'
             ? (subRow.invoice_snapshot as Record<string, unknown>)
             : null;
-        const localOv = readLocalSubOrderOverrides()[subOrderId];
         const existingOcn = String(
           subRow.ocn_number ||
             (typeof rawSubSnap?.ocnNumber === 'string'
               ? rawSubSnap.ocnNumber
               : '') ||
-            localOv?.ocnNumber ||
             ''
         ).trim();
         if (existingOcn) {
@@ -4461,7 +4653,6 @@ export const marketplaceService = {
                 (typeof rawSubSnap?.ocnDate === 'string'
                   ? rawSubSnap.ocnDate
                   : '') ||
-                localOv?.ocnDate ||
                 nowIso
             ) || nowIso;
         } else {
@@ -4531,6 +4722,11 @@ export const marketplaceService = {
 
     // Preserve confirmed snapshot ONLY if Button 2 (AWB & Tax Invoice) already ran earlier;
     // otherwise store ONLY a stockConfirmed marker with invoiceNumber: '' (ZERO invoice issued!).
+    const liveVendorForUpdate = await fetchLiveVendorForSubOrder(
+      String(subRow.vendor_id || ''),
+      cleanVendorCode
+    );
+
     const updatedSnapshotPayload: Record<string, unknown> =
       !allUnavailable && existingBuyerInvoiceNo
         ? {
@@ -4546,11 +4742,18 @@ export const marketplaceService = {
               vendorCode: cleanVendorCode,
               vendorName: String(subRow.vendor_name || IN_HOUSE_VENDOR_NAME),
               vendorAddress:
+                liveVendorForUpdate?.address ||
                 existingSnap?.vendorDetails?.address ||
-                'Dadri, Greater Noida, UP',
+                'Sabji Mandi, Jaiganj, Aligarh, UP - 202001',
               vendorPickupPincode:
-                existingSnap?.vendorDetails?.pickupPincode || '203207',
-              vendorPhone: existingSnap?.vendorDetails?.phone || '917830831124',
+                liveVendorForUpdate?.pickupPincode ||
+                existingSnap?.vendorDetails?.pickupPincode ||
+                '202001',
+              vendorPhone:
+                liveVendorForUpdate?.phone ||
+                existingSnap?.vendorDetails?.phone ||
+                '917830831124',
+              vendorGstin: liveVendorForUpdate?.gstin || undefined,
               customerName: String(
                 masterRow?.customer_name ||
                   existingSnap?.customerDetails?.name ||
@@ -4927,6 +5130,14 @@ export const marketplaceService = {
     invoiceSnapshot: InvoiceSnapshot;
   }> {
     const { masterOrderId, subOrderId } = params;
+    const opLockKey = `awb:${subOrderId}`;
+    if (inFlightSubOrderOps.has(opLockKey)) {
+      throw new Error(
+        'AWB & Tax Invoice generation is already in progress for this shipment. Please wait.'
+      );
+    }
+    inFlightSubOrderOps.add(opLockKey);
+    try {
     const nowIso = new Date().toISOString();
 
     const [{ data: rawSubRow }, { data: masterRow }, { data: allSubRows }, { data: settingsRow }] =
@@ -5046,19 +5257,17 @@ export const marketplaceService = {
         .slice(-8)
         .toUpperCase()}`;
 
-    // 2. Live Supabase MAX + 1 GST Buyer & Vendor Invoice Allocation (strictly idempotent)
+    // 2. Live Supabase MAX + 1 GST Buyer & Vendor Invoice Allocation (strictly idempotent & prefix-isolated)
     const existingBuyerInvoiceNo = String(
       dbSubRow.buyer_invoice_no ||
         dbSubRow.invoice_number ||
         existingSnap?.buyerInvoiceNo ||
         existingSnap?.invoiceNumber ||
-        localOvr?.buyerInvoiceNo ||
         ''
     ).trim();
     const existingVendorInvoiceNo = String(
       dbSubRow.vendor_invoice_no ||
         existingSnap?.vendorInvoiceNo ||
-        localOvr?.vendorInvoiceNo ||
         ''
     ).trim();
     const existingPoRefNo = String(
@@ -5073,55 +5282,49 @@ export const marketplaceService = {
 
     if (!assignedBuyerInvoiceNo || !assignedVendorInvoiceNo) {
       const { compact: fyCompact } = getIndianFinancialYear(nowIso);
-      let invRows: Array<{
-        invoice_number?: string;
-        buyer_invoice_no?: string;
-        vendor_invoice_no?: string;
-        vendor_code?: string;
-      }> = [];
-
-      const invPrimary = await supabase
-        .from('sub_orders')
-        .select('invoice_number, buyer_invoice_no, vendor_invoice_no, vendor_code')
-        .order('created_at', { ascending: false })
-        .limit(2000);
-
-      if (invPrimary.error && isMissingColumnOrSchemaError(invPrimary.error)) {
-        const invFallback = await supabase
-          .from('sub_orders')
-          .select('invoice_number, vendor_code')
-          .order('created_at', { ascending: false })
-          .limit(2000);
-        invRows = Array.isArray(invFallback.data)
-          ? (invFallback.data as Array<{
-              invoice_number?: string;
-              vendor_code?: string;
-            }>)
-          : [];
-      } else if (Array.isArray(invPrimary.data)) {
-        invRows = invPrimary.data as Array<{
-          invoice_number?: string;
-          buyer_invoice_no?: string;
-          vendor_invoice_no?: string;
-          vendor_code?: string;
-        }>;
-      }
 
       if (!assignedBuyerInvoiceNo) {
-        let maxBuyerInvSeq = 0;
+        const buyerPrefix = `HH/${fyCompact}/`;
         const buyerFyRegex = new RegExp(`^HH/${fyCompact}/0*(\\d+)$`, 'i');
-        invRows.forEach((rec) => {
-          [rec.buyer_invoice_no, rec.invoice_number].forEach((rawInv) => {
-            const invStr = String(rawInv || '').trim();
-            const fyMatch = invStr.match(buyerFyRegex);
-            if (fyMatch) {
-              const num = parseInt(fyMatch[1], 10);
-              if (Number.isFinite(num) && num > maxBuyerInvSeq) {
-                maxBuyerInvSeq = num;
+        let maxBuyerInvSeq = 0;
+
+        let { data: buyerInvRows, error: buyerInvErr } = await supabase
+          .from('sub_orders')
+          .select('buyer_invoice_no, invoice_number')
+          .or(
+            `buyer_invoice_no.like.${buyerPrefix}%,invoice_number.like.${buyerPrefix}%`
+          )
+          .limit(5000);
+
+        if (buyerInvErr && isMissingColumnOrSchemaError(buyerInvErr)) {
+          const retry = await supabase
+            .from('sub_orders')
+            .select('invoice_number')
+            .not('invoice_number', 'is', null)
+            .like('invoice_number', `${buyerPrefix}%`)
+            .limit(5000);
+          buyerInvRows = retry.data as typeof buyerInvRows;
+          buyerInvErr = retry.error;
+        }
+
+        if (!buyerInvErr && Array.isArray(buyerInvRows)) {
+          buyerInvRows.forEach((rec) => {
+            const recObj = rec as Record<string, unknown>;
+            [recObj.buyer_invoice_no, recObj.invoice_number].forEach(
+              (rawInv) => {
+                const invStr = String(rawInv || '').trim();
+                const fyMatch = invStr.match(buyerFyRegex);
+                if (fyMatch) {
+                  const num = parseInt(fyMatch[1], 10);
+                  if (Number.isFinite(num) && num > maxBuyerInvSeq) {
+                    maxBuyerInvSeq = num;
+                  }
+                }
               }
-            }
+            );
           });
-        });
+        }
+
         assignedBuyerInvoiceNo = formatBuyerInvoiceNumber(
           maxBuyerInvSeq + 1,
           nowIso
@@ -5129,25 +5332,67 @@ export const marketplaceService = {
       }
 
       if (!assignedVendorInvoiceNo) {
-        let maxVendorInvSeq = 0;
         const escapedVendorCode = cleanVendorCode.replace(
           /[.*+?^${}()|[\]\\]/g,
           '\\$&'
         );
+        const vendorPrefix = `${cleanVendorCode}/${fyCompact}/`;
         const vendorInvFyRegex = new RegExp(
           `^${escapedVendorCode}/${fyCompact}/0*(\\d+)$`,
           'i'
         );
-        invRows.forEach((rec) => {
-          const vInvStr = String(rec.vendor_invoice_no || '').trim();
-          const vMatch = vInvStr.match(vendorInvFyRegex);
-          if (vMatch) {
-            const num = parseInt(vMatch[1], 10);
-            if (Number.isFinite(num) && num > maxVendorInvSeq) {
-              maxVendorInvSeq = num;
+        let maxVendorInvSeq = 0;
+
+        const { data: vInvRows, error: vInvErr } = await supabase
+          .from('sub_orders')
+          .select('vendor_invoice_no')
+          .not('vendor_invoice_no', 'is', null)
+          .like('vendor_invoice_no', `${vendorPrefix}%`)
+          .limit(5000);
+
+        if (!vInvErr && Array.isArray(vInvRows)) {
+          vInvRows.forEach((rec) => {
+            const vInvStr = String(
+              (rec as Record<string, unknown>).vendor_invoice_no || ''
+            ).trim();
+            const vMatch = vInvStr.match(vendorInvFyRegex);
+            if (vMatch) {
+              const num = parseInt(vMatch[1], 10);
+              if (Number.isFinite(num) && num > maxVendorInvSeq) {
+                maxVendorInvSeq = num;
+              }
             }
+          });
+        } else if (vInvErr && isMissingColumnOrSchemaError(vInvErr)) {
+          const retry = await supabase
+            .from('sub_orders')
+            .select('invoice_snapshot')
+            .not('invoice_snapshot->>vendorInvoiceNo', 'is', null)
+            .like('invoice_snapshot->>vendorInvoiceNo', `${vendorPrefix}%`)
+            .limit(5000);
+          if (!retry.error && Array.isArray(retry.data)) {
+            retry.data.forEach((rec) => {
+              const snapRec =
+                rec &&
+                typeof (rec as Record<string, unknown>).invoice_snapshot ===
+                  'object'
+                  ? ((rec as Record<string, unknown>).invoice_snapshot as Record<
+                      string,
+                      unknown
+                    >)
+                  : null;
+              const vInvStr = String(snapRec?.vendorInvoiceNo || '').trim();
+              const vMatch = vInvStr.match(vendorInvFyRegex);
+              if (vMatch) {
+                const num = parseInt(vMatch[1], 10);
+                if (Number.isFinite(num) && num > maxVendorInvSeq) {
+                  maxVendorInvSeq = num;
+                }
+              }
+            });
           }
-        });
+        }
+
         assignedVendorInvoiceNo = formatVendorSelfBillingInvoiceNo(
           cleanVendorCode,
           maxVendorInvSeq + 1,
@@ -5156,7 +5401,11 @@ export const marketplaceService = {
       }
     }
 
-    // 3. Build Invoice Snapshot with invoiceDate = exact AWB Generation timestamp (distinct from Stage 1 created_at)
+    // 3. Build Invoice Snapshot with invoiceDate = exact AWB Generation timestamp & authentic vendor record from public.vendors
+    const liveVendorForAwb = await fetchLiveVendorForSubOrder(
+      String(dbSubRow.vendor_id || ''),
+      cleanVendorCode
+    );
     const gstEnabled = Boolean(
       existingSnap?.gstState?.gstEnabled ??
         (Number(dbSubRow.tax_amount || 0) > 0 || mappedSettings.gstSettings?.enableGst)
@@ -5178,10 +5427,18 @@ export const marketplaceService = {
         vendorCode: cleanVendorCode,
         vendorName: String(dbSubRow.vendor_name || IN_HOUSE_VENDOR_NAME),
         vendorAddress:
-          existingSnap?.vendorDetails?.address || 'Dadri, Greater Noida, UP',
+          liveVendorForAwb?.address ||
+          existingSnap?.vendorDetails?.address ||
+          'Sabji Mandi, Jaiganj, Aligarh, UP - 202001',
         vendorPickupPincode:
-          existingSnap?.vendorDetails?.pickupPincode || '203207',
-        vendorPhone: existingSnap?.vendorDetails?.phone || '917830831124',
+          liveVendorForAwb?.pickupPincode ||
+          existingSnap?.vendorDetails?.pickupPincode ||
+          '202001',
+        vendorPhone:
+          liveVendorForAwb?.phone ||
+          existingSnap?.vendorDetails?.phone ||
+          '917830831124',
+        vendorGstin: liveVendorForAwb?.gstin || undefined,
         customerName: String(
           masterRow?.customer_name ||
             existingSnap?.customerDetails?.name ||
@@ -5376,6 +5633,9 @@ export const marketplaceService = {
       weightKg: resolvedWeightKg,
       invoiceSnapshot: updatedSnapshot,
     };
+    } finally {
+      inFlightSubOrderOps.delete(opLockKey);
+    }
   },
 
   async uploadSubOrderPackingVideo(
@@ -5540,6 +5800,12 @@ export const marketplaceService = {
     rtoReason?: string,
     cancelledBy?: 'vendor' | 'admin' | 'buyer'
   ): Promise<void> {
+    const opLockKey = `status:${subOrderId}:${nextStatus}`;
+    if (inFlightSubOrderOps.has(opLockKey)) {
+      throw new Error('Order status update is already in progress. Please wait.');
+    }
+    inFlightSubOrderOps.add(opLockKey);
+    try {
     const nowIso = new Date().toISOString();
     const patch: Record<string, unknown> = {
       status: nextStatus,
@@ -5575,9 +5841,7 @@ export const marketplaceService = {
     if (currentSubErr && isMissingColumnOrSchemaError(currentSubErr)) {
       const retryFetch = await supabase
         .from('sub_orders')
-        .select(
-          'debit_note_number, debit_note_date, vendor_code, buyer_invoice_no, vendor_invoice_no, invoice_number, invoice_snapshot'
-        )
+        .select('*')
         .eq('sub_order_id', subOrderId)
         .maybeSingle();
       currentSubRow = retryFetch.data as typeof currentSubRow;
@@ -5618,7 +5882,6 @@ export const marketplaceService = {
           (typeof currentSnap?.debitNoteNumber === 'string'
             ? currentSnap.debitNoteNumber
             : '') ||
-          localOv?.debitNoteNumber ||
           ''
       ).trim();
 
@@ -5630,54 +5893,9 @@ export const marketplaceService = {
               (typeof currentSnap?.debitNoteDate === 'string'
                 ? currentSnap.debitNoteDate
                 : '') ||
-              localOv?.debitNoteDate ||
               nowIso
           ) || nowIso;
       } else {
-        const { compact: fyCompact } = getIndianFinancialYear(nowIso);
-        const dnFyRegex = new RegExp(
-          `^HH-DN/(?:[A-Z0-9_-]+/)?${fyCompact}/0*(\\d+)$`,
-          'i'
-        );
-        let maxDnSeq = 0;
-
-        const { data: dnRows, error: dnFetchErr } = await supabase
-          .from('sub_orders')
-          .select('debit_note_number, invoice_snapshot')
-          .limit(2000);
-
-        if (!dnFetchErr && Array.isArray(dnRows)) {
-          dnRows.forEach((rec) => {
-            const recObj = rec as Record<string, unknown>;
-            const snapRec =
-              recObj.invoice_snapshot &&
-              typeof recObj.invoice_snapshot === 'object'
-                ? (recObj.invoice_snapshot as Record<string, unknown>)
-                : null;
-            [
-              String(recObj.debit_note_number || '').trim(),
-              typeof snapRec?.debitNoteNumber === 'string'
-                ? snapRec.debitNoteNumber.trim()
-                : '',
-            ].forEach((dnStr) => {
-              const m = dnStr.match(dnFyRegex);
-              if (m) {
-                const num = parseInt(m[1], 10);
-                if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
-              }
-            });
-          });
-        }
-
-        Object.values(readLocalSubOrderOverrides()).forEach((ov) => {
-          const dnStr = String(ov?.debitNoteNumber || '').trim();
-          const m = dnStr.match(dnFyRegex);
-          if (m) {
-            const num = parseInt(m[1], 10);
-            if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
-          }
-        });
-
         const snapVendorDetails =
           currentSnap?.vendorDetails &&
           typeof currentSnap.vendorDetails === 'object'
@@ -5695,6 +5913,10 @@ export const marketplaceService = {
             .toUpperCase() || 'V001'
         );
 
+        const maxDnSeq = await getMaxDebitNoteSequenceForVendor(
+          resolvedVendorCode,
+          nowIso
+        );
         assignedDebitNoteNo = formatRtoDebitNoteNumber(
           maxDnSeq + 1,
           nowIso,
@@ -5717,7 +5939,6 @@ export const marketplaceService = {
           (typeof currentSnap?.ocnNumber === 'string'
             ? currentSnap.ocnNumber
             : '') ||
-          localOv?.ocnNumber ||
           ''
       ).trim();
 
@@ -5729,7 +5950,6 @@ export const marketplaceService = {
               (typeof currentSnap?.ocnDate === 'string'
                 ? currentSnap.ocnDate
                 : '') ||
-              localOv?.ocnDate ||
               nowIso
           ) || nowIso;
       } else {
@@ -5870,6 +6090,9 @@ export const marketplaceService = {
     }
     await this.syncParentMasterOrderStatus(masterOrderId);
     triggerLiveRefresh();
+    } finally {
+      inFlightSubOrderOps.delete(opLockKey);
+    }
   },
 
   /**
@@ -5893,6 +6116,12 @@ export const marketplaceService = {
     ocnDate?: string;
   }> {
     const { masterOrderId, subOrderId, reason } = params;
+    const opLockKey = `cancel:${subOrderId}`;
+    if (inFlightSubOrderOps.has(opLockKey)) {
+      throw new Error('Cancellation is already in progress for this shipment. Please wait.');
+    }
+    inFlightSubOrderOps.add(opLockKey);
+    try {
     const nowIso = new Date().toISOString();
 
     const { data: liveRow, error: fetchErr } = await supabase
@@ -5959,7 +6188,6 @@ export const marketplaceService = {
           (typeof rawSnap?.debitNoteNumber === 'string'
             ? rawSnap.debitNoteNumber
             : '') ||
-          localOv?.debitNoteNumber ||
           ''
       ).trim();
 
@@ -5971,56 +6199,9 @@ export const marketplaceService = {
               (typeof rawSnap?.debitNoteDate === 'string'
                 ? rawSnap.debitNoteDate
                 : '') ||
-              localOv?.debitNoteDate ||
               nowIso
           ) || nowIso;
       } else {
-        const { compact: fyCompact } = getIndianFinancialYear(nowIso);
-        const dnFyRegex = new RegExp(
-          `^HH-DN/(?:[A-Z0-9_-]+/)?${fyCompact}/0*(\\d+)$`,
-          'i'
-        );
-        let maxDnSeq = 0;
-
-        const { data: dnRows, error: dnFetchErr } = await supabase
-          .from('sub_orders')
-          .select('debit_note_number, invoice_snapshot')
-          .limit(2000);
-
-        if (!dnFetchErr && Array.isArray(dnRows)) {
-          dnRows.forEach((rec) => {
-            const recObj = rec as Record<string, unknown>;
-            const snapRec =
-              recObj.invoice_snapshot &&
-              typeof recObj.invoice_snapshot === 'object'
-                ? (recObj.invoice_snapshot as Record<string, unknown>)
-                : null;
-            const candidates = [
-              String(recObj.debit_note_number || '').trim(),
-              typeof snapRec?.debitNoteNumber === 'string'
-                ? snapRec.debitNoteNumber.trim()
-                : '',
-            ];
-            candidates.forEach((dnStr) => {
-              const m = dnStr.match(dnFyRegex);
-              if (m) {
-                const num = parseInt(m[1], 10);
-                if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
-              }
-            });
-          });
-        }
-
-        // Also inspect local overrides so sequential numbering never collides
-        Object.values(readLocalSubOrderOverrides()).forEach((ov) => {
-          const dnStr = String(ov?.debitNoteNumber || '').trim();
-          const m = dnStr.match(dnFyRegex);
-          if (m) {
-            const num = parseInt(m[1], 10);
-            if (Number.isFinite(num) && num > maxDnSeq) maxDnSeq = num;
-          }
-        });
-
         const snapVendorDetails =
           rawSnap?.vendorDetails && typeof rawSnap.vendorDetails === 'object'
             ? (rawSnap.vendorDetails as Record<string, unknown>)
@@ -6037,6 +6218,10 @@ export const marketplaceService = {
             .toUpperCase() || 'V001'
         );
 
+        const maxDnSeq = await getMaxDebitNoteSequenceForVendor(
+          resolvedVendorCode,
+          nowIso
+        );
         assignedDebitNoteNo = formatRtoDebitNoteNumber(
           maxDnSeq + 1,
           nowIso,
@@ -6049,7 +6234,6 @@ export const marketplaceService = {
       const existingOcn = String(
         rowObj.ocn_number ||
           (typeof rawSnap?.ocnNumber === 'string' ? rawSnap.ocnNumber : '') ||
-          localOv?.ocnNumber ||
           ''
       ).trim();
 
@@ -6059,7 +6243,6 @@ export const marketplaceService = {
           String(
             rowObj.ocn_date ||
               (typeof rawSnap?.ocnDate === 'string' ? rawSnap.ocnDate : '') ||
-              localOv?.ocnDate ||
               nowIso
           ) || nowIso;
       } else {
@@ -6174,6 +6357,9 @@ export const marketplaceService = {
       ocnNumber: assignedOcnNo,
       ocnDate: assignedOcnDate,
     };
+    } finally {
+      inFlightSubOrderOps.delete(opLockKey);
+    }
   },
 
   async restockRtoSubOrder(
